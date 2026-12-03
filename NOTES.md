@@ -87,3 +87,30 @@ written as automated tests.
    `RUNBOOK.md`, and the HTTP-level tests from the matrix.
 2. Phase 6, with your approval per step: `nginxadmin`, `/etc/nginx-console`, helper install
    beside the legacy script on api01 (T1.8), then the rest.
+## UI rework (2026-12-03, after the first review)
+
+The first pass had a per-host cards overview that did not say what the numbers were about. The
+shell is now shaped like a hosting dashboard, and the model underneath is site-centric:
+
+- **Sites** are the unit, not hosts. `viewmodel.py` merges the two hosts' inventories into
+  `sites -> server blocks -> domains`, so a vhost that exists on both hosts is one row, and a
+  hand-written file like `planckly` is one site holding several blocks.
+- **A switcher** in the sidebar (also `/` or Ctrl-K) jumps straight to any site, filtered as you
+  type; the current site is shown as the switcher label.
+- **Global search** in the top bar (`/search?q=`) covers site names, file names, server names,
+  certificate names and SANs, grouped by kind.
+- **`/sites/{site}`** is the project page: every server block on every host with its `listen`,
+  `proxy_pass`, location count, and every `server_name` as a chip; a domains table that says
+  whether each name is actually in the certificate; and the header facts (upstream, max body,
+  cert name, file).
+- **`/domains`** is the flat table across both hosts: domain, site, host, listen, covering
+  certificate, days left.
+- The overview now leads with counts and alerts, then the site list, host health and a domain
+  preview.
+
+`dev/smoke.py` covers the new pages too: it opens the first site from `/sites`, asserts the server
+blocks render, and loads `/domains` and `/search`.
+
+Not done yet: arrow-key navigation inside the switcher (Enter opens the first match), fuzzy
+matching (the search is a substring test), and per-domain actions (`add names` lives on the site
+page).
