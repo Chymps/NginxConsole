@@ -76,28 +76,22 @@
 </section>
 {% endif %}
 
-{% for host in site.hosts %}
 <section class="panel">
   <div class="panel-head">
-    <h2>What nginx reads on {{ host }}</h2>
-    <span class="muted small">{{ site.block_count(host) }} block{{ '' if site.block_count(host) == 1 else 's' }}</span>
+    <h2>File contents</h2>
+    <span class="muted small">read-only — exactly what nginx loads on each host</span>
   </div>
-  {% for block in site.blocks[host] %}
-  <div class="block">
-    <div class="block-head">
-      <span class="tag {{ 'ok' if block.is_https else 'dim' }}">listen {{ block.listen }}</span>
-      <span class="muted small">{{ block.locations }} location{{ '' if block.locations == 1 else 's' }}</span>
-      {% if block.proxy_pass %}<span class="mono small">{{ block.proxy_pass }}</span>{% endif %}
-      {% if block.cert and not block.cert_exists %}<span class="tag bad">cert file missing</span>{% endif %}
-    </div>
-    <div class="domains">
-      {% for name in block.names %}<span class="chip">{{ name }}</span>{% endfor %}
-      {% if not block.names %}<span class="muted small">no server_name</span>{% endif %}
-    </div>
-  </div>
+  {% for host in site.hosts %}
+  <details class="fileview" {{ 'open' if loop.first else '' }}>
+    <summary>
+      <span class="mono">{{ site.file }}</span>
+      <span class="muted small">on {{ host }} · {{ site.block_count(host) }} block{{ '' if site.block_count(host) == 1 else 's' }} · {{ site.size_by_host.get(host, 0) }} bytes</span>
+      {% if site.truncated_by_host.get(host) %}<span class="tag warn">truncated</span>{% endif %}
+    </summary>
+    <pre class="file">{{ site.file_text(host) }}</pre>
+  </details>
   {% endfor %}
 </section>
-{% endfor %}
 
 {% if site.managed %}
 {% for block in site.managed_blocks %}

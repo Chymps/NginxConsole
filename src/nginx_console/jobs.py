@@ -113,14 +113,7 @@ async def finish(app, job_id: str, *, status: str, exit_code: int | None, result
 
 async def run_job(app, job: dict) -> None:
     config: Config = app.state.config
-    request = ChangeRequest(
-        action=job["args"].get("action"),
-        names=list(job["args"].get("names") or []),
-        upstream_host=job["args"].get("upstream_host"),
-        port=job["args"].get("port"),
-        max_body=job["args"].get("max_body"),
-        site=job["args"].get("site"),
-    )
+    request = ChangeRequest.from_args(job["args"])
     dry_run = job["kind"] == "preview"
     argv = helper_argv(request, config.helper, dry_run=dry_run)
     timeout = config.preview_timeout_s if dry_run else config.apply_timeout_s

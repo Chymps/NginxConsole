@@ -49,6 +49,9 @@ class SiteView:
     cert_owned: bool = True
     missing_in_cert: list[str] = field(default_factory=list)
     managed_blocks: list[dict] = field(default_factory=list)
+    raw_by_host: dict[str, str] = field(default_factory=dict)
+    size_by_host: dict[str, int] = field(default_factory=dict)
+    truncated_by_host: dict[str, bool] = field(default_factory=dict)
     flags: list[str] = field(default_factory=list)
 
     @property
@@ -70,6 +73,9 @@ class SiteView:
 
     def block_count(self, host: str) -> int:
         return len(self.blocks.get(host, []))
+
+    def file_text(self, host: str) -> str:
+        return self.raw_by_host.get(host, "")
 
 
 @dataclass
@@ -152,6 +158,10 @@ def build(snapshots: dict[str, dict], config: Config, cards: list[dict],
             site.managed = site.managed or bool(row.get("managed"))
             if host not in site.hosts:
                 site.hosts.append(host)
+            if row.get("raw") is not None:
+                site.raw_by_host[host] = row["raw"]
+                site.size_by_host[host] = int(row.get("raw_bytes") or 0)
+                site.truncated_by_host[host] = bool(row.get("raw_truncated"))
             site.blocks[host] = [
                 Block(host=host, listen=" ".join(server.get("listen") or []) or "?",
                       names=list(server.get("names") or []),

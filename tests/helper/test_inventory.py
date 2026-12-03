@@ -104,3 +104,18 @@ def test_inventory_is_read_only(env):
     second = env.run("inventory", "--json").json
     assert stable(first) == stable(second)
     assert env.calls("certbot") == []
+
+def test_inventory_ships_the_file_text_for_the_read_only_view(env):
+    sites = sites_by_file(env)
+    planckly = sites["planckly"]
+    assert planckly["raw"].startswith("# Define connection upgrade mapping")
+    assert planckly["raw_bytes"] > 100
+    assert planckly["raw_truncated"] is False
+    assert "PRIVATE KEY" not in planckly["raw"]
+
+
+def test_the_file_text_is_capped(env):
+    env.write_site("huge.planckly.com", env.managed_text("huge.planckly.com") * 2000)
+    site = sites_by_file(env)["huge.planckly.com.conf"]
+    assert site["raw_truncated"] is True
+    assert len(site["raw"]) == 64 * 1024

@@ -132,6 +132,23 @@ class ChangeRequest:
     def args_hash(self) -> str:
         return hashlib.sha256(self.canonical().encode()).hexdigest()
 
+    @classmethod
+    def from_args(cls, args: dict) -> "ChangeRequest":
+        """Rebuild exactly what was stored, so a queued job cannot lose a field.
+
+        `block` was silently dropped here once: previews on a single-block file kept
+        working while every apply on a multi-block file failed with `block_required`.
+        """
+        return cls(
+            action=str(args.get("action") or ""),
+            names=list(args.get("names") or []),
+            upstream_host=args.get("upstream_host"),
+            port=args.get("port"),
+            max_body=args.get("max_body"),
+            site=args.get("site"),
+            block=args.get("block"),
+        )
+
 
 def build_add(names: list[str] | str, upstream_host: str, port: str | int,
               max_body: str, config: Config) -> ChangeRequest:

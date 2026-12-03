@@ -31,7 +31,7 @@ def show(label: str, response: httpx.Response, expect: int = 200) -> str:
     ok = response.status_code == expect
     print("%-34s %s %s" % (label, response.status_code, "" if ok else "<-- expected %d" % expect))
     if not ok:
-        print(response.text[:600])
+        print(response.text[:600].encode("ascii", "replace").decode())
         raise SystemExit(1)
     return response.text
 
@@ -76,7 +76,8 @@ def main() -> int:
         keys = _re.findall(r'href="/sites/([^"/]+)"', sites)
         assert keys, "the sites page links to no site"
         detail = show("GET /sites/%s" % keys[0], client.get("/sites/%s" % keys[0]))
-        assert "What nginx reads on" in detail, "site page does not list the nginx blocks"
+        assert "File contents" in detail, "site page has no read-only file view"
+        assert "# managed-by: nginx-add-proxy" in detail, "the file text is not in the page"
         assert "Blocks" in detail, "site page does not list the managed blocks"
         assert 'class="crumbs"' in detail and 'href="/sites"' in detail, "no breadcrumb trail"
         assert 'data-dialog="add-names-1"' in detail, "no add-names trigger"

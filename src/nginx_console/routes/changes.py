@@ -165,9 +165,7 @@ async def change_apply(request: Request, group: str):
         raise HTTPException(status_code=403, detail="this preview belongs to another user")
 
     args = json.loads(first_args) if isinstance(first_args, str) else first_args
-    request_obj = ChangeRequest(action=args["action"], names=list(args["names"]),
-                                upstream_host=args.get("upstream_host"), port=args.get("port"),
-                                max_body=args.get("max_body"), site=args.get("site"))
+    request_obj = ChangeRequest.from_args(args)
     apply_group = str(uuid.uuid4())
     previous = None
     for row in rows:

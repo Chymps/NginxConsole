@@ -35,6 +35,7 @@ import tempfile
 
 SCHEMA = 1
 MAX_NAMES = 25
+MAX_RAW_BYTES = 64 * 1024
 
 EXIT_OK = 0
 EXIT_USAGE = 2
@@ -1287,11 +1288,18 @@ def action_inventory(ctx: Context) -> dict:
 
 
 def _site_payload(site: Site) -> dict:
+    # The console shows this verbatim: it is the file nginx actually reads. No private
+    # key material can be in it (the helper only ever writes paths), but it is capped so
+    # a pathological file cannot bloat the snapshot.
+    body = site.raw
     payload = {
         "file": os.path.basename(site.path),
         "path": site.path,
         "enabled": site.enabled,
         "managed": site.managed,
+        "raw": body[:MAX_RAW_BYTES],
+        "raw_bytes": len(body.encode("utf-8", "replace")),
+        "raw_truncated": len(body.encode("utf-8", "replace")) > MAX_RAW_BYTES,
         "managed_info": None,
         "servers": [],
     }

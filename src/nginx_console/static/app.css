@@ -232,3 +232,11 @@ dialog::backdrop { background: rgba(0,0,0,.62); backdrop-filter: blur(2px); }
 dialog[open] {
   position: fixed; inset: 0; margin: auto; height: fit-content; max-height: 86vh; overflow: auto;
 }
+/* ---------- read-only file view */
+.fileview { border-top: 1px solid var(--line); padding: 8px 0; }
+.fileview:first-of-type { border-top: 0; }
+.fileview summary { display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; }
+.fileview pre.file {
+  margin: 10px 0 4px; max-height: 380px; background: #0b0b0d; border-color: var(--line);
+  font-size: 12px; line-height: 1.45;
+}

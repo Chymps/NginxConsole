@@ -10,8 +10,10 @@ sys.path.insert(0, os.path.join(ROOT, "src"))
 
 from nginx_console.config import Config, Upstream  # noqa: E402
 from nginx_console.validate import (  # noqa: E402
+    ChangeRequest,
     Invalid,
     build_add,
+    build_add_block,
     build_add_names,
     helper_argv,
     normalise_names,
@@ -107,3 +109,24 @@ def test_helper_argv_accepts_an_interpreter_prefix():
     assert argv[0] == "C:\\python.exe"
     assert argv[1] == "C:\\app\\helper.py"
     assert argv[2] == "add"
+
+def test_a_stored_request_survives_a_round_trip():
+    """Regression: the job runner used to drop `block` when rebuilding the request."""
+    original = build_add_names("app.planckly.com", "api.planckly.com", config(),
+                               block="app.planckly.com")
+    rebuilt = ChangeRequest.from_args(original.as_args())
+    assert rebuilt == original
+    assert rebuilt.block == "app.planckly.com"
+    assert helper_argv(rebuilt, "/h", dry_run=False) == [
+        "/h", "add-names", "app.planckly.com", "api.planckly.com",
+        "--block", "app.planckly.com", "--json"]
+
+
+def test_add_block_request_round_trip():
+    original = build_add_block("app.planckly.com", ["shop.planckly.com", "www.shop.planckly.com"],
+                               "localhost", "9090", "32m", config())
+    rebuilt = ChangeRequest.from_args(original.as_args())
+    assert rebuilt == original
+    argv = helper_argv(rebuilt, "/h", dry_run=True)
+    assert argv[1:5] == ["add-block", "app.planckly.com", "shop.planckly.com", "9090"]
+    assert "--alias" in argv and "www.shop.planckly.com" in argv

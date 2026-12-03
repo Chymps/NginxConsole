@@ -167,3 +167,19 @@ Still CLI-only, by design: removing a name, deleting a block, deleting a site, d
 - The `dev/fake-root` is kept across restarts for interactive review: start with
   `NGINX_CONSOLE_KEEP_FAKE=1`. Without it the harness rebuilds the tree, which is what the
   automated smoke wants but what makes a hand-built demo vanish.
+## The site page shows the file itself (2026-12-03)
+
+The per-host section that re-shaped the blocks (`listen`, location count, `proxy_pass`, name chips)
+was a derived view of data already on the page — the Blocks panel and the Domains table say the same
+things, better. It is now **`File contents`: the raw vhost text, read-only, one collapsible per host**,
+with that host's block count and byte size in the summary. `inventory --json` carries it as
+`raw` / `raw_bytes` / `raw_truncated` (capped at 64 KB). No secret can be in there — the helper only
+ever writes certificate *paths* — but the cap keeps a pathological file out of the snapshot.
+
+Two bugs surfaced while doing this, both from the review:
+
+- **The job runner rebuilt `ChangeRequest` by hand and dropped `block`**, so `--block` never reached the
+  helper: every apply on a multi-block site failed with `block_required`, while single-block sites kept
+  working and hid it. `ChangeRequest.from_args()` is now the only rebuild path (runner and apply both
+  use it), with round-trip tests.
+- `add-names` on block 0 used to delete the file header (fixed in the previous commit).
