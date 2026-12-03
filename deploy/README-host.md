@@ -60,6 +60,7 @@ needs to write the nginx and certificate trees and run certbot.
     nginx-add-proxy add-names *    add names to an existing block, expanding its certificate
     nginx-add-proxy issue-cert *   issue a certificate for names that exist without coverage
     nginx-add-proxy register *     register names with acme-dns; prints the CNAME to create
+                              (--share / --adopt: move one registration between hosts)
     nginx-add-proxy inventory --json   the read path; also reports nginx -t
 
 `prepare` and `remove` are **not** on that list on purpose: `prepare` and `remove` are the human

@@ -289,6 +289,11 @@ def main() -> int:
             "the DNS step must be marked with the user icon, not a label"
         assert 'title="Your step: the console cannot do this one"' in blocked_page
         assert "demo.planckly.com" in blocked_page, "the step must name the domain"
+        assert 'class="grid step-table"' in blocked_page, "the DNS step must be a table"
+        assert "acme-dns registration" in blocked_page, \
+            "the column must say which registration it means"
+        assert "not registered" in blocked_page and "no DNS entry found" in blocked_page
+        assert "not found (no registration)" not in blocked_page, "the old wording is confusing"
         assert "_acme-challenge.demo.planckly.com" not in blocked_page, \
             "there is no record to create until the name is registered — Register comes first"
         assert "nginx-add-proxy prepare" not in blocked_page, \

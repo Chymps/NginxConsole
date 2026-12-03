@@ -84,19 +84,20 @@ name is not registered or its CNAME does not resolve — see §3.
 
 ## 3. Add a name to an existing site (and the prerequisites per name)
 
-**One acme-dns registration per name, and it must exist on both hosts.** The console can do the
-registration itself; the only manual act left is creating the DNS record.
+**One acme-dns registration per name for the cluster, not per host.** Registering twice (once on each
+host) produces two different targets, and DNS can hold only one, so the console registers once and
+copies the account to the other host. The only manual act left is creating the DNS record.
 
-From the browser: preview the change. If a name is not registered yet, the prerequisites step says
-so and offers **Register N Names** — that page shows the names, asks for a TOTP code, and queues a
-dry run. Press **Register on Every Host** on the next page and the helper registers the name on
-each host (`register`, which writes only `registrations.json`) and prints the target. Then:
+From the browser, in the run page, the **Add the DNS record** step shows one row per name: its acme-dns
+registration and its CNAME. If the registration is missing, the step offers **Register** and nothing
+else; pressing it registers here, copies the account to every other host in this change, and comes back
+with the record and a **Copy** button. Then:
 
 1. Create that CNAME at one.com — `_acme-challenge.<name> CNAME <target>`. A CNAME cannot coexist
    with a TXT at the same name, so delete a stale TXT first.
 2. Confirm from **each** host: `dig +short CNAME _acme-challenge.shop.planckly.com`
-3. Run the change again → **Begin Process**. Nothing is issued until the CNAME resolves on every
-   selected host; that is what the first step checks.
+3. Press **Done** on the step. Nothing is issued until the CNAME resolves on every selected host;
+   that is what the first step checks.
 
 The CLI path still exists for a host with no console reachable, or for a batch:
 

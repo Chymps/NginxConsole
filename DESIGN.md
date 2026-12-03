@@ -224,7 +224,7 @@ The helper is the privileged seam, so it is the most carefully specified part.
 | `add-block SITE NAME PORT [--alias NAME]... [--host ADDR] [--max-body SIZE] [--dry-run] [--json]` | Another server block **inside an existing managed file**, with its own certificate lineage. Existing blocks keep their exact text. |
 | `add-names SITE [--block BLOCK] NAME [NAME]... [--dry-run] [--json]` | Adds names to one block and expands **that block's** certificate. `--block` is required once a file holds more than one block. |
 | `issue-cert SITE --block BLOCK [--dry-run] [--json]` | Issue the certificate a block's existing names need, without touching the vhost. |
-| `register NAME [NAME]... [--dry-run] [--json]` | **Additive**: register names with acme-dns and return the CNAME target to create. Writes only `registrations.json` (atomic, 0600, one backup); no nginx write, no certificate, no reload. |
+| `register NAME [NAME]... [--dry-run] [--json] [--share] [--adopt]` | **Additive**: register names with acme-dns and return the CNAME target to create. Writes only `registrations.json` (atomic, 0600, one backup); no nginx write, no certificate, no reload. `--share` adds the credentials to the JSON for the console to copy to the other host; `--adopt` writes the registrations read from **stdin**, which is how the second host gets the same account without a second API call or a password in argv. |
 | `inventory --json` | Read-only snapshot of nginx, certs, sites (§5.8). |
 | `test [--json]` | `nginx -t`, for a human; not reachable from the console (§4). |
 | `list` | human text, unchanged. |
@@ -674,10 +674,19 @@ For `add`, the first name is the primary. `upstream_host` must equal one of `con
 4. **A dry run is the check, and it fails on unmet prerequisites** — a missing acme-dns registration or
    a CNAME that does not resolve makes it exit 3 with the full prerequisite table (§5.5), which is what
    stops the chain before a certificate call. The step that needs the operator is drawn as theirs (a
-   user icon, the exact `_acme-challenge` record, a **Register** button for a name with no
-   registration) and carries **Done**: `POST /changes/{group}/recheck` re-arms the chain with the same
+   user icon, a table of every name showing its acme-dns registration and its CNAME, a **Register**
+   button for names with no registration) and, once the names are registered, the record with a
+   **Copy** button and **Done**: `POST /changes/{group}/recheck` re-arms the chain with the same
    stored arguments.
-5. `GET /jobs/{id}/stream` (SSE; `X-Accel-Buffering: no`, a `: ping` every 15 s) tails the output; the
+5. **A registration is one account for the cluster, not one per host.** Registering independently on
+   api01 and api02 yields two different fulldomains for the same name, and DNS can hold only one, so
+   `POST /changes/{group}/register` (step-up) does this: a name the cluster already knows is
+   *adopted* here from the sealed row; a name nobody registered is registered here with
+   `register --share` (the credentials come back in the JSON of a synchronous run that never reaches
+   the jobs table) and stored in `acme_registrations` sealed with the app key; then every other host
+   in the change gets an `adopt` job, chained before the new dry run, whose runner decrypts the row
+   and pipes it to `register --adopt` on **stdin** — never argv, never the job row, never `ps`.
+6. `GET /jobs/{id}/stream` (SSE; `X-Accel-Buffering: no`, a `: ping` every 15 s) tails the output; the
    job page shows the stream and the final result (names, probes, archived path on rollback).
 
 ### 6.9 UI pages and routes
@@ -806,7 +815,9 @@ the host. Nothing is written to `/root/db_backup`.
 
 ## 10. v2 candidates
 
-- `prepare` from the UI (acme-dns registration replicated to both hosts through an encrypted DB column).
+- ~~`prepare` from the UI (acme-dns registration replicated to both hosts through an encrypted DB
+  column)~~ — done: `register` from the step, sealed in `acme_registrations`, adopted by the other
+  host (§6.8).
 - Remove a name from a site; disable a managed site (archive, never delete).
 - Upstream dropdown populated from running containers.
 - `stub_status` panel; `certbot renew --dry-run` button; expiry alerts into existing monitoring.

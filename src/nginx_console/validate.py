@@ -124,13 +124,14 @@ def check_body(value: str) -> str:
 
 @dataclass(frozen=True)
 class ChangeRequest:
-    action: str                      # add | add-block | add-names | issue-cert | register
+    action: str            # add | add-block | add-names | issue-cert | register | register-adopt
     names: list[str]
     upstream_host: str | None = None
     port: int | None = None
     max_body: str | None = None
     site: str | None = None          # the managed file to change
     block: str | None = None         # the server block to change (add-names)
+    share: bool = False              # register: include the credentials so another host can adopt
     extra: dict = field(default_factory=dict, compare=False)
 
     def as_args(self) -> dict:
@@ -142,6 +143,10 @@ class ChangeRequest:
             payload["site"] = self.site
         if self.action in ("add-names", "issue-cert") and self.block:
             payload["block"] = self.block
+        if self.action == "register" and self.share:
+            # Only the console's inline path sets this; the flag is part of the args hash so two
+            # different registrations never collide on one job row.
+            payload["share"] = True
         return payload
 
     def canonical(self) -> str:
@@ -165,6 +170,7 @@ class ChangeRequest:
             max_body=args.get("max_body"),
             site=args.get("site"),
             block=args.get("block"),
+            share=bool(args.get("share")),
         )
 
 
@@ -228,6 +234,11 @@ def helper_argv(request: ChangeRequest, helper: str, *, dry_run: bool) -> list[s
     cmd = split_command(helper)
     if request.action == "register":
         argv = cmd + ["register"] + list(request.names)
+        if getattr(request, "share", False):
+            argv += ["--share"]
+    elif request.action == "register-adopt":
+        # The credentials do not travel in argv; the console pipes them in on stdin.
+        argv = cmd + ["register"] + list(request.names) + ["--adopt"]
     elif request.action == "add":
         argv = cmd + ["add", request.names[0], str(request.port),
                       "--host", str(request.upstream_host), "--max-body", str(request.max_body)]

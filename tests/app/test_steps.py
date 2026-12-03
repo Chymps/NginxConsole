@@ -160,6 +160,25 @@ def test_a_missing_dns_record_is_a_step_the_user_must_take():
     assert "Register the name here" in step["note"]
 
 
+def test_the_prereq_table_says_what_is_missing_for_each_name():
+    """A table, because "registered" and "resolved" are different questions per name."""
+    missing = result(prereqs=[
+        {"name": "app.planckly.com", "required": True, "registered": True, "cname_ok": True,
+         "cname_target": "app.auth.acme-dns.io"},
+        {"name": "demo.planckly.com", "required": True, "registered": False, "cname_ok": False,
+         "cname_target": ""},
+    ])
+    step = steps.steps_for(row(missing), ADD, config())[0]
+    table = step["table"]
+    assert table["columns"] == ["Name", "acme-dns registration", "CNAME"]
+    by_name = {line[0]["text"]: line for line in table["rows"]}
+    assert by_name["app.planckly.com"][1] == {"text": "registered", "tone": "ok"}
+    assert by_name["app.planckly.com"][2] == {"text": "ok", "tone": "ok"}
+    assert by_name["demo.planckly.com"][1]["text"] == "not registered"
+    assert by_name["demo.planckly.com"][2]["text"] == "no DNS entry found", \
+        "the wording says what is missing, not 'not found (no registration)'"
+
+
 def test_a_registered_name_without_its_record_shows_the_record_not_the_register_button():
     """The two buttons are exclusive: register first, then create the record, then Done."""
     registered_only = result(prereqs=[

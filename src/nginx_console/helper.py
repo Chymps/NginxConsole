@@ -32,15 +32,25 @@ class HelperRun:
     output: list[str] = field(default_factory=list)
 
 
-async def run(config: Config, argv: list[str], *, timeout: float, on_line=None) -> HelperRun:
+async def run(config: Config, argv: list[str], *, timeout: float, on_line=None,
+              stdin: str | None = None) -> HelperRun:
     full = (["sudo", "-n"] if config.helper_sudo else []) + argv
     env = dict(os.environ)
     env.setdefault("PYTHONUNBUFFERED", "1")
     try:
         proc = subprocess.Popen(  # noqa: S603 - argv list, no shell
-            full, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env, bufsize=0)
+            full, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env, bufsize=0,
+            stdin=subprocess.PIPE if stdin is not None else None)
     except (FileNotFoundError, OSError) as exc:
         return HelperRun(rc=None, error="cannot run %s: %s" % (full[0], exc))
+    if stdin is not None:
+        # The only secret that travels this way is an acme-dns registration being adopted by a
+        # second host: it must not appear in argv, where `ps` would show it.
+        try:
+            proc.stdin.write(stdin.encode("utf-8"))
+            proc.stdin.close()
+        except (BrokenPipeError, OSError):
+            pass
 
     events: queue.Queue = queue.Queue()
     stderr_parts: list[str] = []

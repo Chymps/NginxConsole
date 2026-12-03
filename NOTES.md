@@ -782,3 +782,37 @@ unknown, record-only once it has a target), `copy.js` has two harness checks (ex
 label), and smoke walks the whole sequence — Register present and Done absent, Register clicked,
 the target and `data-copy` appear, Register gone and Done present, then Done re-arms. 280 tests,
 `ruff` clean, smoke green.
+
+## One registration for the cluster, and a table to read it (2026-12-03)
+
+Two things: the DNS step now says per name what is missing, and a registration is shared instead of
+made twice.
+
+- **A table, not a sentence.** The step shows `Name | acme-dns registration | CNAME` with
+  `registered` / `not registered` and `ok` / `no DNS entry found`. The old wording reused
+  "registration" for two different things and printed `not found (no registration)`; the column
+  header now says *which* registration, and the CNAME cell says what is missing rather than
+  repeating the word.
+- **One account per name for the cluster.** Registering on api01 and api02 separately is two
+  accounts with two different fulldomains, and DNS can only hold one — the second host would fail
+  its check forever. So `POST /changes/{group}/register` now: adopts a name the cluster already
+  knows (from the sealed row); registers a name nobody has, with `register --share` so the
+  credentials come back in a *synchronous* run that never reaches the jobs table; stores them in
+  `acme_registrations` sealed with the app key; and enqueues an `adopt` job for every other host,
+  chained in front of the new dry run.
+- **The password never touches argv.** `register --adopt` reads the payload from **stdin**; the
+  runner decrypts the row and writes it to the pipe. No password in `ps`, none in the job row, and
+  the column is a Fernet token — verified in the dev database: 248 bytes of `gAAAAA…`.
+- The migration also widens `jobs.kind` to allow `'adopt'`, which is a write but not a change phase.
+
+Evidence: the helper has four new tests (share puts credentials *only* in the JSON, adopt writes
+what it is given and calls nothing, a missing payload fails before writing, broken JSON is a usage
+error); the sudoers replay covers `register --share` and `register --adopt` against the single
+`register *` pattern; `seal`/`open_sealed` round-trip, refuse another key and are unreadable in the
+row; the prereq table is asserted cell by cell, including that the confusing wording is gone; smoke
+sees the table, `acme-dns registration`, `not registered`, `no DNS entry found` and then the record
+with its Copy button. 282 tests, `ruff` clean, smoke green.
+
+Honest limit: the two-host path is covered by the helper tests and the job wiring, not end to end —
+the dev cluster is one host, so no `adopt` job is queued there. The first real two-host change
+should be watched on the jobs page (one `adopt` job per other host, before that host's dry run).

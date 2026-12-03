@@ -11,7 +11,7 @@ import logging
 
 from psycopg import errors
 
-from . import helper, inventory
+from . import acmereg, helper, inventory
 from .config import Config
 from .validate import ChangeRequest, helper_argv
 
@@ -66,7 +66,7 @@ async def queue_by_host(pool) -> dict[str, dict[str, int]]:
 
 
 async def enqueue_run(pool, *, group_id: str, hosts: list[str], user_id: str,
-                      request: ChangeRequest) -> list[str]:
+                      request: ChangeRequest, after: str | None = None) -> list[str]:
     """One process per host: its dry run, then the real run, chained in host order.
 
     This is what Begin Process creates. The chain is the safety property: the real run's
@@ -80,6 +80,8 @@ async def enqueue_run(pool, *, group_id: str, hosts: list[str], user_id: str,
                                 user_id=user_id, kind="preview", request=request)
         if last:
             await chain(pool, last, preview)
+        elif after:
+            await chain(pool, after, preview)
         apply_id = await enqueue(pool, group_id=group_id, source_group=group_id, host=host,
                                  user_id=user_id, kind="apply", request=request)
         await chain(pool, preview, apply_id)
@@ -162,10 +164,21 @@ async def run_job(app, job: dict) -> None:
     argv = helper_argv(request, config.helper, dry_run=dry_run)
     timeout = config.preview_timeout_s if dry_run else config.apply_timeout_s
 
+    stdin = None
+    if request.action == "register-adopt":
+        # The credentials come from the sealed row, through this process, never through argv.
+        store = await acmereg.load(app.state.pool, config.secret_key, request.names)
+        missing = [name for name in request.names if name not in store]
+        if missing:
+            await finish(app, job["id"], status="failed", exit_code=None, result=None,
+                         note="failed: no shared acme-dns registration for %s" % ", ".join(missing))
+            return
+        stdin = acmereg.as_stdin({name: store[name] for name in request.names})
+
     async def sink(line: str) -> None:
         await append_output(app, job["id"], line)
 
-    run = await helper.run(config, argv, timeout=timeout, on_line=sink)
+    run = await helper.run(config, argv, timeout=timeout, on_line=sink, stdin=stdin)
     payload = run.result if isinstance(run.result, dict) else None
     ok = run.rc == 0 and bool(payload and payload.get("ok"))
     status = "succeeded" if ok else "failed"

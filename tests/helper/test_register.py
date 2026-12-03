@@ -131,3 +131,55 @@ def test_human_output_names_the_record(env):
     assert result.rc == 0, result
     assert "_acme-challenge.demo.planckly.com" in result.out
     assert "CNAME" in result.out and "demo.auth.acme-dns.io" in result.out
+
+# ---------------------------------------------------------------- sharing across hosts
+
+def test_share_puts_the_credentials_in_the_json_and_nowhere_else(env):
+    """The console copies a registration to the second host; that needs the credentials once."""
+    write_reg(env, {})
+    env.extra_env = {"NAP_ACME_REGISTER_FILE": response_file(env)}
+    result = env.run("register", "share.planckly.com", "--share", "--json")
+    assert result.rc == 0, result
+    row = result.json["names"][0]
+    assert result.json["shared"] is True
+    assert row["registration"]["fulldomain"]
+    assert row["registration"]["username"] and row["registration"]["password"]
+    assert "share.planckly.com" in read_reg(env)
+    # without --share the credential fields are absent, so a queued job cannot leak them
+    write_reg(env, {})
+    env.extra_env = {"NAP_ACME_REGISTER_FILE": response_file(env)}
+    plain = env.run("register", "plain.planckly.com", "--json")
+    assert "registration" not in plain.json["names"][0]
+    assert "shared" not in plain.json
+
+
+def test_adopt_writes_the_registration_it_is_given_and_calls_nothing(env):
+    write_reg(env, {})
+    payload = {"adopt.planckly.com": {
+        "username": "u", "password": "p", "subdomain": "sub",
+        "fulldomain": "adopt.planckly.com.auth.acme-dns.io"}}
+    result = env.run("register", "adopt.planckly.com", "--adopt", "--json",
+                     stdin=json.dumps(payload))
+    assert result.rc == 0, result
+    assert result.json["adopted"] is True
+    row = result.json["names"][0]
+    assert row["target"] == "adopt.planckly.com.auth.acme-dns.io"
+    assert row["already_registered"] is True
+    assert read_reg(env)["adopt.planckly.com"]["username"] == "u"
+    assert env.calls("acme-register") == [], "adopting must not call the acme-dns API"
+
+
+def test_adopt_without_a_payload_for_the_name_fails_before_writing(env):
+    write_reg(env, {"keep.planckly.com": {"fulldomain": "keep.auth.acme-dns.io"}})
+    before = read_reg(env)
+    result = env.run("register", "missing.planckly.com", "--adopt", "--json", stdin="{}")
+    assert result.rc == 3, result
+    assert result.json["error"]["code"] == "prereq_missing"
+    assert read_reg(env) == before
+
+
+def test_adopt_with_broken_json_is_a_usage_error(env):
+    write_reg(env, {})
+    result = env.run("register", "x.planckly.com", "--adopt", "--json", stdin="{not json")
+    assert result.rc == 2, result
+    assert result.json["error"]["code"] == "usage"

@@ -1,4 +1,5 @@
-"""Security primitives: TOTP window and replay, passwords, tokens, step-up window."""
+"""Security primitives: TOTP window and replay, passwords, tokens, step-up, sealing at rest."""
+import json
 import os
 import sys
 import time
@@ -10,7 +11,7 @@ from cryptography.fernet import Fernet
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.join(ROOT, "src"))
 
-from nginx_console import security  # noqa: E402
+from nginx_console import acmereg, security  # noqa: E402
 
 SECRET = "JBSWY3DPEHPK3PXP"
 
@@ -84,3 +85,24 @@ def test_invite_hash_is_domain_separated():
 def test_stepup_deadline_is_twenty_minutes():
     now = 1_000_000.0
     assert security.stepup_deadline(now) == now + 20 * 60
+
+# ------------------------------------------------------------------ sealed at rest
+
+def test_a_sealed_value_round_trips_and_is_not_readable_in_the_row():
+    key = Fernet.generate_key().decode()
+    blob = security.seal(key, '{"username": "u", "password": "p"}')
+    assert b"password" not in blob, "the payload must not be recognisable in the column"
+    assert security.open_sealed(key, blob) == '{"username": "u", "password": "p"}'
+
+
+def test_a_sealed_value_under_another_key_is_refused():
+    blob = security.seal(Fernet.generate_key().decode(), "secret")
+    with pytest.raises(security.InvalidToken):
+        security.open_sealed(Fernet.generate_key().decode(), blob)
+
+
+def test_the_adopt_stdin_shape_is_what_the_helper_documented():
+    """`register --adopt` reads {name: {username, password, fulldomain, subdomain}} from stdin."""
+    payload = acmereg.as_stdin({"a.planckly.com": {"fulldomain": "x.auth.acme-dns.io",
+                                                   "username": "u", "password": "p"}})
+    assert json.loads(payload)["a.planckly.com"]["fulldomain"] == "x.auth.acme-dns.io"

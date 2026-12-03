@@ -110,8 +110,22 @@ def constant_time_eq(left: str, right: str) -> bool:
     return hmac.compare_digest(left.encode(), right.encode())
 
 
+def seal(secret_key: str, text: str) -> bytes:
+    """Encrypt a value at rest with the same key the TOTP secrets use.
+
+    One key for everything encrypted in this database keeps the deployment story simple: lose it
+    and both the TOTP enrolments and the acme-dns registrations are gone, which is the same
+    recovery — re-enrol, re-register.
+    """
+    return Fernet(secret_key.encode()).encrypt(text.encode())
+
+
+def open_sealed(secret_key: str, blob: bytes | memoryview) -> str:
+    return Fernet(secret_key.encode()).decrypt(bytes(blob)).decode()
+
+
 __all__ = [
     "Totp", "Fernet", "InvalidToken", "hash_password", "verify_password", "verify_dummy",
     "password_needs_rehash", "new_token", "token_hash", "random_invite", "invite_hash",
-    "stepup_deadline", "constant_time_eq", "STEPUP_SECONDS", "os",
+    "stepup_deadline", "constant_time_eq", "seal", "open_sealed", "STEPUP_SECONDS", "os",
 ]

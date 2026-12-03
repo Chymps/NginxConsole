@@ -6,7 +6,8 @@
 # human CLI (the legacy script), and `inventory --json` already reports nginx.test_ok.
 #
 # `register` writes only /etc/letsencrypt/acme-dns/registrations.json — no nginx write, no
-# certificate, no reload — and exists so that adding a domain needs no shell. The list must
+# certificate, no reload — and exists so that adding a domain needs no shell. Its `--adopt` flag
+# reads the shared registration from stdin, so no password ever appears in argv. The list must
 # match what src/nginx_console/validate.py helper_argv() can emit:
 # tests/deploy/test_sudoers.py fails if the code grows a subcommand this file does not allow.
 Cmnd_Alias NGINX_CONSOLE = \

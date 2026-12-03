@@ -68,10 +68,11 @@ def _context(config: Config):
 def _step(key: str, *, title: str = "", kind: str = "auto", state: str = "pending",
           summary: str = "", rows: list | None = None, lines: list | None = None,
           body: str = "", note: str = "", register: list | None = None,
-          records: list | None = None) -> dict:
+          records: list | None = None, table: dict | None = None) -> dict:
     return {"key": key, "title": title or TITLES.get(key, key), "kind": kind, "state": state,
             "summary": summary, "rows": rows or [], "lines": lines or [], "body": body,
-            "note": note, "register": register or [], "records": records or []}
+            "note": note, "register": register or [], "records": records or [],
+            "table": table or {}}
 
 
 def _mark(step: dict) -> None:
@@ -99,13 +100,18 @@ def _prereqs(context, result: dict, request: ChangeRequest) -> dict:
     prereqs = result.get("prereqs") or []
     needed = [p for p in prereqs if p.get("required", True)]
     blocked = [p for p in needed if not p.get("registered") or not p.get("cname_ok")]
-    rows = []
-    for p in needed:
-        rows.append(("%s — registered" % p.get("name", "?"),
-                     "yes" if p.get("registered") else "no"))
-        rows.append(("%s — CNAME" % p.get("name", "?"),
-                     ("resolves to %s" % p.get("cname_target")) if p.get("cname_ok")
-                     else "not found (%s)" % (p.get("cname_target") or "no registration")))
+    # One row per name, because the two facts are different questions: "is there an acme-dns
+    # account for it" and "does its record resolve". Both are needed and either can be missing.
+    table = {
+        "columns": ["Name", "acme-dns registration", "CNAME"],
+        "rows": [[
+            {"text": p.get("name") or "?"},
+            {"text": "registered" if p.get("registered") else "not registered",
+             "tone": "ok" if p.get("registered") else "bad"},
+            {"text": "ok" if p.get("cname_ok") else "no DNS entry found",
+             "tone": "ok" if p.get("cname_ok") else "bad"},
+        ] for p in needed],
+    }
     if not prereqs:
         return _step("prereqs", kind="auto", state="done" if result else "pending",
                      summary="Every name already has a registration and a resolving CNAME.")
@@ -119,9 +125,9 @@ def _prereqs(context, result: dict, request: ChangeRequest) -> dict:
                 "Create the record at the DNS provider, then press Done — the check runs again.")
         return _step("prereqs", kind="user", state="waiting",
                      summary="%d of %d names are not ready yet." % (len(blocked), len(needed)),
-                     rows=rows, note=note, records=records, register=unregistered)
+                     table=table, note=note, records=records, register=unregistered)
     return _step("prereqs", kind="auto", state="done",
-                 summary="Every name is registered and its CNAME resolves.", rows=rows)
+                 summary="Every name is registered and its CNAME resolves.", table=table)
 
 
 def _cert(context, config: Config, result: dict, request: ChangeRequest) -> dict:

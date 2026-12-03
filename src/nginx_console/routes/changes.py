@@ -8,7 +8,7 @@ import uuid
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, StreamingResponse
 
-from .. import auth, helper, jobs, vhostrender
+from .. import acmereg, auth, helper, jobs, vhostrender
 from ..config import Config
 from ..steps import steps_for
 from ..validate import (
@@ -18,7 +18,6 @@ from ..validate import (
     build_add_block,
     build_add_names,
     build_issue_cert,
-    build_register,
     helper_argv,
 )
 
@@ -76,8 +75,8 @@ def _confirm(request: Request, config: Config, change: ChangeRequest, form,
     })
 
 
-async def _start_run(request: Request, request_obj: ChangeRequest, hosts: list[str]
-                     ) -> RedirectResponse:
+async def _start_run(request: Request, request_obj: ChangeRequest, hosts: list[str],
+                     *, after: str | None = None) -> RedirectResponse:
     """Begin Process: one chain per host, dry run then real run, in the configured order.
 
     The step-up code was already checked by the caller, so this request is the authorization:
@@ -91,7 +90,7 @@ async def _start_run(request: Request, request_obj: ChangeRequest, hosts: list[s
     # (source_group, host) then refuses the second apply, which is how this was caught.
     hosts = list(dict.fromkeys(hosts))
     await jobs.enqueue_run(request.app.state.pool, group_id=group, hosts=hosts,
-                           user_id=principal.id, request=request_obj)
+                           user_id=principal.id, request=request_obj, after=after)
     await auth.audit(request, "change.apply",
                      detail={"group": group, "action": request_obj.action,
                              "names": request_obj.names, "hosts": hosts, "chained": True})
@@ -229,6 +228,20 @@ def _effective(card: dict) -> dict | None:
     return card.get("preview") or apply_row
 
 
+def _adopt_state(row: dict | None) -> str:
+    """What the adopt job on *this* host is doing, when the cluster shares a registration."""
+    if not row:
+        return ""
+    status = row["status"]
+    if status in ("queued", "running"):
+        return "Copying the shared acme-dns registration to this host…"
+    if status == "succeeded":
+        return "The shared acme-dns registration is on this host now — press Done to check again."
+    if status == "failed":
+        return "Copying the shared acme-dns registration to this host failed — see its job log."
+    return ""
+
+
 def _cards(rows: list[dict], change: ChangeRequest, config: Config) -> list[dict]:
     """One card per host for a chain of (dry run, real run) jobs, in configured host order."""
     by_host: dict[str, dict] = {}
@@ -236,7 +249,7 @@ def _cards(rows: list[dict], change: ChangeRequest, config: Config) -> list[dict
     for row in rows:
         host = row["host"]
         if host not in by_host:
-            by_host[host] = {"host": host, "preview": None, "apply": None}
+            by_host[host] = {"host": host, "preview": None, "apply": None, "adopt": None}
             order.append(host)
         by_host[host][row["kind"]] = row
     cards = []
@@ -245,7 +258,8 @@ def _cards(rows: list[dict], change: ChangeRequest, config: Config) -> list[dict
         effective = _effective(card)
         cards.append({
             "host": host, "preview": card["preview"], "apply": card["apply"],
-            "row": effective, "state": _run_state(card["preview"], card["apply"]),
+            "adopt": card["adopt"], "row": effective,
+            "state": _adopt_state(card["adopt"]) or _run_state(card["preview"], card["apply"]),
             "steps": steps_for(effective, change, config) if effective else [],
         })
     return cards
@@ -309,9 +323,15 @@ def _unregistered(rows: list[dict]) -> list[str]:
 async def change_register(request: Request, group: str):
     """Register the names this step is waiting for — inline, then check again.
 
-    Synchronous on purpose: one HTTP call to acme-dns writes `registrations.json` on this host and
-    returns the CNAME target, so the record appears inside the step instead of on another page.
-    Afterwards the chain is re-armed, so the next page state is the check that now sees it.
+    Three things happen, in this order, because a registration is one account for the whole cluster:
+
+    1. a name this cluster already knows is *adopted* here, from the sealed row;
+    2. a name nobody has registered is registered here, `--share` so the credentials come back;
+    3. every other host in this change gets an `adopt` job, chained before the new dry run, so it
+       ends up with the same account instead of a second one with a different CNAME target.
+
+    The synchronous part is what keeps it inline: the CNAME target exists by the time the page comes
+    back, so the record appears inside the step instead of on another page.
     """
     principal = auth.require_user(request)
     form = await request.form()
@@ -327,21 +347,55 @@ async def change_register(request: Request, group: str):
     if not names:
         raise HTTPException(status_code=409,
                             detail="every name on this change is already registered")
-    try:
-        register = build_register(names, config)
-    except Invalid as bad:
-        raise HTTPException(status_code=400, detail=bad.message) from bad
-    run = await helper.run(config, helper_argv(register, config.helper, dry_run=False),
-                           timeout=90)
-    result = run.result or {}
-    if not result.get("ok"):
-        message = ((result.get("error") or {}).get("message") or run.error
-                   or "the registration call failed")
-        await auth.audit(request, "change.register", ok=False,
-                         detail={"group": group, "names": names, "error": message})
-        raise HTTPException(status_code=502, detail=message)
-    await auth.audit(request, "change.register", detail={"group": group, "names": names})
-    return await _start_run(request, change, hosts)
+
+    shared = await acmereg.load(pool, config.secret_key, names)
+    known = [name for name in names if name in shared]
+    fresh = [name for name in names if name not in shared]
+
+    if known:
+        adopt = ChangeRequest(action="register-adopt", names=known)
+        run = await helper.run(config, helper_argv(adopt, config.helper, dry_run=False),
+                               timeout=90, stdin=acmereg.as_stdin(
+                                   {name: shared[name] for name in known}))
+        if not (run.result or {}).get("ok"):
+            raise HTTPException(status_code=502, detail=_helper_message(run, "adoption failed"))
+
+    if fresh:
+        register = ChangeRequest(action="register", names=fresh, share=True)
+        run = await helper.run(config, helper_argv(register, config.helper, dry_run=False),
+                               timeout=90)
+        result = run.result or {}
+        if not result.get("ok"):
+            message = _helper_message(run, "the registration call failed")
+            await auth.audit(request, "change.register", ok=False,
+                             detail={"group": group, "names": fresh, "error": message})
+            raise HTTPException(status_code=502, detail=message)
+        payloads = {row["name"]: row["registration"] for row in (result.get("names") or [])
+                    if row.get("registration")}
+        if not payloads:
+            raise HTTPException(status_code=502,
+                                detail="the helper did not return the registration")
+        for name, payload in payloads.items():
+            await acmereg.save(pool, config.secret_key, name, payload, principal.id)
+
+    # Copy the account to the other hosts of this change; the chain starts after those jobs.
+    elsewhere = [host for host in dict.fromkeys(hosts) if host != config.host_id]
+    adopt_last = None
+    for host in elsewhere:
+        job_id = await jobs.enqueue(pool, group_id=group, source_group=None, host=host,
+                                   user_id=principal.id, kind="adopt",
+                                   request=ChangeRequest(action="register-adopt", names=names))
+        if adopt_last:
+            await jobs.chain(pool, adopt_last, job_id)
+        adopt_last = job_id
+    await auth.audit(request, "change.register",
+                     detail={"group": group, "names": names, "registered_here": fresh,
+                             "adopted_here": known, "copied_to": elsewhere})
+    return await _start_run(request, change, hosts, after=adopt_last)
+
+
+def _helper_message(run, fallback: str) -> str:
+    return ((run.result or {}).get("error") or {}).get("message") or run.error or fallback
 
 
 @router.get("/jobs", response_class=HTMLResponse)

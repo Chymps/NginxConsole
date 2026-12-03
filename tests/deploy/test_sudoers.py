@@ -31,6 +31,10 @@ REQUESTS = {
     "issue-cert": ChangeRequest(action="issue-cert", names=[], site="app.planckly.com",
                                 block="app.planckly.com"),
     "register": ChangeRequest(action="register", names=["demo.planckly.com"]),
+    # the two flags the console's inline registration adds: `--share` on the host that calls
+    # acme-dns, `--adopt` on the other one. Both must still match the single `register *` pattern.
+    "register-share": ChangeRequest(action="register", names=["demo.planckly.com"], share=True),
+    "register-adopt": ChangeRequest(action="register-adopt", names=["demo.planckly.com"]),
 }
 
 

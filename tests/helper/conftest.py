@@ -221,13 +221,14 @@ class Env:
         env.update(getattr(self, "extra_env", {}))
         return env
 
-    def run(self, *args, timeout=120):
-        return self.run_script(HELPER, *args, timeout=timeout)
+    def run(self, *args, timeout=120, stdin=None):
+        return self.run_script(HELPER, *args, timeout=timeout, stdin=stdin)
 
-    def run_script(self, script, *args, timeout=120):
+    def run_script(self, script, *args, timeout=120, stdin=None):
         proc = subprocess.run(
             [sys.executable, script] + list(args),
             capture_output=True, text=True, env=self.environ(), timeout=timeout,
+            input=stdin,
         )
         return Result(proc)
 

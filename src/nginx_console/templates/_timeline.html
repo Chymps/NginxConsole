@@ -22,6 +22,16 @@
     </button>
     <div class="step-body">
       {% if step.summary %}<p class="step-summary">{{ step.summary }}</p>{% endif %}
+      {% if step.table %}
+      <table class="grid step-table">
+        <thead><tr>{% for column in step.table.columns %}<th>{{ column }}</th>{% endfor %}</tr></thead>
+        <tbody>
+          {% for line in step.table.rows %}
+          <tr>{% for cell in line %}<td class="{{ cell.tone or '' }}">{{ cell.text }}</td>{% endfor %}</tr>
+          {% endfor %}
+        </tbody>
+      </table>
+      {% endif %}
       {% if step.rows %}
       <dl class="facts">
         {% for label, value in step.rows %}<dt>{{ label }}</dt><dd class="mono wrap">{{ value }}</dd>{% endfor %}

@@ -897,14 +897,35 @@ def action_register(ctx: Context, args, log: Log) -> dict:
                      "target": str(entry.get("fulldomain") or ""),
                      "already_registered": bool(entry)})
     dry_run = bool(getattr(args, "dry_run", False))
+    adopt = bool(getattr(args, "adopt", False))
+    share = bool(getattr(args, "share", False))
     result = {"schema": SCHEMA, "ok": True, "error": None, "action": "register",
-              "dry_run": dry_run, "applied": False,
+              "dry_run": dry_run, "applied": False, "adopted": adopt,
               "registrations_file": ctx.reg_file, "names": rows,
               "counts": {"before": len(registered), "after": len(registered)}}
+
+    if adopt:
+        # Another host registered the name; this one only needs the same account written locally.
+        # The payload arrives on stdin, never in argv, so it never shows up in `ps`.
+        incoming = _adopted(names)
+        for row in rows:
+            entry = incoming[row["name"]]
+            registered[row["name"]] = entry
+            row["target"] = str(entry.get("fulldomain") or "")
+            row["already_registered"] = True
+        if dry_run:
+            log("%d names would adopt the shared acme-dns registration" % len(rows))
+            return result
+        write_registrations(ctx, registered, log)
+        result["applied"] = True
+        result["counts"]["after"] = len(registered)
+        return result
+
     pending = [row for row in rows if not row["already_registered"]]
     if not pending:
         log("every name is already registered with acme-dns")
         result["applied"] = True
+        _share_registrations(result, rows, registered, share)
         return result
     if dry_run:
         log("%d of %d names would be registered: %s" % (
@@ -930,7 +951,48 @@ def action_register(ctx: Context, args, log: Log) -> dict:
         log("registered %s -> %s" % (row["name"], target))
     result["applied"] = True
     result["counts"]["after"] = len(registered)
+    _share_registrations(result, rows, registered, share)
     return result
+
+
+def _share_registrations(result: dict, rows: list[dict], registered: dict, share: bool) -> None:
+    """`--share` puts the credentials in the JSON so the console can copy them to the other host.
+
+    Only the console's inline registration uses it, and it is synchronous: that output is never
+    written to the jobs table, so the password exists in memory and in the sealed database row.
+    """
+    if not share:
+        return
+    result["shared"] = True
+    for row in rows:
+        entry = registered.get(row["name"]) or {}
+        if entry.get("fulldomain"):
+            row["registration"] = dict(entry)
+
+
+def _adopted(names: list[str]) -> dict:
+    """Read `{name: registration}` from stdin: the credentials arrive on the pipe, not argv."""
+    try:
+        raw = sys.stdin.read() if not sys.stdin.isatty() else ""
+    except OSError as exc:
+        raise Fail(EXIT_USAGE, "usage", "cannot read the adopted registration: %s" % exc) from exc
+    try:
+        data = json.loads(raw or "{}")
+    except ValueError as exc:
+        raise Fail(EXIT_USAGE, "usage",
+                   "the adopted registration is not valid JSON: %s" % exc) from exc
+    if not isinstance(data, dict):
+        raise Fail(EXIT_USAGE, "usage", "the adopted registration must be a JSON object")
+    if isinstance(data.get("registrations"), dict):
+        data = data["registrations"]
+    out = {}
+    for name in names:
+        entry = data.get(name)
+        if not isinstance(entry, dict) or not entry.get("fulldomain"):
+            raise Fail(EXIT_PREREQ, "prereq_missing",
+                       "no adopted registration was supplied for %s" % name)
+        out[name] = entry
+    return out
 
 
 # --------------------------------------------------------------------------- locking
@@ -1682,6 +1744,10 @@ def build_parser() -> argparse.ArgumentParser:
     reg.add_argument("names", nargs="+")
     reg.add_argument("--dry-run", action="store_true")
     reg.add_argument("--json", action="store_true")
+    reg.add_argument("--share", action="store_true",
+                     help="include the credentials in the JSON, so another host can adopt them")
+    reg.add_argument("--adopt", action="store_true",
+                     help="write the registrations given on stdin instead of calling acme-dns")
 
     inv = sub.add_parser("inventory", help="read-only snapshot of nginx, certificates and sites")
     inv.add_argument("--json", action="store_true")
