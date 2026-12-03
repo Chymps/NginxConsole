@@ -27,7 +27,7 @@
     <td class="mono">{{ site.upstream or '—' }}</td>
     <td class="mono">{{ site.cert_name or '—' }}</td>
     <td class="muted">{{ site.hosts|join(', ') }}</td>
-    <td>{% if site.managed %}<a class="button ghost" href="/sites/{{ site.key }}/add-names">add names</a>{% endif %}</td>
+    <td>{% if site.managed %}<a class="button ghost" href="/sites/{{ site.key }}?add=1">add names</a>{% endif %}</td>
   </tr>
   {% endfor %}
 </table>

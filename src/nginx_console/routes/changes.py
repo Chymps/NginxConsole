@@ -67,18 +67,17 @@ async def site_new_submit(request: Request):
 
 @router.post("/sites/{site}/add-names")
 async def site_add_names_submit(request: Request, site: str):
+    """Submitted from the dialog on the site page; errors come back with it still open."""
     auth.require_user(request)
+    from .browse import render_site
+
     config: Config = request.app.state.config
     form = await request.form()
     try:
         change = build_add_names(site, form.get("names") or "", config)
     except Invalid as bad:
-        return _render(request, "site_add_names.html", {
-            "info": {"site": site, "names": [], "cert_name": "", "cert_owned": False},
-            "hosts": config.hosts,
-            "suffix": config.allowed_suffixes[0] if config.allowed_suffixes else "",
-            "form": dict(form), "error": bad.message,
-        }, status_code=422)
+        return await render_site(request, site, open_add=True, add_error=bad.message,
+                                 add_form=dict(form), status_code=422)
     return await _start_preview(request, change, _selected_hosts(form, config))
 
 
@@ -116,7 +115,7 @@ async def change_page(request: Request, group: str):
     return _render(request, "change.html", {
         "group": group, "rows": rows, "ready": ready and fresh and not applied,
         "applied": applied, "fresh": fresh,
-        "stepped_up": principal.stepped_up if principal else False,
+        "crumbs_here": "preview", "stepped_up": principal.stepped_up if principal else False,
         "pending": any(row["status"] in ("queued", "running") for row in rows),
     })
 
@@ -203,7 +202,7 @@ async def job_page(request: Request, job_id: str):
            "exit_code": row[4], "output": row[5], "result": row[6], "created_at": row[7],
            "started_at": row[8], "finished_at": row[9], "username": row[10], "args": row[11],
            "group_id": str(row[12]), "source_group": str(row[13]) if row[13] else None}
-    return _render(request, "job.html", {"job": job})
+    return _render(request, "job.html", {"job": job, "crumbs_here": "job %s" % job_id[:8]})
 
 
 @router.get("/jobs/{job_id}/stream")

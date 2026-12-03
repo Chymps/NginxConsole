@@ -102,4 +102,28 @@
     }
   };
   source.onerror = function () { source.close(); };
+  /* ---------- native dialogs (progressive: the trigger is a link without JS) ---------- */
+  var openers = document.querySelectorAll("[data-dialog]");
+  for (var i = 0; i < openers.length; i += 1) {
+    openers[i].addEventListener("click", function (event) {
+      var target = document.getElementById(this.getAttribute("data-dialog"));
+      if (target && typeof target.showModal === "function") {
+        event.preventDefault();
+        target.showModal();
+        var first = target.querySelector("textarea, input:not([type=hidden])");
+        if (first) { first.focus(); }
+      }
+    });
+  }
+  var closers = document.querySelectorAll("[data-close]");
+  for (var k = 0; k < closers.length; k += 1) {
+    closers[k].addEventListener("click", function () {
+      var dialog = this.closest("dialog");
+      if (dialog) { dialog.close(); }
+    });
+  }
+  if (window.location.hash === "#add-names" || window.location.search.indexOf("add=1") >= 0) {
+    var auto = document.getElementById("add-names-dialog");
+    if (auto && typeof auto.showModal === "function" && !auto.open) { auto.showModal(); }
+  }
 })();

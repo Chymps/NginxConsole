@@ -114,3 +114,16 @@ blocks render, and loads `/domains` and `/search`.
 Not done yet: arrow-key navigation inside the switcher (Enter opens the first match), fuzzy
 matching (the search is a substring test), and per-domain actions (`add names` lives on the site
 page).
+## Navigation and the add-names dialog (2026-12-03, second UI pass)
+
+- **Breadcrumbs on every page**, rendered by the shell from `request.url.path`, so no page can forget
+  them: `Overview / Sites / <site>`, `Overview / Jobs / job 1a2b3c4d`, `Overview / Preview`. Pages with a
+  nicer name pass `crumbs_here`.
+- **Add names is a modal** (`<dialog>`) on the site page instead of a separate form page. The trigger
+  is a link (`?add=1`) that JavaScript upgrades to `showModal()`, so without JS the same URL renders the
+  page with the dialog already open (`open` attribute). A rejected name comes back from the POST as the
+  site page with the dialog open and the error inside it (422), rather than a bare error page.
+- The old `/sites/{site}/add-names` GET now 302s to `/sites/{site}?add=1`; the POST route is unchanged,
+  so nothing that already links to it breaks.
+- `dev/smoke.py` asserts the breadcrumb trail, the dialog markup, the redirect, and the 422-with-dialog
+  behaviour.

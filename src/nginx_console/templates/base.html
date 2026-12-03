@@ -72,6 +72,24 @@
       {% endif %}
     </header>
     <div class="content">
+      {% set seg = request.url.path.strip('/').split('/') if request.url.path != '/' else [] %}
+      {% set top = {'sites': ('Sites', '/sites'), 'domains': ('Domains', '/domains'),
+                    'certs': ('Certificates', '/certs'), 'jobs': ('Jobs', '/jobs'),
+                    'users': ('Users', '/users'), 'audit': ('Audit', '/audit'),
+                    'search': ('Search', '/search'), 'changes': ('Preview', None)} %}
+      <nav class="crumbs">
+        <a href="/">Overview</a>
+        {% if seg and seg[0] in top %}
+          <span class="sep">/</span>
+          {% set label, href = top[seg[0]] %}
+          {% if href %}<a href="{{ href }}">{{ label }}</a>{% else %}<span>{{ crumbs_here or label }}</span>{% endif %}
+          {% if seg|length > 1 %}
+            <span class="sep">/</span><span>{{ crumbs_here or seg[1] }}</span>
+          {% endif %}
+        {% elif seg %}
+          <span class="sep">/</span><span>{{ crumbs_here or seg[-1] }}</span>
+        {% endif %}
+      </nav>
       {% block content %}{% endblock %}
     </div>
   </div>

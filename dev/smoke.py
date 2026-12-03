@@ -76,7 +76,18 @@ def main() -> int:
         assert keys, "the sites page links to no site"
         detail = show("GET /sites/%s" % keys[0], client.get("/sites/%s" % keys[0]))
         assert "Server blocks on" in detail, "site page does not list server blocks"
-        print("    site page lists server blocks and %d domains" % detail.count('class="chip"'))
+        assert 'class="crumbs"' in detail and 'href="/sites"' in detail, "no breadcrumb trail"
+        assert 'data-dialog="add-names-dialog"' in detail, "no add-names trigger"
+        assert 'id="add-names-dialog"' in detail, "no add-names dialog"
+        print("    site page: breadcrumbs, %d domains, add-names dialog" % detail.count('class="chip"'))
+
+        legacy = client.get("/sites/%s/add-names" % keys[0])
+        assert legacy.status_code == 303 and "add=1" in legacy.headers["location"], legacy
+        bad = client.post("/sites/%s/add-names" % keys[0], data={"names": "not a name!"})
+        assert bad.status_code == 422, bad.status_code
+        assert "add-names-dialog" in bad.text and "invalid domain" in bad.text, \
+            "a rejected name must come back with the dialog still open"
+        print("    old add-names link redirects; a bad name re-opens the dialog with the error")
         domain_page = show("GET /domains", client.get("/domains"))
         assert "planckly.com" in domain_page
         found = show("GET /search?q=planckly", client.get("/search", params={"q": "planckly"}))

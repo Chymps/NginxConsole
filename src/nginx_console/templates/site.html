@@ -2,7 +2,6 @@
 {% block title %}{{ site.label }} · nginx-console{% endblock %}
 {% block content %}
 <div class="page-head">
-  <p class="crumbs"><a href="/sites">Sites</a> / {{ site.label }}</p>
   <h1>{{ site.label }}
     {% if site.managed %}<span class="tag">managed</span>{% else %}<span class="tag dim">hand-written</span>{% endif %}
     {% for flag in site.flags %}<span class="tag warn">{{ flag }}</span>{% endfor %}
@@ -30,7 +29,7 @@
       {% for name in site.missing_in_cert %}<span class="chip">{{ name }}</span>{% endfor %}</p>
     {% endif %}
     {% if site.managed %}
-    <p><a class="button primary" href="/sites/{{ site.key }}/add-names">add names to this site</a></p>
+    <p><a class="button primary" href="/sites/{{ site.key }}?add=1" data-dialog="add-names-dialog">add names</a></p>
     {% endif %}
   </section>
 
@@ -68,4 +67,36 @@
   {% endfor %}
 </section>
 {% endfor %}
+
+{% if site.managed %}
+<dialog id="add-names-dialog" {{ 'open' if open_add else '' }}>
+  <form method="post" action="/sites/{{ site.key }}/add-names">
+    <div class="dialog-head">
+      <h2>Add names to {{ site.label }}</h2>
+      <button type="button" class="dialog-x" data-close aria-label="close">×</button>
+    </div>
+    <div class="dialog-body">
+      {% if add_error %}<p class="error">{{ add_error }}</p>{% endif %}
+      <p class="muted small">Current names:
+        {% for name in site.names %}<span class="chip">{{ name }}</span>{% endfor %}
+      </p>
+      <label>new names — one per line, or comma separated
+        <textarea name="names" rows="3" required placeholder="shop.{{ site.key }}">{% if add_form %}{{ add_form.get('names', '') }}{% endif %}</textarea>
+      </label>
+      <fieldset>
+        <legend>apply on</legend>
+        {% for host in site.hosts %}
+        <label class="check"><input type="checkbox" name="host_{{ host }}" checked> {{ host }}</label>
+        {% endfor %}
+      </fieldset>
+      <p class="hint">The preview shows the certificate decision and the exact DNS records still to
+        create. Nothing is written until you apply.</p>
+    </div>
+    <div class="dialog-foot">
+      <button type="button" class="button ghost" data-close>cancel</button>
+      <button class="button primary">preview</button>
+    </div>
+  </form>
+</dialog>
+{% endif %}
 {% endblock %}

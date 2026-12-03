@@ -44,34 +44,15 @@ async def site_new(request: Request):
     return _render(request, "site_new.html", {
         "upstreams": config.upstream_hosts, "hosts": config.hosts,
         "suffix": config.allowed_suffixes[0] if config.allowed_suffixes else "",
-        "form": {}, "error": None,
+        "form": {}, "error": None, "crumbs_here": "add a site",
     })
 
 
-@router.get("/sites/{site}/add-names", response_class=HTMLResponse)
+@router.get("/sites/{site}/add-names")
 async def site_add_names(request: Request, site: str):
+    """Kept for old links: the form is a dialog on the site page now."""
     auth.require_user(request)
-    config: Config = request.app.state.config
-    snapshots = await inventory.load_snapshots(request.app)
-    info = None
-    for host in config.hosts:
-        snap = snapshots.get(host)
-        if not snap:
-            continue
-        for row in (snap["data"] or {}).get("sites", []):
-            if row.get("managed_info") and row["managed_info"].get("site") == site:
-                info = {"host": host, **row["managed_info"]}
-                break
-        if info:
-            break
-    if not info:
-        raise HTTPException(status_code=404, detail="no managed site %r in any snapshot" % site)
-    return _render(request, "site_add_names.html", {
-        "info": info, "hosts": config.hosts,
-        "suffix": config.allowed_suffixes[0] if config.allowed_suffixes else "",
-        "form": {}, "error": None,
-    })
-
+    return RedirectResponse("/sites/%s?add=1" % site, status_code=303)
 
 @router.get("/users", response_class=HTMLResponse)
 async def users(request: Request):

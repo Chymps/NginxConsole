@@ -56,15 +56,25 @@ async def sites(request: Request):
                                                   "query": query})
 
 
-@router.get("/sites/{site_key}", response_class=HTMLResponse)
-async def site_detail(request: Request, site_key: str):
-    auth.require_user(request)
-    model = await build_model(request)
+async def render_site(request: Request, site_key: str, *, open_add: bool = False,
+                      add_error: str | None = None, add_form: dict | None = None,
+                      status_code: int = 200):
+    """The site page, also used when the add-names form comes back with an error."""
+    model = await viewmodel.load(request.app)
     site = model.site(site_key)
     if site is None:
         raise HTTPException(status_code=404, detail="no site called %r" % site_key)
     domains = [row for row in model.domains if row.site_key == site_key]
-    return _render(request, "site.html", model, {"site": site, "domains": domains})
+    return _render(request, "site.html", model, {
+        "site": site, "domains": domains, "crumbs_here": site.label,
+        "open_add": open_add, "add_error": add_error, "add_form": add_form or {},
+    }, status_code=status_code)
+
+
+@router.get("/sites/{site_key}", response_class=HTMLResponse)
+async def site_detail(request: Request, site_key: str):
+    auth.require_user(request)
+    return await render_site(request, site_key, open_add=request.query_params.get("add") == "1")
 
 
 @router.get("/domains", response_class=HTMLResponse)
