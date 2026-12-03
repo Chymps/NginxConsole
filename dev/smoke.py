@@ -49,10 +49,11 @@ def reset_demo_site() -> None:
     if not fake.exists():
         return
     for name in (NEW_SITE, EXTRA_NAME):
-        for path in (fake / "nginx" / "sites-available" / (name + ".conf"),
-                     fake / "nginx" / "sites-enabled" / (name + ".conf")):
-            if path.exists() or path.is_symlink():
-                path.unlink()
+        for suffix in ("", ".conf"):
+            for folder in ("sites-available", "sites-enabled"):
+                path = fake / "nginx" / folder / (name + suffix)
+                if path.exists() or path.is_symlink():
+                    path.unlink()
     shutil.rmtree(fake / "letsencrypt" / "live" / NEW_SITE, ignore_errors=True)
     shutil.rmtree(fake / "letsencrypt" / "renewal" / NEW_SITE, ignore_errors=True)
 
