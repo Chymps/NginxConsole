@@ -21,7 +21,7 @@ const here = dirname(fileURLToPath(import.meta.url));
 const JS_DIR = join(here, "..", "..", "src", "nginx_console", "static", "js");
 const MODULES = process.env.APP_JS
   ? [process.env.APP_JS]
-  : ["switcher.js", "joblog.js", "dialogs.js", "domains.js"].map((name) => join(JS_DIR, name));
+  : ["switcher.js", "joblog.js", "dialogs.js", "domains.js", "preview.js"].map((name) => join(JS_DIR, name));
 
 let failures = 0;
 
@@ -265,6 +265,19 @@ function visibleRows() {
   return domainRows.filter((row) => row.hidden !== true).length;
 }
 
+/* ---------- the preview timeline: three steps, the middle one needs the user ---------- */
+
+const timeline = new El("ol", { class: "timeline" });
+const timelineSteps = [];
+for (let i = 0; i < 3; i += 1) {
+  const step = new El("li", { class: "step ok" + (i === 1 ? " manual" : "") });
+  const head = new El("button", { class: "step-head", type: "button" });
+  const body = new El("div", { class: "step-body" });
+  step.append(head, body);
+  timeline.append(step);
+  timelineSteps.push({ step: step, head: head, body: body });
+}
+
 /* ---------- run the real modules, in the order the pages load them ---------- */
 
 const context = vm.createContext({ window, document, console });
@@ -379,6 +392,22 @@ check(
   visibleRows() === 15 && domainCount.textContent === "showing the first 15 of 20 matches — narrow the filter",
   JSON.stringify(domainCount.textContent),
 );
+
+/* ---------- the preview timeline ---------- */
+
+check("the step that needs the user is the one opened on load",
+  timelineSteps[1].body.hidden !== true, "manual step body hidden");
+check("…and the others start collapsed",
+  timelineSteps[0].body.hidden === true && timelineSteps[2].body.hidden === true);
+check("…and the open step is marked for styling",
+  timelineSteps[1].step.getAttribute("data-open") === "1",
+  "data-open=" + timelineSteps[1].step.getAttribute("data-open"));
+
+timelineSteps[2].head.click();
+check("clicking a step opens its details",
+  timelineSteps[2].body.hidden !== true && timelineSteps[1].body.hidden === true);
+check("…and the list records that it is scripted",
+  timeline.getAttribute("data-js") === "1");
 
 if (failures) {
   console.log("\napp.js: " + failures + " check(s) failed");

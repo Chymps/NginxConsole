@@ -287,9 +287,13 @@ def build(snapshots: dict[str, dict], config: Config, cards: list[dict],
 
 
 def _site_flags(site: SiteView) -> list[str]:
+    """Warnings only. The hand-written/managed kind is a tag in the template, not a flag.
+
+    It used to be both, so a hand-written site showed a grey `hand-written` tag and an amber
+    `hand-written` flag next to it — the same word twice, in two colours, meaning nothing
+    different.
+    """
     flags = []
-    if not site.managed:
-        flags.append("hand-written")
     if site.missing_hosts:
         flags.append("only on %s" % ", ".join(site.hosts) if site.hosts else "on no host")
     if site.missing_in_cert:

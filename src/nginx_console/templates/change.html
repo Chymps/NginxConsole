@@ -1,55 +1,55 @@
 {% extends "base.html" %}
 {% block title %}change preview · nginx-console{% endblock %}
 {% from "_icons.html" import ico %}
-{% block head %}{% endblock %}
 {% block content %}
 {% if pending %}<meta http-equiv="refresh" content="3">{% endif %}
-<h1>Preview</h1>
-<p class="muted mono">{{ group }}</p>
+<div class="page-head">
+  <h1>Preview</h1>
+  <p class="sub mono">{{ group }}</p>
+</div>
+
 {% for row in rows %}
-<section class="card">
-  <h2>{{ row.host }} <span class="pill">{{ row.kind }}</span> <span class="pill {{ 'ok' if row.status=='succeeded' else ('warn' if row.status in ('queued','running') else 'bad') }}">{{ row.status }}</span></h2>
-  {% if row.result %}
-    {% set r = row.result %}
-    {% if r.error %}<p class="error">{{ r.error.message }}</p>{% endif %}
-    {% if r.names or r.cert or r.upstream %}
-    <dl>
-      {% if r.names %}<dt>names</dt><dd>{% for n in r.names.after %}<span class="chip">{{ n }}</span>{% endfor %}</dd>{% endif %}
-      {% if r.cert %}<dt>certificate</dt><dd>{{ r.cert.mode }} · {{ r.cert.cert_name }}{% if r.cert.foreign %} (shared){% endif %}</dd>{% endif %}
-      {% if r.upstream %}<dt>upstream</dt><dd class="mono">{{ r.upstream.host }}:{{ r.upstream.port }}{% if not r.upstream.reachable %} <span class="pill warn">not reachable</span>{% endif %}</dd>{% endif %}
-    </dl>
-    {% endif %}
-    {% if r.prereqs %}
-      <table class="tiny">
-        <tr><th>name</th><th>registered</th><th>cname</th><th>create this record</th></tr>
-        {% for p in r.prereqs %}
-        <tr>
-          <td class="mono">{{ p.name }}</td>
-          <td>{% if p.registered %}<span class="ok">yes</span>{% else %}<span class="bad">no</span>{% endif %}</td>
-          <td>{% if p.cname_ok %}<span class="ok">ok</span>{% else %}<span class="bad">{{ p.detail or 'missing' }}</span>{% endif %}</td>
-          <td class="mono wrap">_acme-challenge.{{ p.name }} CNAME {{ p.cname_target or '—' }}</td>
-        </tr>
-        {% endfor %}
-      </table>
-    {% endif %}
-    {% if r.vhost and r.vhost.diff %}
-      {% if r.vhost.action == 'create' %}
-        <details><summary>vhost to be written</summary><pre>{{ r.vhost.diff }}</pre></details>
-      {% else %}
-        <details><summary>vhost diff</summary><pre>{{ r.vhost.diff }}</pre></details>
-      {% endif %}
-    {% endif %}
-    {% for w in r.warnings %}<p class="warn">{{ w }}</p>{% endfor %}
-    {% if row.output %}<details><summary>helper output</summary><pre>{{ row.output }}</pre></details>{% endif %}
-  {% elif row.output %}
-    <pre>{{ row.output }}</pre>
-  {% endif %}
-  <p><a class="button" href="/jobs/{{ row.id }}">{{ ico('arrow') }}Open Job {{ row.id[:8] }}</a></p>
+<section class="card hostcard">
+  <div class="hostcard-head">
+    <h2>{{ row.host }}</h2>
+    <span class="pill">{{ row.kind }}</span>
+    <span class="pill {{ 'ok' if row.status=='succeeded' else ('warn' if row.status in ('queued','running') else 'bad') }}">{{ row.status }}</span>
+    <a class="muted small" href="/jobs/{{ row.id }}">{{ ico('arrow') }}Open Job {{ row.id[:8] }}</a>
+  </div>
+  {% if row.result and row.result.error %}<p class="error">{{ row.result.error.message }}</p>{% endif %}
+
+  <ol class="timeline">
+    {% for step in steps[row.host] %}
+    <li class="step {{ step.state }}{{ ' manual' if step.manual else '' }}" data-step="{{ step.key }}">
+      <button type="button" class="step-head" aria-expanded="{{ 'true' if loop.first else 'false' }}">
+        <span class="step-index">{{ loop.index }}</span>
+        <span class="step-title">{{ step.title }}</span>
+        <span class="pill {{ 'ok' if step.state == 'ok' else ('bad' if step.state == 'fail' else ('warn' if step.state in ('manual', 'pending') else '')) }}">{{ step.state }}</span>
+        {% if step.manual %}<span class="tag warn">your action</span>{% endif %}
+      </button>
+      <div class="step-body">
+        {% if step.summary %}<p class="step-summary">{{ step.summary }}</p>{% endif %}
+        {% if step.rows %}
+        <dl class="facts">
+          {% for label, value in step.rows %}<dt>{{ label }}</dt><dd class="mono wrap">{{ value }}</dd>{% endfor %}
+        </dl>
+        {% endif %}
+        {% if step.lines %}
+        {% for line in step.lines %}<pre class="cmd">{{ line }}</pre>{% endfor %}
+        {% endif %}
+        {% if step.body %}<pre class="file">{{ step.body }}</pre>{% endif %}
+        {% if step.note %}<p class="muted small">{{ step.note }}</p>{% endif %}
+      </div>
+    </li>
+    {% endfor %}
+  </ol>
+
+  {% if row.output %}<details><summary>helper output</summary><pre>{{ row.output }}</pre></details>{% endif %}
 </section>
 {% endfor %}
 
 {% if applied %}
-  <p class="ok">Applied — {{ applied }} job(s) queued.</p>
+  <p class="ok">Applied — {{ applied }} job(s) queued. Watch them on <a href="/jobs">Jobs</a>.</p>
 {% elif ready %}
   <section class="card">
     <h2>Apply</h2>
@@ -67,3 +67,5 @@
   <p class="bad">Not ready to apply: {{ 'the preview is older than 15 minutes' if not fresh else 'not every host succeeded' }}.</p>
 {% endif %}
 {% endblock %}
+
+{% block scripts %}<script src="/static/js/preview.js"></script>{% endblock %}

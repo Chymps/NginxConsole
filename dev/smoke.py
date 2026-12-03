@@ -146,6 +146,8 @@ def main() -> int:
         assert 'class="blockcard sitecard"' in home, "the overview lost its site grid"
         assert 'href="/sites/planckly"' in home, "a hand-written site must be reachable"
         assert 'class="warnicon"' in home, "a .conf site needs the rename warning"
+        assert 'class="tag warn">hand-written' not in home, \
+            "a hand-written site must show that tag once, not again as an amber flag"
         assert "nginx-rename-site --apply" in home, "the rename dialog must carry the command"
         hand = show("GET /sites/planckly", client.get("/sites/planckly"))
         assert "hand-written" in hand and 'class="blockcard"' in hand, \
@@ -204,15 +206,41 @@ def main() -> int:
             assert 'id="log"' in job_page, "the job page lost its live log"
         show("GET /users", client.get("/users"))
         show("GET /audit", client.get("/audit"))
-        show("GET /sites/new", client.get("/sites/new"))
+        new_site_page = show("GET /sites/new", client.get("/sites/new"))
+        assert "192.168.1.5 (api01)" in new_site_page and "localhost (this host)" in new_site_page, \
+            "the upstream choices must show the address and the alias, not a made-up label"
 
-        response = client.post("/sites/new", data={
-            "names": "%s\n%s" % (NEW_SITE, EXTRA_NAME),
-            "upstream_host": "localhost",
-            "port": "8080",
-            "max_body": "64m",
-        })
-        show("POST /sites/new (preview)", response, expect=303)
+        form = {"names": "%s\n%s" % (NEW_SITE, EXTRA_NAME), "upstream_host": "localhost",
+                "port": "8080", "max_body": "64m"}
+        confirm = show("POST /sites/new (confirm)", client.post("/sites/new", data=form))
+        assert '<pre class="file">' in confirm, "the confirm step must show the file to be written"
+        assert "# managed-by: nginx-add-proxy" in confirm
+        assert "server_name %s %s;" % (NEW_SITE, EXTRA_NAME) in confirm, \
+            "the confirm step must show the real server_name line"
+        assert "Proceed to Preview" in confirm
+        print("    first click renders the vhost text and queues nothing")
+
+        # a name with no acme-dns registration must come back as a step the user has to take
+        demo = {"names": "demo.planckly.com", "upstream_host": "localhost", "port": "8080",
+                "max_body": "64m"}
+        client.post("/sites/new", data=demo)
+        blocked = client.post("/sites/new", data={**demo, "confirmed": "1"})
+        blocked_group = blocked.headers["location"].rsplit("/", 1)[-1]
+        blocked_page = ""
+        for _ in range(30):
+            time.sleep(1)
+            blocked_page = client.get("/changes/%s" % blocked_group).text
+            if "Not ready" in blocked_page:
+                break
+        assert 'class="step manual' in blocked_page, \
+            "the prerequisite step must be highlighted when it needs the operator"
+        assert "your action" in blocked_page and "needs you" in blocked_page
+        assert "_acme-challenge.demo.planckly.com" in blocked_page, \
+            "the record to create must be spelled out"
+        print("    an unregistered name is a highlighted step: prepare + the CNAME to create")
+
+        response = client.post("/sites/new", data={**form, "confirmed": "1"})
+        show("POST /sites/new (proceed)", response, expect=303)
         group = response.headers["location"].rsplit("/", 1)[-1]
         print("    preview group", group)
 
@@ -228,6 +256,14 @@ def main() -> int:
             print(preview[:1500].encode("ascii", "replace").decode())
             return 1
         assert "Open Job" in preview, "the job link is not title case"
+        assert 'class="timeline"' in preview, "the preview has no timeline"
+        assert preview.count('class="step ') == 6, \
+            "expected six steps for one host, found %d" % preview.count('class="step ')
+        for key in ("prereqs", "cert", "vhost", "test", "reload", "probe"):
+            assert 'data-step="%s"' % key in preview, "the timeline lost the %s step" % key
+        assert "Check the DNS prerequisites" in preview and "Reload nginx" in preview
+        show("GET /static/js/preview.js", client.get("/static/js/preview.js"))
+        print("    preview timeline: six steps, each with its own pane, opened by preview.js")
 
         response = client.post("/changes/%s/apply" % group, data={"totp": code()})
         show("POST apply (with TOTP)", response, expect=303)
@@ -250,11 +286,14 @@ def main() -> int:
         print("    new site is listed on the overview (snapshot refreshed after the apply)")
 
         # add a second server block to the site we just created, then extend that block
-        response = client.post("/sites/%s/blocks" % NEW_SITE, data={
-            "names": BLOCK_SITE, "upstream_host": "localhost", "port": "9090",
-            "max_body": "32m",
-        })
-        show("POST add a server block (preview)", response, expect=303)
+        block_form = {"names": BLOCK_SITE, "upstream_host": "localhost", "port": "9090",
+                      "max_body": "32m"}
+        block_confirm = client.post("/sites/%s/blocks" % NEW_SITE, data=block_form).text
+        assert "# block: %s" % BLOCK_SITE in block_confirm, \
+            "the confirm step must show the block that will be appended"
+        response = client.post("/sites/%s/blocks" % NEW_SITE,
+                               data={**block_form, "confirmed": "1"})
+        show("POST add a server block (proceed)", response, expect=303)
         group_block = response.headers["location"].rsplit("/", 1)[-1]
         for _ in range(30):
             time.sleep(1)
@@ -272,9 +311,13 @@ def main() -> int:
         assert BLOCK_SITE in page, "the new block is not on the site page"
         print("    second block is on the site page")
 
+        names_form = {"names": "api.planckly.com", "block": NEW_SITE}
+        names_confirm = client.post("/sites/%s/add-names" % NEW_SITE, data=names_form).text
+        assert "No new block, no new file" in names_confirm, \
+            "the add-names confirm step does not say what changes"
         response = client.post("/sites/%s/add-names" % NEW_SITE,
-                               data={"names": "api.planckly.com", "block": NEW_SITE})
-        show("POST add-names (preview)", response, expect=303)
+                               data={**names_form, "confirmed": "1"})
+        show("POST add-names (proceed)", response, expect=303)
         group2 = response.headers["location"].rsplit("/", 1)[-1]
         for _ in range(30):
             time.sleep(1)

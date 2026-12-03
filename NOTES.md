@@ -547,3 +547,37 @@ on every page, `domains.js` appears once on the overview and **not** on the site
 page still gets the shell exactly once (the duplicate-include bug that made handlers fire twice).
 
 Measured: 235 tests in ~13 s with `-n auto`, `ruff` clean, `dev/smoke.py` green.
+## Confirm before queueing, and a preview timeline (2026-12-03)
+
+Four things from reviewing the overview, the add-block dialog and the preview page.
+
+**One tag, not two.** A hand-written site showed `hand-written` twice — a grey type tag from the
+template and an amber `hand-written` *flag* from `_site_flags`, which said the same thing in a
+different colour. The template keeps the type tag; flags are warnings only now.
+
+**The upstream dropdown shows the address and the alias**: `192.168.1.5 (api01)` rather than
+`Server 01 (api01)`, and `localhost (this host)`. The label is configuration, so this changed in
+`deploy/config.example.json` and the dev harness, not in a template.
+
+**Preview now renders, then confirms, then queues.** The first click used to enqueue dry runs on
+every host at once — a full process for something the user expected to *read*. `vhostrender.py`
+renders the exact text by importing the helper and calling its own `render_file`/`render_block`
+(no subprocess, no root, nothing written), and `confirm.html` shows it: the new file for a site,
+the block to append for a server block, a note for the two changes that touch no file. Only
+**Proceed to Preview** queues the jobs. A test asserts the rendered text is byte-identical to what
+the helper's renderer produces, so the confirm page cannot drift from the tool.
+
+**The preview page is a per-host timeline.** Six steps — prerequisites, certificate, vhost,
+`nginx -t`, reload, probe — each a row whose detail pane sits to its right and opens on click
+(`preview.js`, progressive: every body is server-rendered, so without JS the whole plan still
+reads). A step that needs the operator is highlighted amber with a **your action** tag; today that
+is DNS: the pane shows `sudo nginx-add-proxy prepare <name>` and the exact
+`_acme-challenge.<name> CNAME <target>` record to create. The command lines come from the helper's
+own `Context()`, so they name the binaries and the acme hook it will really use, and a failed step
+says which one failed and marks the rest skipped.
+
+Evidence: 15 new tests (`tests/app/test_steps.py`), the JS harness now drives the timeline too (29
+checks, red against `preview.js` absent), smoke asserts the confirm text, that the first click
+queues nothing, the six-step timeline, the highlighted manual step for an unregistered name, the
+new dropdown labels and that only one `hand-written` tag renders. 250 tests, `ruff` clean, smoke
+green.

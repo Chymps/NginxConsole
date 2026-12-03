@@ -8,8 +8,9 @@ import uuid
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, StreamingResponse
 
-from .. import auth, jobs
+from .. import auth, jobs, vhostrender
 from ..config import Config
+from ..steps import steps_for
 from ..validate import (
     ChangeRequest,
     Invalid,
@@ -35,6 +36,37 @@ def _render(request: Request, name: str, context: dict, status_code: int = 200):
 def _selected_hosts(form, config: Config) -> list[str]:
     chosen = [host for host in config.hosts if form.get("host_" + host)]
     return chosen or list(config.hosts)
+
+
+def _summary(change: ChangeRequest) -> str:
+    if change.action == "add":
+        return "Create %s (%s) → %s:%s, max body %s" % (
+            change.names[0], ", ".join(change.names), change.upstream_host, change.port,
+            change.max_body)
+    if change.action == "add-block":
+        return "Add the block %s to %s → %s:%s, max body %s" % (
+            change.names[0], change.site, change.upstream_host, change.port, change.max_body)
+    if change.action == "add-names":
+        return "Add %s to block %s of %s" % (
+            ", ".join(change.names), change.block or "(its only block)", change.site)
+    return "Issue the certificate that block %s of %s needs" % (change.block, change.site)
+
+
+def _confirm(request: Request, config: Config, change: ChangeRequest, form,
+             *, cancel: str):
+    """Show what will be written and wait for a second click.
+
+    The first Preview click used to queue jobs on every host immediately. Now it renders the
+    text with the helper's own renderer (no subprocess, nothing written) and only Proceed
+    queues the dry runs that produce the preview page.
+    """
+    return _render(request, "confirm.html", {
+        "change": change, "summary": _summary(change),
+        "preview": vhostrender.preview_text(config, change),
+        "action": request.url.path, "cancel": cancel,
+        "hosts": config.hosts, "hosts_selected": _selected_hosts(form, config),
+        "names": "\n".join(change.names),
+    })
 
 
 async def _start_preview(request: Request, request_obj: ChangeRequest, hosts: list[str]
@@ -69,6 +101,8 @@ async def site_new_submit(request: Request):
             "suffix": config.allowed_suffixes[0] if config.allowed_suffixes else "",
             "form": dict(form), "error": bad.message,
         }, status_code=422)
+    if form.get("confirmed") != "1":
+        return _confirm(request, config, change, form, cancel="/sites/new")
     return await _start_preview(request, change, _selected_hosts(form, config))
 
 
@@ -86,6 +120,8 @@ async def site_add_names_submit(request: Request, site: str):
     except Invalid as bad:
         return await render_site(request, site, open_add=True, add_error=bad.message,
                                  add_form=dict(form), status_code=422)
+    if form.get("confirmed") != "1":
+        return _confirm(request, config, change, form, cancel="/sites/%s" % site)
     return await _start_preview(request, change, _selected_hosts(form, config))
 
 
@@ -102,6 +138,8 @@ async def site_issue_cert_submit(request: Request, site: str, block: str):
     except Invalid as bad:
         return await render_site(request, site, open_issue=block, block_error=bad.message,
                                  status_code=422)
+    if form.get("confirmed") != "1":
+        return _confirm(request, config, change, form, cancel="/sites/%s" % site)
     return await _start_preview(request, change, _selected_hosts(form, config))
 
 
@@ -119,6 +157,8 @@ async def site_add_block_submit(request: Request, site: str):
     except Invalid as bad:
         return await render_site(request, site, open_block=True, block_error=bad.message,
                                  block_form=dict(form), status_code=422)
+    if form.get("confirmed") != "1":
+        return _confirm(request, config, change, form, cancel="/sites/%s" % site)
     return await _start_preview(request, change, _selected_hosts(form, config))
 
 
@@ -127,12 +167,12 @@ async def _group_jobs(pool, group: str) -> list[dict]:
         async with conn.cursor() as cur:
             await cur.execute("""
                 SELECT id, host, kind, status, exit_code, result, created_at, finished_at,
-                       started_at, LEFT(output, 4000) AS output
+                       started_at, LEFT(output, 4000) AS output, args
                   FROM jobs WHERE group_id = %s ORDER BY created_at""", (group,))
             rows = await cur.fetchall()
     return [{"id": str(r[0]), "host": r[1], "kind": r[2], "status": r[3], "exit_code": r[4],
              "result": r[5], "created_at": r[6], "finished_at": r[7], "started_at": r[8],
-             "output": r[9] or ""} for r in rows]
+             "output": r[9] or "", "args": r[10] or {}} for r in rows]
 
 
 @router.get("/changes/{group}", response_class=HTMLResponse)
@@ -153,8 +193,11 @@ async def change_page(request: Request, group: str):
         import datetime
         age = (datetime.datetime.now(datetime.timezone.utc) - oldest).total_seconds()
         fresh = age < PREVIEW_MAX_AGE_S
+    config: Config = request.app.state.config
+    change = ChangeRequest.from_args(rows[0]["args"]) if rows else None
+    steps = {row["host"]: steps_for(row, change, config) for row in rows} if change else {}
     return _render(request, "change.html", {
-        "group": group, "rows": rows, "ready": ready and fresh and not applied,
+        "group": group, "rows": rows, "steps": steps, "ready": ready and fresh and not applied,
         "applied": applied, "fresh": fresh,
         "crumbs_here": "preview", "stepped_up": principal.stepped_up if principal else False,
         "pending": any(row["status"] in ("queued", "running") for row in rows),

@@ -1,0 +1,206 @@
+"""The two pure pieces behind the confirm page and the preview timeline.
+
+`vhostrender` renders the text a change will write by calling the *helper's own* renderer, so the
+confirm page cannot drift from the tool. `steps` turns a job row into the timeline the preview
+page shows: which step, in what order, what command runs, and which step needs the user.
+"""
+from __future__ import annotations
+
+import os
+import sys
+
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.join(ROOT, "src"))
+
+from nginx_console import steps, vhostrender  # noqa: E402
+from nginx_console.config import Config, Upstream  # noqa: E402
+from nginx_console.validate import (  # noqa: E402
+    build_add,
+    build_add_block,
+    build_add_names,
+    build_issue_cert,
+)
+
+HELPER = os.path.join(ROOT, "script", "nginx_add_proxy.py")
+
+
+def config(**overrides) -> Config:
+    base = dict(
+        host_id="api01", hosts=["api01", "api02"], base_url="https://nginx.planckly.com",
+        listen="127.0.0.1:9100",
+        # quoted: this checkout lives under a path with a space, and `helper` is a command line
+        helper='"%s"' % HELPER,
+        upstream_hosts=[Upstream("localhost (this host)", "localhost")],
+        allowed_suffixes=["planckly.com"], display_timezone="Europe/London",
+        deny_ports=[22], snapshot_interval_s=300, apply_timeout_s=900, preview_timeout_s=60,
+        secret_key="k" * 44, database_url="postgresql://x/y",
+    )
+    base.update(overrides)
+    return Config(**base)
+
+
+def result(**overrides) -> dict:
+    base = {
+        "schema": 1, "ok": True, "error": None,
+        "action": "add", "dry_run": True, "applied": False,
+        "site": "app.planckly.com",
+        "names": {"before": [], "after": ["app.planckly.com", "www.app.planckly.com"],
+                  "added": ["app.planckly.com", "www.app.planckly.com"]},
+        "upstream": {"host": "localhost", "port": 8080, "reachable": True},
+        "cert": {"mode": "issue", "cert_name": "app.planckly.com", "foreign": False},
+        "prereqs": [
+            {"name": "app.planckly.com", "required": True, "registered": True,
+             "cname_ok": True, "cname_target": "app.auth.acme-dns.io"},
+            {"name": "www.app.planckly.com", "required": True, "registered": True,
+             "cname_ok": True, "cname_target": "www-app.auth.acme-dns.io"},
+        ],
+        "vhost": {"path": "/etc/nginx/sites-available/app.planckly.com", "action": "create",
+                  "diff": "server {\n    server_name app.planckly.com;\n}\n"},
+        "warnings": [],
+        "nginx_test": {"ok": True, "output": "syntax is ok"},
+        "reload": {"ok": True, "output": ""},
+        "probes": [{"name": "app.planckly.com", "status": "200"},
+                   {"name": "www.app.planckly.com", "status": "200"}],
+        "archived": None,
+    }
+    base.update(overrides)
+    return base
+
+
+def row(res: dict | None, status: str = "succeeded") -> dict:
+    return {"host": "api01", "kind": "preview", "status": status, "result": res,
+            "output": "", "id": "x"}
+
+
+ADD = build_add(["app.planckly.com", "www.app.planckly.com"], "localhost", "8080", "64m", config())
+
+
+# --------------------------------------------------------------------- vhostrender
+
+def test_the_confirm_page_renders_the_helper_s_own_file():
+    text = vhostrender.preview_text(config(), ADD)
+    assert text["kind"] == "file"
+    assert text["path"] == "/etc/nginx/sites-available/app.planckly.com"
+    assert text["text"].startswith("# managed-by: nginx-add-proxy")
+    assert "# site: app.planckly.com" in text["text"]
+    assert "server_name app.planckly.com www.app.planckly.com;" in text["text"]
+    assert "proxy_pass http://localhost:8080;" in text["text"]
+    assert "client_max_body_size 64m;" in text["text"]
+
+
+def test_the_text_is_byte_identical_to_what_the_helper_renders():
+    """The whole point: one renderer. If this ever differs, the preview is lying."""
+    module = vhostrender.helper_module(config())
+    live = os.path.join(os.environ.get("NAP_LE_DIR", "/etc/letsencrypt"), "live",
+                        "app.planckly.com")
+    blocks = [{"names": ["app.planckly.com", "www.app.planckly.com"],
+               "upstream_host": "localhost", "upstream_port": 8080, "max_body": "64m",
+               "cert": os.path.join(live, "fullchain.pem"),
+               "key": os.path.join(live, "privkey.pem"),
+               "cert_name": "app.planckly.com"}]
+    expected = module.render_file(site="app.planckly.com", blocks=blocks)
+    assert vhostrender.preview_text(config(), ADD)["text"] == expected
+
+
+def test_a_block_change_renders_just_the_block():
+    change = build_add_block("app.planckly.com", "shop.planckly.com", "localhost", "9090",
+                             "32m", config())
+    text = vhostrender.preview_text(config(), change)
+    assert text["kind"] == "block"
+    assert text["text"].startswith("# block: shop.planckly.com")
+    assert "# managed-by" not in text["text"], "an appended block does not repeat the file header"
+
+
+def test_issue_cert_and_add_names_touch_no_file():
+    issue = build_issue_cert("app.planckly.com", "shop.planckly.com", config())
+    assert vhostrender.preview_text(config(), issue)["kind"] == "none"
+    names = build_add_names("app.planckly.com", "api.planckly.com", config(),
+                            block="app.planckly.com")
+    assert vhostrender.preview_text(config(), names)["kind"] == "none"
+
+
+def test_the_helper_is_loaded_from_the_configured_command():
+    assert vhostrender.helper_path(config()) == HELPER
+    two_part = config(helper='"/usr/bin/python3" "%s"' % HELPER)
+    assert vhostrender.helper_path(two_part) == HELPER
+
+
+# --------------------------------------------------------------------------- steps
+
+def keys(steps_list: list[dict]) -> list[str]:
+    return [step["key"] for step in steps_list]
+
+
+def test_the_timeline_is_the_helper_s_sequence_in_order():
+    steps_list = steps.steps_for(row(result()), ADD, config())
+    assert keys(steps_list) == ["prereqs", "cert", "vhost", "test", "reload", "probe"]
+    assert all(step["state"] == "ok" for step in steps_list), [s["state"] for s in steps_list]
+
+
+def test_a_missing_dns_record_is_a_step_the_user_must_take():
+    missing = result(prereqs=[
+        {"name": "app.planckly.com", "required": True, "registered": True, "cname_ok": True,
+         "cname_target": "app.auth.acme-dns.io"},
+        {"name": "demo.planckly.com", "required": True, "registered": False, "cname_ok": False,
+         "cname_target": "demo.auth.acme-dns.io"},
+    ])
+    step = steps.steps_for(row(missing), ADD, config())[0]
+    assert step["key"] == "prereqs"
+    assert step["manual"] is True and step["state"] == "manual"
+    assert any("_acme-challenge.demo.planckly.com" in line for line in step["body"].splitlines())
+    assert any("prepare demo.planckly.com" in line for line in step["lines"])
+
+
+def test_an_expand_shows_the_expand_flag_and_every_name():
+    expanding = result(cert={"mode": "expand", "cert_name": "app.planckly.com"})
+    cert = steps.steps_for(row(expanding), ADD, config())[1]
+    assert cert["key"] == "cert"
+    joined = " ".join(cert["lines"])
+    assert "--expand" in joined and "--cert-name app.planckly.com" in joined
+    assert joined.count("-d ") == 2
+
+
+def test_a_reused_certificate_runs_no_certbot():
+    reused = result(cert={"mode": "reuse", "cert_name": "shared.planckly.com"})
+    cert = steps.steps_for(row(reused), ADD, config())[1]
+    assert cert["lines"] == []
+    assert "No certificate call" in cert["summary"]
+
+
+def test_the_vhost_step_carries_the_text_the_helper_would_write():
+    vhost = steps.steps_for(row(result()), ADD, config())[2]
+    assert vhost["body"] == result()["vhost"]["diff"]
+    assert "/etc/nginx/sites-available/app.planckly.com" in vhost["summary"]
+
+
+def test_a_failure_marks_its_step_and_skips_the_rest():
+    failed = result(
+        ok=False, error={"code": "certbot_failed", "message": "certbot failed"},
+        nginx_test=None, reload=None, probes=[])
+    steps_list = steps.steps_for(row(failed), ADD, config())
+    states = {step["key"]: step["state"] for step in steps_list}
+    assert states["prereqs"] == "ok"
+    assert states["cert"] == "fail"
+    assert states["vhost"] == "skipped"
+    assert states["probe"] == "skipped"
+
+
+def test_a_job_that_has_not_run_is_all_pending():
+    steps_list = steps.steps_for(row(None, "queued"), ADD, config())
+    assert keys(steps_list) == ["prereqs", "cert", "vhost", "test", "reload", "probe"]
+    assert {step["state"] for step in steps_list} == {"pending"}
+
+
+def test_issue_cert_has_no_vhost_step():
+    issue = build_issue_cert("app.planckly.com", "shop.planckly.com", config())
+    steps_list = steps.steps_for(row(result(vhost=None)), issue, config())
+    assert "vhost" not in keys(steps_list)
+    assert keys(steps_list) == ["prereqs", "cert", "test", "reload", "probe"]
+
+
+def test_a_probe_failure_is_reported_per_name():
+    probed = result(probes=[{"name": "app.planckly.com", "status": "200"},
+                            {"name": "www.app.planckly.com", "status": "502"}])
+    probe = steps.steps_for(row(probed), ADD, config())[-1]
+    assert ("www.app.planckly.com", "HTTP 502") in probe["rows"]
+    assert any("--resolve www.app.planckly.com:443:127.0.0.1" in line for line in probe["lines"])

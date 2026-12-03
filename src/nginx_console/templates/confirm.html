@@ -1,0 +1,46 @@
+{% extends "base.html" %}
+{% block title %}confirm · nginx-console{% endblock %}
+{% from "_icons.html" import ico %}
+{% block content %}
+<div class="page-head">
+  <h1>Confirm</h1>
+  <p class="sub">{{ summary }}</p>
+</div>
+
+{% if preview.text %}
+<div class="panel-head section-head">
+  <h2>{{ 'the new file' if preview.kind == 'file' else 'the block to append' }}</h2>
+  <span class="muted small mono">{{ preview.path }}</span>
+</div>
+<section class="panel">
+  <p class="muted small">{{ preview.note }}</p>
+  <pre class="file">{{ preview.text }}</pre>
+</section>
+{% else %}
+<section class="panel">
+  <p class="muted">{{ preview.note }}</p>
+</section>
+{% endif %}
+
+<form method="post" action="{{ action }}">
+  <input type="hidden" name="confirmed" value="1">
+  <input type="hidden" name="names" value="{{ names }}">
+  {% if change.upstream_host %}<input type="hidden" name="upstream_host" value="{{ change.upstream_host }}">{% endif %}
+  {% if change.port %}<input type="hidden" name="port" value="{{ change.port }}">{% endif %}
+  {% if change.max_body %}<input type="hidden" name="max_body" value="{{ change.max_body }}">{% endif %}
+  {% if change.block %}<input type="hidden" name="block" value="{{ change.block }}">{% endif %}
+  <fieldset>
+    <legend>apply on</legend>
+    {% for host in hosts %}
+    <label class="check"><input type="checkbox" name="host_{{ host }}"{{ ' checked' if host in hosts_selected else '' }}> {{ host }}</label>
+    {% endfor %}
+  </fieldset>
+  <p class="hint">Proceed runs the helper as a <strong>dry run</strong> on each selected host and opens
+    the preview, where you see the prerequisites, the commands and the exact diff per host. Nothing
+    is written, no certificate is issued, and nginx is not reloaded until you press Apply there.</p>
+  <div class="row">
+    <a class="button ghost" href="{{ cancel }}">{{ ico('x') }}Cancel</a>
+    <button class="button primary">{{ ico('play') }}Proceed to Preview</button>
+  </div>
+</form>
+{% endblock %}

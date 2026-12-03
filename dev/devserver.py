@@ -186,9 +186,9 @@ def write_config() -> None:
         "helper": '"%s" "%s"' % (sys.executable, ROOT / "script" / "nginx_add_proxy.py"),
         "helper_sudo": False,
         "upstream_hosts": [
-            {"label": "This server (localhost)", "value": "localhost"},
-            {"label": "Server 01 (api01)", "value": "192.168.1.5"},
-            {"label": "Server 02 (api02)", "value": "192.168.1.4"},
+            {"label": "localhost (this host)", "value": "localhost"},
+            {"label": "192.168.1.5 (api01)", "value": "192.168.1.5"},
+            {"label": "192.168.1.4 (api02)", "value": "192.168.1.4"},
         ],
         "allowed_suffixes": ["planckly.com"],
         "display_timezone": "Europe/London",

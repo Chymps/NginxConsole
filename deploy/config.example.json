@@ -5,9 +5,9 @@
   "listen": "127.0.0.1:9100",
   "helper": "/usr/local/sbin/nginx-add-proxy",
   "upstream_hosts": [
-    {"label": "This server (localhost)", "value": "localhost"},
-    {"label": "Server 01 (api01)", "value": "192.168.1.5"},
-    {"label": "Server 02 (api02)", "value": "192.168.1.4"}
+    {"label": "localhost (this host)", "value": "localhost"},
+    {"label": "192.168.1.5 (api01)", "value": "192.168.1.5"},
+    {"label": "192.168.1.4 (api02)", "value": "192.168.1.4"}
   ],
   "allowed_suffixes": ["planckly.com"],
   "display_timezone": "Europe/London",
