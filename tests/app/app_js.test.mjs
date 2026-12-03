@@ -15,9 +15,13 @@ import { fileURLToPath } from "node:url";
 import vm from "node:vm";
 
 const here = dirname(fileURLToPath(import.meta.url));
-/* APP_JS lets a review run the same checks against a *different* app.js — which is how the
-   checks are proved to fail on the code before a fix, rather than agreeing with everything. */
-const APP_JS = process.env.APP_JS || join(here, "..", "..", "src", "nginx_console", "static", "app.js");
+/* The page loads these three everywhere and domains.js on the overview; running all four in one
+   context is what the overview page does. APP_JS points the whole run at a single file instead,
+   which is how these checks are proved to fail on the code before a fix. */
+const JS_DIR = join(here, "..", "..", "src", "nginx_console", "static", "js");
+const MODULES = process.env.APP_JS
+  ? [process.env.APP_JS]
+  : ["switcher.js", "joblog.js", "dialogs.js", "domains.js"].map((name) => join(JS_DIR, name));
 
 let failures = 0;
 
@@ -261,9 +265,12 @@ function visibleRows() {
   return domainRows.filter((row) => row.hidden !== true).length;
 }
 
-/* ---------- run the real app.js ---------- */
+/* ---------- run the real modules, in the order the pages load them ---------- */
 
-vm.runInNewContext(readFileSync(APP_JS, "utf8"), { window, document, console });
+const context = vm.createContext({ window, document, console });
+for (const file of MODULES) {
+  vm.runInContext(readFileSync(file, "utf8"), context, { filename: file });
+}
 
 /* ---------- the assertions ---------- */
 

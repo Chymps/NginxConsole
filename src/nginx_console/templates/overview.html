@@ -194,3 +194,6 @@ sudo systemctl restart nginx-console</pre>
 
 {% for site in sites %}{{ rename_dialog(site, open_rename) }}{% endfor %}
 {% endblock %}
+
+{# the domains table is the only thing on this page that needs its own script #}
+{% block scripts %}<script src="/static/js/domains.js"></script>{% endblock %}

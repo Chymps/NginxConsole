@@ -512,3 +512,38 @@ run against a different app.js, which is how the new checks were proved to fail:
 checks fail against the previous app.js**, and all 24 pass against this one. Smoke asserts that every
 domain is rendered (rows == total), that the expiry column is ascending with undated rows last, that
 the table's ids are present, and that the no-JS count line is in the HTML.
+## `app.js` is now four modules (2026-12-03)
+
+The reason was not test time — the browser suite is 0.1 s — but *reading*: editing one widget meant
+loading a 261-line file first, every time. Split by widget, one plain script per file, still no build
+step:
+
+| file | lines | loaded by |
+|---|---|---|
+| `static/js/switcher.js` | 86 | every page |
+| `static/js/joblog.js` | 34 | every page |
+| `static/js/dialogs.js` | 93 | every page |
+| `static/js/domains.js` | 59 | the overview only, through a new `{% block scripts %}` |
+
+`static/app.js` is gone. Three rules keep it both splittable and reversible, and each is a test:
+
+- **Every file is a self-contained IIFE that calls its own init** and may return early. A page
+  without that widget can no longer take the others down with it — which is exactly the bug that
+  started this (one file, a top-level `return` in the job-log block, dead close buttons everywhere).
+- **No `import`/`export`/`require`**, so the split stays reversible with `cat`:
+  `cat static/js/{switcher,joblog,dialogs,domains}.js > app.js` produces one working script.
+  The test writes that concatenation to a scratch file and runs `node --check` on it, so the
+  merge-back is proved to work today rather than remembered as an intention.
+- **Each file stays under 120 lines** (asserted), so the "read it all before editing" cost the split
+  was meant to remove cannot creep back.
+
+`tests/app/app_js.test.mjs` now loads the four modules into one vm context in page order — the same
+set the overview page loads — and its 24 checks are unchanged. `APP_JS=<file>` still points the run
+at a single file, which is how it stays honest: with `APP_JS=static/js/domains.js`, **11 of the 24
+checks fail**, so the harness genuinely covers all four modules.
+
+Smoke asserts the new shape: all four files are served, the three shell modules appear exactly once
+on every page, `domains.js` appears once on the overview and **not** on the site page, and the job
+page still gets the shell exactly once (the duplicate-include bug that made handlers fire twice).
+
+Measured: 235 tests in ~13 s with `-n auto`, `ruff` clean, `dev/smoke.py` green.

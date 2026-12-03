@@ -158,13 +158,22 @@ def main() -> int:
         assert 'id="add-names-1"' in detail, "no add-names dialog"
         print("    site page: breadcrumbs, %d domains, add-names dialog" % detail.count('class="chip"'))
 
-        asset = show("GET /static/app.js", client.get("/static/app.js"))
-        assert "initDialogs()" in asset and "data-close" in asset, \
-            "app.js no longer wires the dialog close buttons"
+        # static/js: the three shell modules everywhere, the table module only on the overview
+        shell = ("switcher.js", "joblog.js", "dialogs.js")
+        for module in shell + ("domains.js",):
+            show("GET /static/js/%s" % module, client.get("/static/js/%s" % module))
+        dialogs_js = client.get("/static/js/dialogs.js").text
+        assert "closeDialog" in dialogs_js and "[data-close]" in dialogs_js, \
+            "the dialogs module no longer wires the close buttons"
         assert "data-close" in home and "data-close" in detail, "a dialog has no close button"
         for name, page in (("overview", home), ("site page", detail)):
-            assert page.count("/static/app.js") == 1, "%s includes app.js twice" % name
-        print("    dialogs are wired: app.js served once per page, every dialog has a close button")
+            for module in shell:
+                assert page.count("/static/js/%s" % module) == 1, \
+                    "%s includes %s %d times" % (name, module, page.count("/static/js/%s" % module))
+        assert home.count("/static/js/domains.js") == 1, "the overview must load the table module once"
+        assert "/static/js/domains.js" not in detail, \
+            "only the overview needs the domains table module"
+        print("    js: 3 shell modules on every page, the table module only on the overview")
 
         legacy = client.get("/sites/%s/add-names" % keys[0])
         assert legacy.status_code == 303 and "add=1" in legacy.headers["location"], legacy
@@ -189,8 +198,9 @@ def main() -> int:
         job_ids = _re.findall(r'href="(/jobs/[^"/]+)"', jobs_page)
         if job_ids:
             job_page = show("GET %s" % job_ids[0], client.get(job_ids[0]))
-            assert job_page.count("/static/app.js") == 1, \
-                "the job page includes app.js twice (two copies double every handler)"
+            for module in ("switcher.js", "joblog.js", "dialogs.js"):
+                assert job_page.count("/static/js/%s" % module) == 1, \
+                    "the job page includes %s %d times" % (module, job_page.count(module))
             assert 'id="log"' in job_page, "the job page lost its live log"
         show("GET /users", client.get("/users"))
         show("GET /audit", client.get("/audit"))
