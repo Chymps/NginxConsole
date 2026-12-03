@@ -65,6 +65,29 @@ async def queue_by_host(pool) -> dict[str, dict[str, int]]:
             for host, queued, running in rows}
 
 
+async def enqueue_run(pool, *, group_id: str, hosts: list[str], user_id: str,
+                      request: ChangeRequest) -> list[str]:
+    """One process per host: its dry run, then the real run, chained in host order.
+
+    This is what Begin Process creates. The chain is the safety property: the real run's
+    `depends_on` is the dry run, so a dry run that fails cancels it rather than letting a
+    change through unchecked, and a failing host stops the ones after it.
+    """
+    last = None
+    applies: list[str] = []
+    for host in hosts:
+        preview = await enqueue(pool, group_id=group_id, source_group=None, host=host,
+                                user_id=user_id, kind="preview", request=request)
+        if last:
+            await chain(pool, last, preview)
+        apply_id = await enqueue(pool, group_id=group_id, source_group=group_id, host=host,
+                                 user_id=user_id, kind="apply", request=request)
+        await chain(pool, preview, apply_id)
+        last = apply_id
+        applies.append(apply_id)
+    return applies
+
+
 async def claim(pool, host: str) -> dict | None:
     """Claim the next runnable job for this host, or None.
 

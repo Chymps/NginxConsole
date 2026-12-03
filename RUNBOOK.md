@@ -71,14 +71,15 @@ Roles: `operator` does everything the product does; `admin` also sees Users and 
    the primary** (it names the file and the certificate). Every name must end in
    `planckly.com`. Upstream: one of the allowed values (`localhost`, `192.168.1.5`,
    `192.168.1.4`) plus the port the container publishes.
-2. The **preview** runs the helper with `--dry-run` on every selected host. It shows, per host:
-   whether each name is registered with acme-dns, whether its `_acme-challenge` CNAME resolves,
-   which certificate mode applies (`reuse` / `issue` / `covered` / `expand`), the names being
-   added, and the exact vhost that will be written.
-3. **Apply** (TOTP unless the window is open). Jobs run one host at a time, api01 first; a
-   failure cancels the rest. The job page streams the helper's own output.
+2. The **review page** shows the vhost that will be written and, per host, the steps in order with
+   **Begin Process** at the top. It has not run anything yet.
+3. **Begin Process** (TOTP unless the window is open) starts one chain per host: the helper runs
+   `--dry-run` first — checking the acme-dns registration, the CNAME, the certificate mode and the
+   rendered file — and only if that passes does the real run follow, automatically. Hosts run one at
+   a time, api01 first; a failure cancels everything after it. Each job streams the helper's own
+   output.
 
-A rejected preview is never a console bug: read the per-name table. `prereq_missing` means the
+A failed dry run is never a console bug: read the step that is marked. `prereq_missing` means the
 name is not registered or its CNAME does not resolve — see §3.
 
 ## 3. Add a name to an existing site (and the prerequisites per name)
@@ -94,8 +95,8 @@ each host (`register`, which writes only `registrations.json`) and prints the ta
 1. Create that CNAME at one.com — `_acme-challenge.<name> CNAME <target>`. A CNAME cannot coexist
    with a TXT at the same name, so delete a stale TXT first.
 2. Confirm from **each** host: `dig +short CNAME _acme-challenge.shop.planckly.com`
-3. Preview the change again → **Proceed** → **Apply**. Nothing is issued until the CNAME resolves
-   on every selected host; that is what the prerequisites step checks.
+3. Run the change again → **Begin Process**. Nothing is issued until the CNAME resolves on every
+   selected host; that is what the first step checks.
 
 The CLI path still exists for a host with no console reachable, or for a batch:
 

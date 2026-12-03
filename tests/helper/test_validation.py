@@ -64,8 +64,9 @@ def test_invalid_max_body_is_refused(env, body):
 
 
 def test_json_stdout_is_a_single_document(env):
+    env.register("app.planckly.com")
     result = env.run("add", "app.planckly.com", "8080", "--dry-run", "--json")
-    assert result.rc == 0
+    assert result.rc == 0, result
     assert result.out.strip().startswith("{")
     assert result.out.strip().endswith("}")
     json.loads(result.out)  # the whole stdout parses, no progress text mixed in

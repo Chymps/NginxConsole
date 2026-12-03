@@ -146,6 +146,9 @@ def build_fake_root() -> None:
         "app.planckly.com": "app.auth.acme-dns.io",
         "www.app.planckly.com": "www-app.auth.acme-dns.io",
         "api.planckly.com": "api.auth.acme-dns.io",
+        # the second block the smoke adds to app.planckly.com; `demo.planckly.com` stays
+        # unregistered on purpose, so the "this needs you" step keeps something to show
+        "shop.app.planckly.com": "shop-app.auth.acme-dns.io",
     }
     (le / "acme-dns" / "registrations.json").write_text(json.dumps(
         {name: {"fulldomain": target} for name, target in registered.items()}), encoding="utf-8")

@@ -19,6 +19,7 @@ def test_a_second_concurrent_run_is_refused(env):
 def test_the_lock_is_released_after_a_run(env):
     env.register("after.planckly.com")
     assert env.run("add", "after.planckly.com", "8080", "--json").rc == 0
+    env.register("after2.planckly.com")
     result = env.run("add", "after2.planckly.com", "8080", "--dry-run", "--json")
     assert result.rc == 0, result
 

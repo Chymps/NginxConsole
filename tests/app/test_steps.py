@@ -290,11 +290,24 @@ def test_an_unregistered_name_offers_the_register_button_data():
 
 # ------------------------------------------------------------------ run state
 
-def test_the_run_state_says_which_kind_of_run_this_is():
-    assert "Dry run finished" in _run_state(row(result()))
-    assert "Finished" in _run_state(row(result(), kind="apply"))
-    assert "Queued" in _run_state(row(None, "queued"))
-    assert "Running now" in _run_state(row(None, "running"))
-    assert "Stopped" in _run_state(row(result(ok=False, error={"code": "certbot_failed"}),
-                                      "failed"))
-    assert "Never ran" in _run_state(row(None, "cancelled"))
+def test_the_run_state_says_which_part_of_the_chain_you_are_looking_at():
+    preview_queued = row(None, "queued")
+    preview_running = row(None, "running")
+    preview_ok = row(result())
+    preview_failed = row(result(ok=False, error={"code": "prereq_missing"}), "failed")
+    apply_queued = row(None, "queued", kind="apply")
+    apply_running = row(None, "running", kind="apply")
+    apply_ok = row(result(dry_run=False), kind="apply")
+    apply_failed = row(result(ok=False, error={"code": "certbot_failed"}), "failed", "apply")
+    apply_cancelled = row(None, "cancelled", kind="apply")
+
+    assert "Dry run queued" in _run_state(preview_queued, None)
+    assert "Dry run in progress" in _run_state(preview_running, None)
+    assert "Dry run passed" in _run_state(preview_ok, None)
+    assert "Dry run passed" in _run_state(preview_ok, apply_queued)
+    assert "Real run in progress" in _run_state(preview_ok, apply_running)
+    assert "followed automatically" in _run_state(preview_ok, apply_ok)
+    assert "The real run stopped" in _run_state(preview_ok, apply_failed)
+    assert "The real run was cancelled" in _run_state(preview_failed, apply_cancelled)
+    assert "Cancelled: an earlier host" in _run_state(None, apply_cancelled)
+    assert "Queued" in _run_state(None, None)

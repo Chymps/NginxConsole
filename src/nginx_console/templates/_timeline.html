@@ -1,0 +1,55 @@
+{# The run timeline, shared by the review page (all steps pending) and the run page (live).
+
+   Two facts per step, drawn as one badge: `kind` (auto = the helper runs it, user = only the
+   operator can) and `state`. Done and skipped win over the kind; a step that has not started shows
+   its number. Every badge carries the tooltip that says which it is.
+#}
+{% from "_icons.html" import ico %}
+
+{% macro timeline(steps, group=None, stepped_up=True) %}
+<ol class="timeline">
+  {% for step in steps %}
+  <li class="step {{ step.kind }} {{ step.state }}" data-step="{{ step.key }}">
+    <button type="button" class="step-head" aria-expanded="{{ 'true' if loop.first else 'false' }}">
+      <span class="step-mark {{ step.mark }}" title="{{ step.mark_title }}">
+        {%- if step.mark == 'number' -%}{{ loop.index }}
+        {%- elif step.mark == 'done' -%}{{ ico('check') }}
+        {%- elif step.mark == 'skipped' -%}{{ ico('ff') }}
+        {%- elif step.mark == 'user' -%}{{ ico('user') }}
+        {%- else -%}{{ ico('robot') }}{%- endif -%}
+      </span>
+      <span class="step-title">{{ step.title }}</span>
+    </button>
+    <div class="step-body">
+      {% if step.summary %}<p class="step-summary">{{ step.summary }}</p>{% endif %}
+      {% if step.rows %}
+      <dl class="facts">
+        {% for label, value in step.rows %}<dt>{{ label }}</dt><dd class="mono wrap">{{ value }}</dd>{% endfor %}
+      </dl>
+      {% endif %}
+      {% if step.lines %}
+      {% for line in step.lines %}<pre class="cmd">{{ line }}</pre>{% endfor %}
+      {% endif %}
+      {% if step.body %}<pre class="file">{{ step.body }}</pre>{% endif %}
+      {% if step.register %}
+      <form method="get" action="/register" class="inline">
+        <input type="hidden" name="names" value="{{ step.register|join(', ') }}">
+        <button class="button primary">{{ ico('check') }}Register {{ step.register|length }} name{{ '' if step.register|length == 1 else 's' }} for me</button>
+      </form>
+      {% endif %}
+      {% if group and step.kind == 'user' and step.state != 'pending' %}
+      <form method="post" action="/changes/{{ group }}/recheck" class="inline">
+        {% if not stepped_up %}
+        <label class="inline-code">code
+          <input name="totp" inputmode="numeric" autocomplete="one-time-code" maxlength="6">
+        </label>
+        {% endif %}
+        <button class="button primary" title="I have done it — start the change again">{{ ico('check') }}Done</button>
+      </form>
+      {% endif %}
+      {% if step.note %}<p class="muted small">{{ step.note }}</p>{% endif %}
+    </div>
+  </li>
+  {% endfor %}
+</ol>
+{% endmacro %}

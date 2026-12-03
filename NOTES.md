@@ -678,3 +678,38 @@ and smoke asserts the host heading, the dry-run sentence, the tick and its toolt
 text, the `?begin=1` dialog, the Register button on a user step, the absence of
 `nginx-add-proxy prepare`, and — after starting — the run page saying `Finished` with done marks.
 270 tests, `ruff` clean, smoke green.
+## One click: the dry run, then the real run (2026-12-03)
+
+Asked to auto-chain the real run once the dry run passes. That inverts the flow, so the pages moved
+with it.
+
+- **Begin Process is now the only authorization**, and it sits on the review page: the form shows the
+  vhost text and the per-host steps (all pending), and one click with a TOTP code creates the whole
+  chain in a single group — `preview(h1) → apply(h1) → preview(h2) → apply(h2)`, each apply depending
+  on its own dry run. The queue's existing `depends_on` + sweep do the rest: a failed dry run cancels
+  the real run and every later host, and the unique index `(source_group, host)` still makes a second
+  real run per host impossible.
+- **The page says which part of the chain you are looking at**, per host: dry run queued / in
+  progress / failed, real run next / in progress / finished, or "the real run was cancelled because of
+  it". The steps are drawn from the job that matters — the real run once it has started, the dry run
+  before that — so the timeline never jumps between two sets of rows.
+- **`POST /changes/{group}/apply` is gone.** It was the second click, and after the chain it would
+  have queued the same change twice. `recheck` (the **Done** button on a step that needs the operator)
+  now re-arms the whole chain with the same stored arguments, which is the "Done moves the process on"
+  behaviour.
+- **The chain exposed a real bug in the helper: the dry run never checked prerequisites.** All four
+  actions returned from `--dry-run` *before* `require_prereqs`, so "the dry run passed" only meant
+  "nothing exists yet" — and a chained run would have started a certificate call it already knew would
+  fail. `require_prereqs` now runs before the dry-run return (which is what DESIGN §5.5 describes),
+  so a missing record or registration fails the dry run with exit 3 and the full table, the chain
+  stops, and the step that needs the operator is the one marked. Two helper tests that used an
+  unregistered name with `--dry-run` now register it first — they were asserting the JSON shape and
+  the lock, not the prerequisite rule.
+- Dev fixture: `shop.app.planckly.com` is registered now, because the smoke adds it as a second block
+  and the dry run has to pass for that; `demo.planckly.com` stays unregistered on purpose so the
+  "this needs you" step still has something to show.
+
+Evidence: the run-state table is unit-tested for every chain phase, smoke walks all four flows
+(new site, unregistered name, register, add-block, add-names) through review → Begin Process →
+chain → finished, asserts that a failed dry run cancels the real run, and asserts both jobs exist in
+the group. 270 tests, `ruff` clean, smoke green.

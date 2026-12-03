@@ -23,8 +23,6 @@ from ..validate import (
 
 router = APIRouter()
 
-PREVIEW_MAX_AGE_S = 15 * 60
-
 
 def _render(request: Request, name: str, context: dict, status_code: int = 200):
     principal = getattr(request.state, "principal", None)
@@ -55,36 +53,43 @@ def _summary(change: ChangeRequest) -> str:
 
 def _confirm(request: Request, config: Config, change: ChangeRequest, form,
              *, cancel: str):
-    """Show what will be written and wait for a second click.
+    """Show what will be written, and the steps that will run, before anything starts.
 
-    The first Preview click used to queue jobs on every host immediately. Now it renders the
-    text with the helper's own renderer (no subprocess, nothing written) and only Proceed
-    queues the dry runs that produce the preview page.
+    Begin Process on this page is the one authorization: it creates the whole chain (dry run,
+    then the real run) for every selected host.
     """
+    principal = getattr(request.state, "principal", None)
+    hosts = _selected_hosts(form, config)
+    steps = {
+        host: steps_for({"host": host, "kind": "preview", "status": "queued", "result": None,
+                         "output": "", "id": "plan"}, change, config)
+        for host in hosts
+    }
     return _render(request, "confirm.html", {
         "change": change, "summary": _summary(change),
         "preview": vhostrender.preview_text(config, change),
         "action": request.url.path, "cancel": cancel,
-        "hosts": config.hosts, "hosts_selected": _selected_hosts(form, config),
+        "hosts": hosts, "hosts_selected": hosts, "steps": steps,
+        "stepped_up": principal.stepped_up if principal else False,
         "names": "\n".join(change.names),
     })
 
 
-async def _start_preview(request: Request, request_obj: ChangeRequest, hosts: list[str]
-                         ) -> RedirectResponse:
+async def _start_run(request: Request, request_obj: ChangeRequest, hosts: list[str]
+                     ) -> RedirectResponse:
+    """Begin Process: one chain per host, dry run then real run, in the configured order.
+
+    The step-up code was already checked by the caller, so this request is the authorization:
+    both jobs are created here, from one validated request, with the real run depending on the
+    dry run it was reviewed against.
+    """
     principal = auth.require_user(request)
     group = str(uuid.uuid4())
-    previous = None
-    for host in hosts:
-        job_id = await jobs.enqueue(request.app.state.pool, group_id=group, source_group=None,
-                                   host=host, user_id=principal.id, kind="preview",
-                                   request=request_obj)
-        if previous:
-            await jobs.chain(request.app.state.pool, previous, job_id)
-        previous = job_id
-    await auth.audit(request, "change.preview",
+    await jobs.enqueue_run(request.app.state.pool, group_id=group, hosts=hosts,
+                           user_id=principal.id, request=request_obj)
+    await auth.audit(request, "change.apply",
                      detail={"group": group, "action": request_obj.action,
-                             "names": request_obj.names, "hosts": hosts})
+                             "names": request_obj.names, "hosts": hosts, "chained": True})
     return RedirectResponse("/changes/%s" % group, status_code=303)
 
 
@@ -104,7 +109,9 @@ async def site_new_submit(request: Request):
         }, status_code=422)
     if form.get("confirmed") != "1":
         return _confirm(request, config, change, form, cancel="/sites/new")
-    return await _start_preview(request, change, _selected_hosts(form, config))
+    principal = auth.require_user(request)
+    await auth.require_stepup(request, principal, form.get("totp"))
+    return await _start_run(request, change, _selected_hosts(form, config))
 
 
 @router.post("/sites/{site}/add-names")
@@ -123,7 +130,9 @@ async def site_add_names_submit(request: Request, site: str):
                                  add_form=dict(form), status_code=422)
     if form.get("confirmed") != "1":
         return _confirm(request, config, change, form, cancel="/sites/%s" % site)
-    return await _start_preview(request, change, _selected_hosts(form, config))
+    principal = auth.require_user(request)
+    await auth.require_stepup(request, principal, form.get("totp"))
+    return await _start_run(request, change, _selected_hosts(form, config))
 
 
 @router.post("/sites/{site}/blocks/{block}/issue")
@@ -141,7 +150,9 @@ async def site_issue_cert_submit(request: Request, site: str, block: str):
                                  status_code=422)
     if form.get("confirmed") != "1":
         return _confirm(request, config, change, form, cancel="/sites/%s" % site)
-    return await _start_preview(request, change, _selected_hosts(form, config))
+    principal = auth.require_user(request)
+    await auth.require_stepup(request, principal, form.get("totp"))
+    return await _start_run(request, change, _selected_hosts(form, config))
 
 
 @router.post("/sites/{site}/blocks")
@@ -160,7 +171,9 @@ async def site_add_block_submit(request: Request, site: str):
                                  block_form=dict(form), status_code=422)
     if form.get("confirmed") != "1":
         return _confirm(request, config, change, form, cancel="/sites/%s" % site)
-    return await _start_preview(request, change, _selected_hosts(form, config))
+    principal = auth.require_user(request)
+    await auth.require_stepup(request, principal, form.get("totp"))
+    return await _start_run(request, change, _selected_hosts(form, config))
 
 
 @router.get("/register", response_class=HTMLResponse)
@@ -189,7 +202,7 @@ async def register_submit(request: Request):
     except Invalid as bad:
         raise HTTPException(status_code=400, detail=bad.message) from bad
     await auth.require_stepup(request, principal, form.get("totp"))
-    return await _start_preview(request, change, _selected_hosts(form, config))
+    return await _start_run(request, change, _selected_hosts(form, config))
 
 
 async def _group_jobs(pool, group: str) -> list[dict]:
@@ -205,22 +218,61 @@ async def _group_jobs(pool, group: str) -> list[dict]:
              "output": r[9] or "", "args": r[10] or {}} for r in rows]
 
 
-def _run_state(row: dict) -> str:
-    """One sentence per host: is this a dry run, is it running, or did it stop?"""
-    status = row["status"]
-    if status == "queued":
-        return "Queued — waiting for this host's console to pick it up."
-    if status == "running":
-        return "Running now. The steps below fill in as the helper reports."
-    if status == "cancelled":
-        return "Never ran: an earlier host failed first."
-    if status == "failed":
-        return ("Stopped at the step marked red — its details carry the reason, and nothing after "
-                "it ran.")
-    if row["kind"] == "preview":
-        return ("Dry run finished. Nothing was written: no certificate issued, no file changed, "
-                "nginx not reloaded. Begin Process runs it for real.")
-    return "Finished. These are the commands that ran on this host."
+def _run_state(preview: dict | None, apply_row: dict | None) -> str:
+    """One sentence per host for the chain: dry run, real run, or where it stopped."""
+    if apply_row and apply_row["status"] == "running":
+        return "Real run in progress."
+    if apply_row and apply_row["status"] == "succeeded":
+        return ("Finished. The dry run passed and the real run followed automatically; these "
+                "are the commands it ran.")
+    if apply_row and apply_row["status"] == "failed":
+        return ("The real run stopped at the step marked red — its details carry the reason, "
+                "and nothing after it ran.")
+    if preview and preview["status"] == "failed":
+        if apply_row and apply_row["status"] == "cancelled":
+            return ("Dry run stopped at the step marked red. The real run was cancelled because "
+                    "of it — fix that step, then press Done.")
+        return ("Dry run stopped at the step marked red — its details carry the reason. Nothing "
+                "was written, and the real run will not start.")
+    if preview and preview["status"] == "queued":
+        return "Dry run queued — waiting for this host's console."
+    if preview and preview["status"] == "running":
+        return "Dry run in progress, checking this host. Nothing is written by it."
+    if preview and preview["status"] == "succeeded":
+        return "Dry run passed — the real run is next on this host."
+    if apply_row and apply_row["status"] == "cancelled":
+        return "Cancelled: an earlier host failed first."
+    return "Queued — waiting for this host's console."
+
+
+def _effective(card: dict) -> dict | None:
+    """Which job's facts the timeline shows: the real run once it started, else the dry run."""
+    apply_row = card.get("apply")
+    if apply_row and apply_row["status"] in ("running", "succeeded", "failed"):
+        return apply_row
+    return card.get("preview") or apply_row
+
+
+def _cards(rows: list[dict], change: ChangeRequest, config: Config) -> list[dict]:
+    """One card per host for a chain of (dry run, real run) jobs, in configured host order."""
+    by_host: dict[str, dict] = {}
+    order: list[str] = []
+    for row in rows:
+        host = row["host"]
+        if host not in by_host:
+            by_host[host] = {"host": host, "preview": None, "apply": None}
+            order.append(host)
+        by_host[host][row["kind"]] = row
+    cards = []
+    for host in order:
+        card = by_host[host]
+        effective = _effective(card)
+        cards.append({
+            "host": host, "preview": card["preview"], "apply": card["apply"],
+            "row": effective, "state": _run_state(card["preview"], card["apply"]),
+            "steps": steps_for(effective, change, config) if effective else [],
+        })
+    return cards
 
 
 @router.get("/changes/{group}", response_class=HTMLResponse)
@@ -230,103 +282,29 @@ async def change_page(request: Request, group: str):
     rows = await _group_jobs(pool, group)
     if not rows:
         raise HTTPException(status_code=404, detail="no such change group")
-    ready = all(row["status"] == "succeeded" for row in rows) and bool(rows)
-    async with pool.connection() as conn:
-        async with conn.cursor() as cur:
-            await cur.execute("SELECT count(*) FROM jobs WHERE source_group = %s", (group,))
-            applied = (await cur.fetchone())[0]
-    oldest = min((row["finished_at"] for row in rows if row["finished_at"]), default=None)
-    fresh = True
-    if oldest is not None:
-        import datetime
-        age = (datetime.datetime.now(datetime.timezone.utc) - oldest).total_seconds()
-        fresh = age < PREVIEW_MAX_AGE_S
     config: Config = request.app.state.config
-    change = ChangeRequest.from_args(rows[0]["args"]) if rows else None
-    steps = {row["host"]: steps_for(row, change, config) for row in rows} if change else {}
-    registering = bool(change and change.action == "register")
-    # Only a group of *dry runs* can be started; this page is also where a run is shown.
-    is_plan = all(row["kind"] == "preview" for row in rows)
-    if not is_plan:
-        blocked_reason = "This is the run itself — the plan was already started on this page."
-    elif applied:
-        blocked_reason = "This plan has already been applied."
-    elif not fresh:
-        blocked_reason = ("This plan is older than 15 minutes — start the change again so every "
-                          "host checks the current state.")
-    elif not ready:
-        blocked_reason = "Not every host finished its dry run, so this cannot be started yet."
-    else:
-        blocked_reason = ""
+    change = ChangeRequest.from_args(rows[0]["args"])
     return _render(request, "change.html", {
-        "group": group, "rows": rows, "steps": steps,
-        "ready": ready and fresh and not applied and is_plan,
-        "applied": applied, "fresh": fresh, "blocked_reason": blocked_reason,
-        "run_state": {row["host"]: _run_state(row) for row in rows},
-        "open_begin": request.query_params.get("begin") == "1",
-        "apply_title": "Register" if registering else "Apply",
-        "crumbs_here": "run", "stepped_up": principal.stepped_up if principal else False,
+        "group": group, "cards": _cards(rows, change, config), "change": change,
+        "apply_title": "Register" if change.action == "register" else "Apply",
+        "stepped_up": principal.stepped_up if principal else False,
         "pending": any(row["status"] in ("queued", "running") for row in rows),
+        "crumbs_here": "run",
     })
-
-
-@router.post("/changes/{group}/apply")
-async def change_apply(request: Request, group: str):
-    principal = auth.require_user(request)
-    pool = request.app.state.pool
-    form = await request.form()
-    await auth.require_stepup(request, principal, form.get("totp"))
-
-    rows = await _group_jobs(pool, group)
-    if not rows:
-        raise HTTPException(status_code=404, detail="no such change group")
-    if any(row["kind"] != "preview" for row in rows):
-        raise HTTPException(status_code=409,
-                            detail="this plan has already been started; this group is the run")
-    if any(row["status"] != "succeeded" for row in rows):
-        raise HTTPException(status_code=409, detail="every host preview must succeed first")
-
-    async with pool.connection() as conn:
-        async with conn.cursor() as cur:
-            await cur.execute(
-                "SELECT args, user_id, finished_at FROM jobs WHERE group_id = %s ORDER BY created_at",
-                (group,))
-            previews = await cur.fetchall()
-            await cur.execute("SELECT count(*) FROM jobs WHERE source_group = %s", (group,))
-            if (await cur.fetchone())[0]:
-                raise HTTPException(status_code=409, detail="this preview was already applied")
-    first_args, owner, finished = previews[0]
-    if str(owner) != principal.id:
-        raise HTTPException(status_code=403, detail="this preview belongs to another user")
-
-    args = json.loads(first_args) if isinstance(first_args, str) else first_args
-    request_obj = ChangeRequest.from_args(args)
-    apply_group = str(uuid.uuid4())
-    previous = None
-    for row in rows:
-        job_id = await jobs.enqueue(pool, group_id=apply_group, source_group=group,
-                                    host=row["host"], user_id=principal.id, kind="apply",
-                                    request=request_obj)
-        if previous:
-            await jobs.chain(pool, previous, job_id)
-        previous = job_id
-    await auth.audit(request, "change.apply",
-                     detail={"preview_group": group, "group": apply_group,
-                             "action": request_obj.action, "names": request_obj.names,
-                             "hosts": [row["host"] for row in rows]})
-    # Land on the run itself: the same page, now showing what each step actually ran.
-    return RedirectResponse("/changes/%s" % apply_group, status_code=303)
 
 
 @router.post("/changes/{group}/recheck")
 async def change_recheck(request: Request, group: str):
-    """'Done' on a step that needs the operator: check the same change again, from scratch.
+    """'Done' on a step that needs the operator: start the same change again.
 
-    A dry run is the only thing queued here, so this is free of side effects — it exists because
-    the record a user had to create is not something a helper can verify after the fact.
+    It re-arms the whole chain — check, then run — because the record the operator had to create
+    is not something the console can verify after the fact. The step-up window is normally still
+    open from Begin Process, so this usually costs no code.
     """
-    auth.require_user(request)
+    principal = auth.require_user(request)
     pool = request.app.state.pool
+    form = await request.form()
+    await auth.require_stepup(request, principal, form.get("totp"))
     rows = await _group_jobs(pool, group)
     if not rows:
         raise HTTPException(status_code=404, detail="no such change group")
@@ -335,7 +313,7 @@ async def change_recheck(request: Request, group: str):
     await auth.audit(request, "change.recheck",
                      detail={"group": group, "action": request_obj.action,
                              "names": request_obj.names, "hosts": hosts})
-    return await _start_preview(request, request_obj, hosts)
+    return await _start_run(request, request_obj, hosts)
 
 
 @router.get("/jobs", response_class=HTMLResponse)

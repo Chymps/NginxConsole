@@ -1,101 +1,36 @@
 {% extends "base.html" %}
 {% block title %}run · nginx-console{% endblock %}
 {% from "_icons.html" import ico %}
+{% from "_timeline.html" import timeline %}
 {% block content %}
 {% if pending %}<meta http-equiv="refresh" content="3">{% endif %}
 <div class="page-head">
-  <h1>{{ 'Register names' if apply_title == 'Register' else 'Run' }}</h1>
-  <p class="sub">What each step will run, and what it ran. The raw output of every step is in the
-    host's job log, linked on the right of each card.</p>
+  <h1>{{ 'Registering names' if apply_title == 'Register' else 'Run' }}</h1>
+  <p class="sub">One chain per host: a check first, then the change itself. What each step ran is
+    in its details; the helper's raw output is in the host's job log.</p>
 </div>
 
-{% if ready %}
-<div class="begin">
-  <a class="button primary" href="?begin=1" data-dialog="begin-process">{{ ico('play') }}Begin Process</a>
-  <span class="muted small">Runs for real on {{ rows|length }} host{{ '' if rows|length == 1 else 's' }}. Nothing has been written yet.</span>
-</div>
-<dialog id="begin-process"{{ ' open' if open_begin else '' }}>
-  <form method="post" action="/changes/{{ group }}/apply">
-    <div class="dialog-head">
-      <h2>Begin Process</h2>
-      <button type="button" class="dialog-x" data-close aria-label="close">×</button>
-    </div>
-    <div class="dialog-body">
-      <p>This runs for real, one host at a time: it registers any name that still needs it, issues
-        the certificate, writes the vhost, tests the configuration and reloads nginx.</p>
-      <p class="muted small">A rejected <span class="mono">nginx -t</span> puts the previous file
-        back and does not reload. Nothing is deleted, ever.</p>
-      {% if stepped_up %}
-      <p class="muted small">Inside the 20-minute window — no code needed.</p>
-      {% else %}
-      <label>one-time code
-        <input name="totp" inputmode="numeric" autocomplete="one-time-code" maxlength="6">
-      </label>
-      {% endif %}
-    </div>
-    <div class="dialog-foot">
-      <button type="button" class="button ghost" data-close>{{ ico('x') }}Cancel</button>
-      <button class="button primary">{{ ico('play') }}Begin</button>
-    </div>
-  </form>
-</dialog>
-{% elif applied %}
-<p class="ok">Already started — this plan has been applied. Open <a href="/jobs">Jobs</a> for the run.</p>
-{% elif not pending %}
-<p class="bad">{{ blocked_reason }}</p>
-{% endif %}
-
-{% for row in rows %}
+{% for card in cards %}
 <section class="card hostcard">
   <div class="hostcard-head">
-    <h2>Running on host: <span class="mono">{{ row.host }}</span></h2>
-    <a class="joblog" href="/jobs/{{ row.id }}"
-       title="The helper's full output, exit code and JSON result for this host">{{ ico('arrow') }}Job log {{ row.id[:8] }}</a>
+    <h2>Running on host: <span class="mono">{{ card.host }}</span></h2>
+    {% if card.row %}
+    <a class="joblog" href="/jobs/{{ card.row.id }}"
+       title="The helper's full output, exit code and JSON result for this step of the chain">{{ ico('arrow') }}Job log {{ card.row.id[:8] }}</a>
+    {% endif %}
   </div>
-  <p class="run-state">{{ run_state[row.host] }}</p>
+  <p class="run-state">{{ card.state }}</p>
+  {% if card.apply and card.preview %}
+  <p class="muted small">Two jobs on this host: the dry run
+    <a class="mono" href="/jobs/{{ card.preview.id }}">{{ card.preview.id[:8] }}</a> and the real run
+    <a class="mono" href="/jobs/{{ card.apply.id }}">{{ card.apply.id[:8] }}</a>.</p>
+  {% endif %}
 
-  <ol class="timeline">
-    {% for step in steps[row.host] %}
-    <li class="step {{ step.kind }} {{ step.state }}" data-step="{{ step.key }}">
-      <button type="button" class="step-head" aria-expanded="{{ 'true' if loop.first else 'false' }}">
-        <span class="step-mark {{ step.mark }}" title="{{ step.mark_title }}">
-          {%- if step.mark == 'number' -%}{{ loop.index }}
-          {%- elif step.mark == 'done' -%}{{ ico('check') }}
-          {%- elif step.mark == 'skipped' -%}{{ ico('ff') }}
-          {%- elif step.mark == 'user' -%}{{ ico('user') }}
-          {%- else -%}{{ ico('robot') }}{%- endif -%}
-        </span>
-        <span class="step-title">{{ step.title }}</span>
-      </button>
-      <div class="step-body">
-        {% if step.summary %}<p class="step-summary">{{ step.summary }}</p>{% endif %}
-        {% if step.rows %}
-        <dl class="facts">
-          {% for label, value in step.rows %}<dt>{{ label }}</dt><dd class="mono wrap">{{ value }}</dd>{% endfor %}
-        </dl>
-        {% endif %}
-        {% if step.lines %}
-        {% for line in step.lines %}<pre class="cmd">{{ line }}</pre>{% endfor %}
-        {% endif %}
-        {% if step.body %}<pre class="file">{{ step.body }}</pre>{% endif %}
-        {% if step.register %}
-        <form method="get" action="/register" class="inline">
-          <input type="hidden" name="names" value="{{ step.register|join(', ') }}">
-          <button class="button primary">{{ ico('check') }}Register {{ step.register|length }} name{{ '' if step.register|length == 1 else 's' }} for me</button>
-        </form>
-        {% endif %}
-        {% if step.kind == 'user' and step.state != 'pending' %}
-        <form method="post" action="/changes/{{ group }}/recheck" class="inline">
-          <button class="button primary" title="I have created the record — check it again">{{ ico('check') }}Done</button>
-        </form>
-        {% endif %}
-        {% if step.note %}<p class="muted small">{{ step.note }}</p>{% endif %}
-      </div>
-    </li>
-    {% endfor %}
-  </ol>
+  {{ timeline(card.steps, group=group, stepped_up=stepped_up) }}
 
-  {% if row.output %}<details><summary>Helper output for {{ row.host }}</summary><pre>{{ row.output }}</pre></details>{% endif %}
+  {% if card.row and card.row.output %}
+  <details><summary>Helper output for {{ card.host }}</summary><pre>{{ card.row.output }}</pre></details>
+  {% endif %}
 </section>
 {% endfor %}
 {% endblock %}

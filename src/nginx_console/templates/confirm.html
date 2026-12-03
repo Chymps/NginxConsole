@@ -1,9 +1,10 @@
 {% extends "base.html" %}
-{% block title %}confirm · nginx-console{% endblock %}
+{% block title %}review · nginx-console{% endblock %}
 {% from "_icons.html" import ico %}
+{% from "_timeline.html" import timeline %}
 {% block content %}
 <div class="page-head">
-  <h1>Confirm</h1>
+  <h1>Review and begin</h1>
   <p class="sub">{{ summary }}</p>
 </div>
 
@@ -22,6 +23,17 @@
 </section>
 {% endif %}
 
+{% for host in hosts %}
+<section class="card hostcard">
+  <div class="hostcard-head">
+    <h2>Running on host: <span class="mono">{{ host }}</span></h2>
+  </div>
+  <p class="run-state">These steps run in this order. The first one checks this host; only if it
+    passes does the change itself run.</p>
+  {{ timeline(steps[host]) }}
+</section>
+{% endfor %}
+
 <form method="post" action="{{ action }}">
   <input type="hidden" name="confirmed" value="1">
   <input type="hidden" name="names" value="{{ names }}">
@@ -29,18 +41,30 @@
   {% if change.port %}<input type="hidden" name="port" value="{{ change.port }}">{% endif %}
   {% if change.max_body %}<input type="hidden" name="max_body" value="{{ change.max_body }}">{% endif %}
   {% if change.block %}<input type="hidden" name="block" value="{{ change.block }}">{% endif %}
+  {% if hosts|length > 1 %}
   <fieldset>
-    <legend>apply on</legend>
+    <legend>on</legend>
     {% for host in hosts %}
-    <label class="check"><input type="checkbox" name="host_{{ host }}"{{ ' checked' if host in hosts_selected else '' }}> {{ host }}</label>
+    <label class="check"><input type="checkbox" name="host_{{ host }}" checked> {{ host }}</label>
     {% endfor %}
   </fieldset>
-  <p class="hint">Proceed runs the helper as a <strong>dry run</strong> on each selected host and opens
-    the preview, where you see the prerequisites, the commands and the exact diff per host. Nothing
-    is written, no certificate is issued, and nginx is not reloaded until you press Apply there.</p>
+  {% else %}
+  {% for host in hosts %}<input type="hidden" name="host_{{ host }}" value="1">{% endfor %}
+  {% endif %}
+  {% if not stepped_up %}
+  <label>one-time code
+    <input name="totp" inputmode="numeric" autocomplete="one-time-code" maxlength="6">
+  </label>
+  <p class="hint">A TOTP code is needed for the first change in each 20-minute window.</p>
+  {% else %}
+  <p class="muted small">Inside the 20-minute window — no code needed.</p>
+  {% endif %}
   <div class="row">
     <a class="button ghost" href="{{ cancel }}">{{ ico('x') }}Cancel</a>
-    <button class="button primary">{{ ico('play') }}Proceed to Preview</button>
+    <button class="button primary">{{ ico('play') }}Begin Process</button>
   </div>
+  <p class="hint">This is one authorization for the whole process: on each host the helper checks
+    first, and only a passing check is followed by the real change. Nothing is deleted, and a
+    rejected <span class="mono">nginx -t</span> puts the previous file back without reloading.</p>
 </form>
 {% endblock %}

@@ -1209,6 +1209,12 @@ def action_add(ctx: Context, args: argparse.Namespace, log: Log) -> dict:
         names, host, port, body, cert, key, result["cert"]["cert_name"])])
     result["vhost"]["diff"] = content
 
+    if result["cert"]["mode"] in ("issue", "expand"):
+        # The dry run is the check. DESIGN §5.5 puts prerequisites before the dry-run return, and
+        # the console chains the real run straight after a passing dry run — so a missing record
+        # has to fail here, or the chain would start a run it already knows will fail.
+        require_prereqs(result["prereqs"], dict(result, ok=True, error=None))
+
     if args.dry_run:
         return result
 
@@ -1321,11 +1327,13 @@ def action_add_names(ctx: Context, args: argparse.Namespace, log: Log) -> dict:
     new_raw = _splice(site, block, content)
     result["vhost"]["diff"] = unified_diff(site.raw, new_raw, site.path)
 
+    if result["cert"]["mode"] in ("issue", "expand"):
+        require_prereqs(result["prereqs"], dict(result, ok=True, error=None))
+
     if args.dry_run:
         return result
 
     if result["cert"]["mode"] == "expand":
-        require_prereqs(result["prereqs"], dict(result, ok=True, error=None))
         backup_dir = os.path.join(ctx.archive_dir, "%s-%s" % (site.primary, _stamp()))
         os.makedirs(backup_dir, exist_ok=True)
         shutil.copy2(site.path, os.path.join(backup_dir, os.path.basename(site.path)))
@@ -1403,11 +1411,13 @@ def action_add_block(ctx: Context, args: argparse.Namespace, log: Log) -> dict:
     new_raw = head + "\n\n" + block_text
     result["vhost"]["diff"] = unified_diff(site.raw, new_raw, site.path)
 
+    if result["cert"]["mode"] in ("issue", "expand"):
+        require_prereqs(result["prereqs"], dict(result, ok=True, error=None))
+
     if args.dry_run:
         return result
 
     if result["cert"]["mode"] == "issue":
-        require_prereqs(result["prereqs"], dict(result, ok=True, error=None))
         cert, key = issue(ctx, names, primary, log)
         block_text = render_block(names=names, upstream_host=host, upstream_port=port,
                                   max_body=body, cert=cert, key=key, cert_name=primary)
@@ -1471,12 +1481,14 @@ def action_issue_cert(ctx: Context, args: argparse.Namespace, log: Log) -> dict:
     new_raw = _splice(site, block, content)
     result["vhost"]["diff"] = unified_diff(site.raw, new_raw, site.path)
 
+    if result["cert"]["mode"] in ("issue", "expand"):
+        require_prereqs(result["prereqs"], dict(result, ok=True, error=None))
+
     if args.dry_run:
         return result
 
     mode = result["cert"]["mode"]
     if mode != "reuse":
-        require_prereqs(result["prereqs"], dict(result, ok=True, error=None))
         if mode == "expand":
             fullchain, key = expand(ctx, names, cert_name, log)
         else:

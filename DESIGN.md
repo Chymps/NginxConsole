@@ -78,8 +78,9 @@ are host-local, and a new name must be applied on *both* hosts, one after the ot
 share one acme-dns TXT record per name, so never run issuance concurrently). So:
 
 - Every helper run is a row in `jobs` with a target `host`. An instance executes only jobs where
-  `host = HOST_ID`. A site change creates one job per selected host, chained with `depends_on` in
-  the configured host order; if one fails the later ones are `cancelled`.
+  `host = HOST_ID`. A site change creates, per selected host, a `preview` job and then an `apply` job
+  that depends on it, all chained with `depends_on` in the configured host order; if one fails the
+  jobs after it are `cancelled`.
 - Each instance runs `inventory --json` every 5 min, after every job, and on request, and stores
   the result in `host_snapshots`. Any instance therefore renders **both** hosts. The snapshot row
   doubles as a heartbeat (`taken_at`, `app_version`, `config_hash`).
@@ -641,7 +642,7 @@ A second loop runs `helper.py inventory` every `snapshot_interval_s`, after any 
 whenever `host_snapshots.refresh_requested` is set for this host, then upserts the row. A snapshot is
 **stale** after 3 × the interval; the UI shows it per host and never hides stale data.
 
-### 6.8 The change flow (preview → apply)
+### 6.8 The change flow (one click, one chain)
 
 A **change request** is `ChangeRequest`, validated by pydantic, normalised and hashed
 (`args_hash` = sha256 of canonical JSON):
@@ -656,20 +657,28 @@ For `add`, the first name is the primary. `upstream_host` must equal one of `con
 (the dropdown); `port` is free text, validated as 1–65535 and not in `deny_ports`; the preview shows
 `upstream.reachable` as a warning, not a block.
 
-1. `POST /changes/preview` (operator; no TOTP): validate, create one `preview` job per **selected host**
-   (checkboxes, default all hosts) in a new group, chained in host order. Previews are read-only but
-   share the per-host queue, so one may briefly wait behind a running apply.
-2. `GET /changes/{group}` (htmx polling) shows, per host: the prerequisites table (registered ✓/✗,
-   CNAME ✓/✗ with the exact record to create), `cert.mode`, `names.added`, the vhost diff, warnings.
-3. When every selected host's preview succeeded, the page offers **Apply**, with a TOTP field only when
-   the session's 20-minute step-up window has lapsed (§6.5).
-4. `POST /changes/{group}/apply` (operator + step-up): the server re-reads the stored `args` from the
-   preview jobs (the request carries only the group id and, if needed, the code, so arguments cannot
-   change between preview and apply). It requires every preview to be `succeeded`, created by this user,
-   under 15 minutes old, and not already applied; then creates the `apply` jobs, chained in host
-   order, with `source_group` set. A failed first host cancels the rest.
+1. The form posts to its own route. Without a `confirmed` field it renders a **review page**: the
+   exact text the helper would write (rendered by the helper's own renderer, `vhostrender.py`, so it
+   cannot drift), and the per-host timeline of steps, all pending, with **Begin Process**.
+2. **Begin Process** requires the step-up code (§6.5) and creates the whole chain in one group, in
+   configured host order: `preview(h1) → apply(h1) → preview(h2) → apply(h2)`. Each `apply` has
+   `depends_on` = its own `preview`, so a dry run that fails cancels the real run behind it and every
+   later host; `source_group` on the apply jobs is the group id, which the unique index
+   `(source_group, host)` uses to make a second real run per host per group impossible. Nothing is
+   written by a `preview` job; the real run runs the same validated arguments, created in the same
+   authorized request.
+3. `GET /changes/{group}` shows one card per host: `Running on host: …`, a sentence naming the phase
+   (dry run queued/in progress/failed, real run next/in progress/finished), the timeline, and a link to
+   the job log of whichever job the card is showing. The page polls itself every 3 s while a job is
+   pending.
+4. **A dry run is the check, and it fails on unmet prerequisites** — a missing acme-dns registration or
+   a CNAME that does not resolve makes it exit 3 with the full prerequisite table (§5.5), which is what
+   stops the chain before a certificate call. The step that needs the operator is drawn as theirs (a
+   user icon, the exact `_acme-challenge` record, a **Register** button for a name with no
+   registration) and carries **Done**: `POST /changes/{group}/recheck` re-arms the chain with the same
+   stored arguments.
 5. `GET /jobs/{id}/stream` (SSE; `X-Accel-Buffering: no`, a `: ping` every 15 s) tails the output; the
-   page shows each host's job and the final result (names, probes, archived path on rollback).
+   job page shows the stream and the final result (names, probes, archived path on rollback).
 
 ### 6.9 UI pages and routes
 
@@ -682,7 +691,7 @@ For `add`, the first name is the primary. `upstream_host` must equal one of `con
 | `GET /sites` | operator | vhosts by host; managed sites show name chips, cert expiry, coverage badge, **Add names** button |
 | `GET /sites/new` | operator | form: names (first line = primary, one per line or comma separated), upstream dropdown, port text field, max body (default 64m), target hosts |
 | `GET /sites/{site}/add-names` | operator | shows current names and cert coverage; textarea for new names; same preview/apply flow |
-| `POST /changes/preview`, `GET /changes/{group}`, `POST /changes/{group}/apply` | operator | §6.8 |
+| `POST /register` (begin a registration chain), `GET /changes/{group}`, `POST /changes/{group}/recheck` | operator | §6.8 |
 | `GET /jobs`, `GET /jobs/{id}`, `GET /jobs/{id}/stream`, `POST /jobs/{id}/cancel` | operator | history, logs |
 | `GET,POST /users…` | admin | list, invite, change role, disable/enable, reset access |
 | `GET /audit` | admin | paginated, filter by user/action/host/date |
