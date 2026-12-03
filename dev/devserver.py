@@ -288,11 +288,13 @@ def main() -> int:
   -------------------
   url       http://127.0.0.1:9100
   users     admin / %s      operator / %s
-  totp      %s  (add it to any authenticator; codes are also printed below)
+  totp      %s   add it to any authenticator (manual entry, time based),
+            or print a code with:
+              .venv/Scripts/python.exe -c "import pyotp; print(pyotp.TOTP('%s').now())"
   config    %s
   fake root %s
   reload    %s
-""" % (DEV_PASSWORD, DEV_PASSWORD, DEV_TOTP, CONFIG, FAKE,
+""" % (DEV_PASSWORD, DEV_PASSWORD, DEV_TOTP, DEV_TOTP, CONFIG, FAKE,
        "on (src/ only; --no-reload to stop)" if reload else "off"))
     if reload:
         # The reloader needs an import string, not an app object; dev/reload_app.py builds it
