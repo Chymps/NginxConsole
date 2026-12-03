@@ -202,3 +202,20 @@ it has never had a suffix. Three places in the helper assumed otherwise and are 
 Two tests cover it: a managed file called `plain` is edited in place (no `plain.conf` appears), and a
 site can be looked up by either name. New files the helper creates still use `<primary>.conf`, which is
 the existing convention on these hosts.
+## Domains table shows the certificate, and can issue one (2026-12-03)
+
+- **No `.conf` on new files.** `site_path()` writes `sites-available/<primary>`, matching
+  `planckly` and the Debian convention. Existing `<name>.conf` files are left alone; discovery was
+  already suffix-agnostic (previous section).
+- **The column is now `SSL certificate`**: the lineage whose SANs actually contain that domain, not
+  a yes/no against the block's own cert. A name covered by a shared lineage shows that lineage's name;
+  an uncovered name shows `not covered`.
+- **Uncovered names get an `issue certificate` button.** It opens a confirm dialog that states the
+  consequence: one certificate covers **every** name in the block (listed as chips), named after the
+  block's primary. With one name there is nothing to warn about; with several the warning is explicit.
+- **New helper action `issue-cert SITE --block B`.** Needed because `add-names` refuses
+  (`nothing_to_add`) when the names are already in the block but no lineage covers them — a deleted
+  certificate, or a vhost pointing at a lineage that was never issued. It reuses a covering lineage,
+  expands one that exists but is short, or issues a fresh one, then rewrites that block only.
+- UI tests live in `tests/helper/test_blocks.py` (missing lineage, reuse, `--block` required) and the
+  browser path is driven end to end by removing a lineage and issuing it back through the dialog.

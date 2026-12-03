@@ -120,9 +120,9 @@ class ChangeRequest:
         if self.action in ("add", "add-block"):
             payload.update({"upstream_host": self.upstream_host, "port": self.port,
                             "max_body": self.max_body})
-        if self.action in ("add-block", "add-names"):
+        if self.action in ("add-block", "add-names", "issue-cert"):
             payload["site"] = self.site
-        if self.action == "add-names" and self.block:
+        if self.action in ("add-names", "issue-cert") and self.block:
             payload["block"] = self.block
         return payload
 
@@ -172,6 +172,20 @@ def build_add_names(site: str, names: list[str] | str, config: Config,
                          block=which)
 
 
+def build_issue_cert(site: str, block: str, config: Config) -> ChangeRequest:
+    """Issue the certificate a block's existing names need."""
+    site_names = normalise_names([site])
+    if not site_names:
+        raise Invalid("site", "a site is required")
+    block_names = normalise_names([block])
+    if not block_names:
+        raise Invalid("block", "a block is required")
+    return ChangeRequest(action="issue-cert",
+                         names=[],
+                         site=check_name(site_names[0], config),
+                         block=check_name(block_names[0], config))
+
+
 def build_add_block(site: str, names: list[str] | str, upstream_host: str, port: str | int,
                     max_body: str, config: Config) -> ChangeRequest:
     """Another server block inside an existing managed file, with its own certificate."""
@@ -205,6 +219,8 @@ def helper_argv(request: ChangeRequest, helper: str, *, dry_run: bool) -> list[s
         argv = cmd + ["add-names", str(request.site)] + list(request.names)
         if request.block:
             argv += ["--block", request.block]
+    elif request.action == "issue-cert":
+        argv = cmd + ["issue-cert", str(request.site), "--block", str(request.block)]
     else:
         raise Invalid("action", "unknown action %r" % request.action)
     if dry_run:

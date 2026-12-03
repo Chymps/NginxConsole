@@ -50,8 +50,8 @@ def test_expand_backs_up_the_vhost_and_the_renewal_file(env):
     backups = [name for name in os.listdir(env.archive) if name.startswith("keep.planckly.com-")]
     assert backups, os.listdir(env.archive) if os.path.isdir(env.archive) else "no archive dir"
     entries = sorted(os.listdir(os.path.join(env.archive, backups[0])))
-    assert entries == ["keep.planckly.com.conf", "renewal.conf"]
-    backed_up = open(os.path.join(env.archive, backups[0], "keep.planckly.com.conf"),
+    assert entries == ["keep.planckly.com", "renewal.conf"]
+    backed_up = open(os.path.join(env.archive, backups[0], "keep.planckly.com"),
                      encoding="utf-8").read()
     assert "server_name keep.planckly.com;" in backed_up
 

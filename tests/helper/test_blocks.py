@@ -142,7 +142,7 @@ def test_inventory_reports_every_block(env):
     env.register("shop.planckly.com")
     env.run("add-block", "app.planckly.com", "shop.planckly.com", "9090", "--json")
     sites = {row["file"]: row for row in env.run("inventory", "--json").json["sites"]}
-    blocks = sites["app.planckly.com.conf"]["managed_info"]["blocks"]
+    blocks = sites["app.planckly.com"]["managed_info"]["blocks"]
     assert [b["block"] for b in blocks] == ["app.planckly.com", "shop.planckly.com"]
     assert blocks[0]["names"] == ["app.planckly.com"]
     assert blocks[1]["upstream_port"] == 9090
@@ -181,7 +181,7 @@ def test_add_names_on_the_first_block_keeps_the_file_header(env):
     assert text.count("server {") == 1
 
     payload = env.run("inventory", "--json").json
-    site = [row for row in payload["sites"] if row["file"] == "app.planckly.com.conf"][0]
+    site = [row for row in payload["sites"] if row["file"] == "app.planckly.com"][0]
     assert site["managed"] is True, "the file stopped looking managed after an edit"
     assert site["managed_info"]["blocks"][0]["names"] == ["app.planckly.com",
                                                           "api.app.planckly.com"]
@@ -231,3 +231,41 @@ def test_a_file_can_be_looked_up_by_its_name_with_or_without_the_suffix(env):
     assert env.run("add-names", "plain", "a.plain.planckly.com", "--json").rc in (0, 2)
     assert env.run("add-names", "plain.planckly.com", "b.plain.planckly.com",
                    "--block", "plain.planckly.com", "--json").rc == 0
+
+def test_issue_cert_for_a_block_whose_lineage_is_missing(env):
+    """The case add-names cannot express: names present, no certificate covering them."""
+    make_site(env)
+    env.register("shop.planckly.com")
+    env.run("add-block", "app.planckly.com", "shop.planckly.com", "9090", "--json")
+    import shutil as _shutil
+    _shutil.rmtree(os.path.join(env.le, "live", "shop.planckly.com"))
+    _shutil.rmtree(os.path.join(env.le, "renewal", "shop.planckly.com"), ignore_errors=True)
+
+    result = env.run("issue-cert", "app.planckly.com", "--block", "shop.planckly.com", "--json")
+    assert result.rc == 0, result
+    payload = result.json
+    assert payload["action"] == "issue-cert"
+    assert payload["cert"] == {"mode": "issue", "cert_name": "shop.planckly.com", "foreign": False}
+    argv = [row["argv"] for row in env.calls("certbot")][-1]
+    assert argv[argv.index("--cert-name") + 1] == "shop.planckly.com"
+    assert [argv[i + 1] for i, a in enumerate(argv) if a == "-d"] == ["shop.planckly.com"]
+    assert os.path.isfile(os.path.join(env.le, "live", "shop.planckly.com", "fullchain.pem"))
+
+
+def test_issue_cert_reuses_a_lineage_that_already_covers_the_block(env):
+    make_site(env)
+    env.register("shop.planckly.com")
+    env.run("add-block", "app.planckly.com", "shop.planckly.com", "9090", "--json")
+    before = len(env.calls("certbot"))
+    result = env.run("issue-cert", "app.planckly.com", "--block", "shop.planckly.com", "--json")
+    assert result.rc == 0, result
+    assert result.json["cert"]["mode"] == "reuse"
+    assert len(env.calls("certbot")) == before, "a covered block must not reissue"
+
+
+def test_issue_cert_needs_the_block_when_there_are_several(env):
+    make_site(env)
+    env.register("shop.planckly.com")
+    env.run("add-block", "app.planckly.com", "shop.planckly.com", "9090", "--json")
+    result = env.run("issue-cert", "app.planckly.com", "--json")
+    assert result.rc != 0, result

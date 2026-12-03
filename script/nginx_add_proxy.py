@@ -179,10 +179,12 @@ class Context:
         return os.path.join(self.le_dir, "renewal")
 
     def site_path(self, primary: str) -> str:
-        return os.path.join(self.sites_available, primary + ".conf")
+        """Where a new site file goes. `include sites-enabled/*` takes any name, so the
+        Debian convention is followed: no `.conf` suffix on the file we create."""
+        return os.path.join(self.sites_available, primary)
 
     def enabled_path(self, primary: str) -> str:
-        return os.path.join(self.sites_enabled, primary + ".conf")
+        return os.path.join(self.sites_enabled, primary)
 
     def live_paths(self, cert_name: str) -> tuple[str, str]:
         base = os.path.join(self.live_dir, cert_name)
@@ -1282,6 +1284,80 @@ def action_add_block(ctx: Context, args: argparse.Namespace, log: Log) -> dict:
             result["warnings"].append("no response on loopback for https://%s/" % item["name"])
     return result
 
+def action_issue_cert(ctx: Context, args: argparse.Namespace, log: Log) -> dict:
+    """Issue (or renew) the certificate a block's own names need.
+
+    This is the case `add-names` cannot express: the names are already in the block, but
+    no lineage covers them — a deleted certificate, or a vhost whose ssl_certificate
+    points at a lineage that was never issued.
+    """
+    site = find_site(ctx, args.site)
+    block = _target_block(site, getattr(args, "block", None))
+    names = list(block["names"])
+    if not names:
+        raise Fail(EXIT_USAGE, "nothing_to_issue",
+                   "block %s has no server_name" % block["block"])
+    for name in names:
+        validate_name(name)
+    cert_name = block["cert_name"] or block["block"]
+    result: dict = {
+        "schema": SCHEMA, "ok": True, "error": None,
+        "action": "issue-cert", "dry_run": bool(args.dry_run), "applied": False,
+        "site": site.primary, "block": block["block"],
+        "names": {"before": names, "after": names, "added": []},
+        "upstream": {"host": block["upstream_host"], "port": int(block["upstream_port"] or 0),
+                     "reachable": upstream_reachable(block["upstream_host"],
+                                                     int(block["upstream_port"] or 0))},
+        "cert": {"mode": None, "cert_name": cert_name, "foreign": False},
+        "prereqs": [], "vhost": {"path": site.path, "action": "update", "diff": ""},
+        "warnings": [], "nginx_test": None, "reload": None, "probes": [], "archived": None,
+    }
+
+    covering = find_covering_cert(ctx, names)
+    live_exists = os.path.isdir(os.path.join(ctx.live_dir, cert_name))
+    if covering:
+        result["cert"] = {"mode": "reuse", "cert_name": covering, "foreign": covering != cert_name}
+        fullchain, key = ctx.live_paths(covering)
+    elif live_exists:
+        result["cert"] = {"mode": "expand", "cert_name": cert_name, "foreign": False}
+        result["prereqs"] = check_prereqs(ctx, names, registrations(ctx))
+        fullchain, key = ctx.live_paths(cert_name)
+    else:
+        result["cert"] = {"mode": "issue", "cert_name": cert_name, "foreign": False}
+        result["prereqs"] = check_prereqs(ctx, names, registrations(ctx))
+        fullchain, key = ctx.live_paths(cert_name)
+
+    content = render_block(names=names, upstream_host=block["upstream_host"],
+                           upstream_port=int(block["upstream_port"] or 0),
+                           max_body=block["max_body"], cert=fullchain, key=key,
+                           cert_name=result["cert"]["cert_name"])
+    new_raw = _splice(site, block, content)
+    result["vhost"]["diff"] = unified_diff(site.raw, new_raw, site.path)
+
+    if args.dry_run:
+        return result
+
+    mode = result["cert"]["mode"]
+    if mode != "reuse":
+        require_prereqs(result["prereqs"], dict(result, ok=True, error=None))
+        if mode == "expand":
+            fullchain, key = expand(ctx, names, cert_name, log)
+        else:
+            fullchain, key = issue(ctx, names, cert_name, log)
+        content = render_block(names=names, upstream_host=block["upstream_host"],
+                               upstream_port=int(block["upstream_port"] or 0),
+                               max_body=block["max_body"], cert=fullchain, key=key,
+                               cert_name=result["cert"]["cert_name"])
+        new_raw = _splice(site, block, content)
+
+    apply_file(ctx, result, path=site.path, content=new_raw, previous=site.raw)
+    log("certificate %s now covers %s" % (result["cert"]["cert_name"], ", ".join(names)))
+    result["probes"] = [probe(ctx, name) for name in names]
+    for item in result["probes"]:
+        if item["status"] == "000":
+            result["warnings"].append("no response on loopback for https://%s/" % item["name"])
+    return result
+
 def action_inventory(ctx: Context) -> dict:
     all_sites = sites(ctx)
     certs = lineages(ctx)
@@ -1442,6 +1518,12 @@ def build_parser() -> argparse.ArgumentParser:
     addb.add_argument("--dry-run", action="store_true")
     addb.add_argument("--json", action="store_true")
 
+    iss = sub.add_parser("issue-cert", help="issue the certificate a block's names need")
+    iss.add_argument("site")
+    iss.add_argument("--block", required=True, help="which server block")
+    iss.add_argument("--dry-run", action="store_true")
+    iss.add_argument("--json", action="store_true")
+
     inv = sub.add_parser("inventory", help="read-only snapshot of nginx, certificates and sites")
     inv.add_argument("--json", action="store_true")
 
@@ -1471,7 +1553,7 @@ def print_human(result: dict) -> None:
         print("error: %s" % result["error"]["message"])
         return
     action = result.get("action")
-    if action in ("add", "add-names", "add-block"):
+    if action in ("add", "add-names", "add-block", "issue-cert"):
         names = result["names"]
         print("%s %s  (%s)" % (action, result["site"], "dry-run" if result["dry_run"] else "applied"))
         print("  names:    %s" % " ".join(names["after"]))
@@ -1571,6 +1653,9 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "add-block":
             with Lock(ctx.lock_file):
                 result = action_add_block(ctx, args, log)
+        elif args.command == "issue-cert":
+            with Lock(ctx.lock_file):
+                result = action_issue_cert(ctx, args, log)
         else:
             parser.print_help()
             return EXIT_USAGE

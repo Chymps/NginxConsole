@@ -15,6 +15,7 @@ from nginx_console.validate import (  # noqa: E402
     build_add,
     build_add_block,
     build_add_names,
+    build_issue_cert,
     helper_argv,
     normalise_names,
 )
@@ -130,3 +131,9 @@ def test_add_block_request_round_trip():
     argv = helper_argv(rebuilt, "/h", dry_run=True)
     assert argv[1:5] == ["add-block", "app.planckly.com", "shop.planckly.com", "9090"]
     assert "--alias" in argv and "www.shop.planckly.com" in argv
+
+def test_issue_cert_round_trip():
+    original = build_issue_cert("app.planckly.com", "shop.app.planckly.com", config())
+    assert helper_argv(original, "/h", dry_run=False) == [
+        "/h", "issue-cert", "app.planckly.com", "--block", "shop.app.planckly.com", "--json"]
+    assert ChangeRequest.from_args(original.as_args()) == original

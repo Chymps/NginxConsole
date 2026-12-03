@@ -10,7 +10,14 @@ from fastapi.responses import HTMLResponse, RedirectResponse, StreamingResponse
 
 from .. import auth, jobs
 from ..config import Config
-from ..validate import ChangeRequest, Invalid, build_add, build_add_block, build_add_names
+from ..validate import (
+    ChangeRequest,
+    Invalid,
+    build_add,
+    build_add_block,
+    build_add_names,
+    build_issue_cert,
+)
 
 router = APIRouter()
 
@@ -79,6 +86,22 @@ async def site_add_names_submit(request: Request, site: str):
     except Invalid as bad:
         return await render_site(request, site, open_add=True, add_error=bad.message,
                                  add_form=dict(form), status_code=422)
+    return await _start_preview(request, change, _selected_hosts(form, config))
+
+
+@router.post("/sites/{site}/blocks/{block}/issue")
+async def site_issue_cert_submit(request: Request, site: str, block: str):
+    """Issue the certificate a block's own names need (from the Domains table)."""
+    auth.require_user(request)
+    from .browse import render_site
+
+    config: Config = request.app.state.config
+    form = await request.form()
+    try:
+        change = build_issue_cert(site, block, config)
+    except Invalid as bad:
+        return await render_site(request, site, open_issue=block, block_error=bad.message,
+                                 status_code=422)
     return await _start_preview(request, change, _selected_hosts(form, config))
 
 

@@ -91,6 +91,8 @@ class DomainRow:
     managed: bool
     file: str
     block: str = ""
+    covered_by: str | None = None
+    block_names: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -213,6 +215,13 @@ def build(snapshots: dict[str, dict], config: Config, cards: list[dict],
                             site.cert_name = parts[parts.index("live") + 1]
         site.flags = _site_flags(site)
     ordered = sorted(sites.values(), key=lambda s: (not s.managed, s.label))
+    # names with no lineage covering them on any host the block lives on
+    for site in ordered:
+        for block in site.managed_blocks:
+            block["uncovered"] = [
+                name for name in (block.get("names") or [])
+                if all(_covering_lineage(certs.get(host, []), name) is None
+                       for host in (site.hosts or []))]
 
     domains = _domains(ordered, certs)
     counts = {
@@ -246,6 +255,22 @@ def _site_flags(site: SiteView) -> list[str]:
     return flags
 
 
+def _covering_lineage(certs: list[dict], name: str) -> str | None:
+    """The lineage whose SANs contain this name, if any — not just the block's own cert."""
+    for cert in certs:
+        if name in (cert.get("names") or []):
+            return str(cert.get("name") or "")
+    return None
+
+
+def _block_names(site: SiteView, name: str) -> list[str]:
+    """Every name that would end up on one certificate if this name is issued for."""
+    for block in site.managed_blocks:
+        if name in (block.get("names") or []):
+            return list(block.get("names") or [])
+    return [name]
+
+
 def _block_of(site: SiteView, name: str) -> str:
     """The managed block a name belongs to, for the domains table."""
     for block in site.managed_blocks:
@@ -259,11 +284,9 @@ def _domains(sites: list[SiteView], certs: dict[str, list[dict]]) -> list[Domain
     seen: set[tuple[str, str]] = set()
     for site in sites:
         for host in site.hosts:
-            san_names: list[str] = []
             days: int | None = None
             for cert in certs.get(host, []):
                 if site.cert_name and cert["name"] == site.cert_name:
-                    san_names = cert.get("names", [])
                     days = cert.get("days_left")
             # an https block wins over the redirect block that mentions the same name
             for block in sorted(site.blocks.get(host, []), key=lambda b: 0 if b.is_https else 1):
@@ -272,11 +295,14 @@ def _domains(sites: list[SiteView], certs: dict[str, list[dict]]) -> list[Domain
                     if key in seen:
                         continue
                     seen.add(key)
+                    covered_by = _covering_lineage(certs.get(host, []), name)
                     rows.append(DomainRow(
                         domain=name, host=host, site_key=site.key, site_label=site.label,
                         listen=block.listen, block=_block_of(site, name),
-                        in_cert=name in san_names, cert_name=site.cert_name, days_left=days,
-                        managed=site.managed, file=site.file))
+                        in_cert=covered_by is not None, cert_name=site.cert_name,
+                        days_left=days, managed=site.managed, file=site.file,
+                        covered_by=covered_by,
+                        block_names=_block_names(site, name)))
     return sorted(rows, key=lambda r: (r.domain, r.host))
 
 async def load(app) -> "Model":

@@ -42,7 +42,7 @@ def test_certificate_usage_and_orphans(env):
     certs = {row["name"]: row for row in env.run("inventory", "--json").json["certs"]}
     assert certs["orphan.planckly.com"]["used_by"] == []
     assert certs["nginx.planckly.com"]["used_by"] == ["planckly"]
-    assert certs["old.planckly.com"]["used_by"] == ["old.planckly.com.conf"]
+    assert certs["old.planckly.com"]["used_by"] == ["old.planckly.com"]
 
 
 def test_multi_block_shared_file_is_one_site_with_several_servers(env):
@@ -59,7 +59,7 @@ def test_multi_block_shared_file_is_one_site_with_several_servers(env):
 
 
 def test_managed_legacy_file_is_derived_from_its_body(env):
-    info = sites_by_file(env)["old.planckly.com.conf"]["managed_info"]
+    info = sites_by_file(env)["old.planckly.com"]["managed_info"]
     assert info["site"] == "old.planckly.com"
     assert info["names"] == ["old.planckly.com"]
     assert info["upstream_host"] == "127.0.0.1"
@@ -73,12 +73,12 @@ def test_managed_legacy_file_is_derived_from_its_body(env):
 def test_managed_site_reports_names_missing_from_its_certificate(env):
     env.add_cert("half.planckly.com", ["half.planckly.com"])
     env.write_site("half.planckly.com", env.managed_text("half.planckly.com"))
-    assert sites_by_file(env)["half.planckly.com.conf"]["managed_info"]["missing_in_cert"] == []
+    assert sites_by_file(env)["half.planckly.com"]["managed_info"]["missing_in_cert"] == []
 
     env.write_site("half.planckly.com",
                    env.managed_text("half.planckly.com",
                                     names=["half.planckly.com", "www.half.planckly.com"]))
-    assert sites_by_file(env)["half.planckly.com.conf"]["managed_info"]["missing_in_cert"] == \
+    assert sites_by_file(env)["half.planckly.com"]["managed_info"]["missing_in_cert"] == \
         ["www.half.planckly.com"]
 
 
@@ -86,7 +86,7 @@ def test_vhost_pointing_at_a_missing_certificate(env):
     text = env.managed_text("broken.planckly.com").replace(
         "fullchain.pem", "nope.pem")
     env.write_site("broken.planckly.com", text)
-    server = sites_by_file(env)["broken.planckly.com.conf"]["servers"][0]
+    server = sites_by_file(env)["broken.planckly.com"]["servers"][0]
     assert server["cert_path_exists"] is False
 
 
@@ -116,6 +116,6 @@ def test_inventory_ships_the_file_text_for_the_read_only_view(env):
 
 def test_the_file_text_is_capped(env):
     env.write_site("huge.planckly.com", env.managed_text("huge.planckly.com") * 2000)
-    site = sites_by_file(env)["huge.planckly.com.conf"]
+    site = sites_by_file(env)["huge.planckly.com"]
     assert site["raw_truncated"] is True
     assert len(site["raw"]) == 64 * 1024

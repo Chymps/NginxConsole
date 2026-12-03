@@ -98,16 +98,16 @@ class Env:
 
     # ---- paths
     def site(self, primary):
-        return os.path.join(self.nginx, "sites-available", primary + ".conf")
+        return os.path.join(self.nginx, "sites-available", primary)
 
     def enabled(self, primary):
-        return os.path.join(self.nginx, "sites-enabled", primary + ".conf")
+        return os.path.join(self.nginx, "sites-enabled", primary)
 
     # ---- fixture building
     def write_site(self, primary, content, enabled=True, filename=None):
         """Write a vhost. `filename` lets a test mirror the real layouts: the shared
         file is `planckly` (no extension), managed files are `<primary>.conf`."""
-        name = filename or primary + ".conf"
+        name = filename or primary
         path = os.path.join(self.nginx, "sites-available", name)
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "w", encoding="utf-8", newline="\n") as handle:
