@@ -1,0 +1,18 @@
+# Runtime dependencies, top level. Pinned exactly.
+#
+# This file is the input; deploy/requirements.lock is what deploy/bundle.sh actually installs
+# into vendor/ (full transitive set, every wheel hash-pinned, resolved for the host's Python
+# 3.10 / manylinux2014_x86_64). Regenerate the lock on the build host:
+#
+#     docker run --rm -v "$PWD:/w" -w /w ubuntu:22.04 \
+#         bash deploy/make-lock.sh
+#
+fastapi==0.115.6
+uvicorn==0.34.0
+psycopg[binary,pool]==3.2.3
+argon2-cffi==23.1.0
+cryptography==44.0.0
+Jinja2==3.1.5
+python-multipart==0.0.20
+pyotp==2.9.0
+segno==1.6.6

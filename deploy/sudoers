@@ -1,0 +1,17 @@
+# /etc/nginx-console sudoers drop-in — install as 0440 root:root, then `visudo -cf`.
+#
+# The console can run exactly these five commands, as root, without a password. Each is one
+# subcommand of one root-owned binary; there is no shell, no editor, and no path argument.
+# `prepare`, `remove` and a bare `test` are deliberately absent: prepare/remove live on the
+# human CLI (the legacy script), and `inventory --json` already reports nginx.test_ok.
+#
+# The list must match what src/nginx_console/validate.py helper_argv() can emit —
+# tests/deploy/test_sudoers.py fails if the code grows a subcommand this file does not allow.
+Cmnd_Alias NGINX_CONSOLE = \
+    /usr/local/sbin/nginx-add-proxy add *, \
+    /usr/local/sbin/nginx-add-proxy add-block *, \
+    /usr/local/sbin/nginx-add-proxy add-names *, \
+    /usr/local/sbin/nginx-add-proxy issue-cert *, \
+    /usr/local/sbin/nginx-add-proxy inventory --json
+
+nginxadmin ALL=(root) NOPASSWD: NGINX_CONSOLE

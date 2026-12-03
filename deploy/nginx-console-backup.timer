@@ -1,0 +1,13 @@
+[Unit]
+Description=Daily nginx-console configuration backup
+Documentation=file:/root/work/nginx-console/README.md
+
+[Timer]
+# Staggered after the existing 02:30 nginx-ui-backup: this one writes locally, it is not a pull.
+OnCalendar=*-*-* 03:10:00
+RandomizedDelaySec=10m
+AccuracySec=1m
+Persistent=true
+
+[Install]
+WantedBy=timers.target

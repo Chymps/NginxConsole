@@ -1,0 +1,35 @@
+[Unit]
+Description=nginx-console
+Documentation=file:/root/work/nginx-console/README.md
+After=network-online.target nginx.service
+Wants=network-online.target
+# LoadCredential makes a missing secret.key a hard start failure; without a limit that is a
+# permanent 3-second restart loop instead of a visible failed unit.
+StartLimitIntervalSec=60
+StartLimitBurst=3
+
+[Service]
+Type=simple
+User=nginxadmin
+Group=nginxadmin
+WorkingDirectory=/opt/nginx-console
+Environment=PYTHONPATH=/opt/nginx-console/vendor:/opt/nginx-console/src
+Environment=PYTHONDONTWRITEBYTECODE=1
+Environment=NGINX_CONSOLE_CONFIG=/etc/nginx-console/config.json
+LoadCredential=secret.key:/etc/nginx-console/secret.key
+LoadCredential=database_url:/etc/nginx-console/database_url
+ExecStart=/usr/bin/python3 -m nginx_console serve
+Restart=on-failure
+RestartSec=3
+PrivateTmp=yes
+# The limit covers the whole cgroup, including the sudo'd helper and the certbot run it starts
+# (~150 MB peak) on top of the app's own ~100 MB. 256M would OOM-kill an issuance mid-apply and
+# surface as a failed job. Raise only after measuring a real add-names run.
+MemoryMax=512M
+# Do NOT add ProtectSystem, ProtectHome, ReadOnlyPaths, RestrictAddressFamilies or
+# NoNewPrivileges. The sudo'd root child inherits this sandbox: it must write /etc/nginx,
+# /etc/letsencrypt and /root/nginx-add-proxy, run certbot over the network, and sudo needs
+# setuid. Add a directive only after a full `add` and `add-names` run passes with it.
+
+[Install]
+WantedBy=multi-user.target

@@ -40,7 +40,7 @@ Non-goals (v1)
 | Dependencies on hosts | pre-built wheels vendored into `/opt/nginx-console/vendor`; no pip, venv or compiler on hosts | `/home/nginxadmin/.nvm` (~150 MB) |
 | Helper | `nginx-add-proxy` ported to **one stdlib-only Python file**; adds multi-name, `add-names`, `inventory`, `--json` | bash script |
 | Reads | via helper `inventory --json` (root, sudo) | `setfacl` on `/etc/nginx` and `/etc/letsencrypt` (also exposed `privkey*.pem`) |
-| Sudoers | one binary, three fixed patterns | three binaries |
+| Sudoers | one binary, five fixed patterns | three binaries |
 | Reload button | removed; `add`/`add-names` already test and reload with rollback | `POST /api/nginx/reload` |
 | Roles | `operator`, `admin` (no `viewer`) | viewer / operator / admin |
 | Health endpoints | none; the static `/healthz` in both vhosts is never touched | a DB-status `/healthz` route and an "add liveness to monitoring" task |
@@ -100,7 +100,9 @@ at runtime lives under `/root/work`. Everything privileged goes through the help
 # /etc/sudoers.d/nginx-console   (0440 root:root; check with visudo -cf)
 Cmnd_Alias NGINX_CONSOLE = \
     /usr/local/sbin/nginx-add-proxy add *, \
+    /usr/local/sbin/nginx-add-proxy add-block *, \
     /usr/local/sbin/nginx-add-proxy add-names *, \
+    /usr/local/sbin/nginx-add-proxy issue-cert *, \
     /usr/local/sbin/nginx-add-proxy inventory --json
 nginxadmin ALL=(root) NOPASSWD: NGINX_CONSOLE
 ```
@@ -730,7 +732,7 @@ edit is still per host, atomic, with a backup and an `nginx -t` gate.
 |---|---|
 | 0 | `nginx -t` passes and `curl -s 127.0.0.1:9100/login` returns the console (start the service first, or the vhost only moves from one 502 to another) |
 | 1 | `cp -a /etc/nginx/sites-available/nginx.planckly.com.conf{,.bak-<ts>}` |
-| 2 | rewrite the file **once**: `proxy_pass http://127.0.0.1:9100;`, drop `proxy_next_upstream`, and on api02 delete the `upstream nginxui_planckly` block in the *same* edit (it is still referenced by `proxy_pass`, so removing it first cannot pass `nginx -t`); rewrite the header comment |
+| 2 | rewrite the file **once**: `proxy_pass http://127.0.0.1:9100;`, drop `proxy_next_upstream`, drop the `Upgrade`/`Connection` `proxy_set_header` pair (the console streams with SSE, which needs no upgrade — this is what removes the `$connection_upgrade` dependency below), and on api02 delete the `upstream nginxui_planckly` block in the *same* edit (it is still referenced by `proxy_pass`, so removing it first cannot pass `nginx -t`); rewrite the header comment |
 | 3 | `nginx -t` — on failure restore the `.bak` and stop; no reload |
 | 4 | `systemctl reload nginx` (never restart) |
 | 5 | `openssl s_client -servername nginx.planckly.com -connect 127.0.0.1:443 \| openssl x509 -noout -serial` shows the same serial; `curl -sk --resolve nginx.planckly.com:443:127.0.0.1 https://nginx.planckly.com/login` returns the login page |
@@ -756,7 +758,7 @@ A dedicated job per host, deliberately **not** an extension of `nginx-ui-backup`
 the retired panel and pulls `/etc/nginx` to the gateway):
 
 ```
-/root/work/nginx-console/backup.sh             root:root 0700   one file, whole job
+/root/work/nginx-console/backup.py             root:root 0700   one file, whole job
 /etc/systemd/system/nginx-console-backup.service            oneshot
 /etc/systemd/system/nginx-console-backup.timer              daily 03:10 ±10 min, Persistent=yes
 /root/work/nginx-console/backups/<host>-<date>.tar.gz      0600, /etc/nginx-console inside, 30 kept
@@ -784,7 +786,7 @@ the host. Nothing is written to `/root/db_backup`.
 | Helper regression (it is a port) | parity tests against the bash script's rendered vhost; fake-root end-to-end tests |
 | Per-host config drift | `config_hash` and `app_version` in the heartbeat, shown on the overview |
 | Backups stay on the host that produced them | accepted for v1: the archive protects against an edited or deleted config, not against losing the host; the database is reconstructible by re-inviting |
-| The console vhost depends on `$connection_upgrade`, which is defined inside the `planckly` site file | known and left alone: disabling that site breaks `nginx -t` for every vhost that uses the map. Move it into `nginx.conf` if `planckly` is ever retired |
+| The console vhost depends on `$connection_upgrade`, which is defined inside the `planckly` site file | removed rather than tracked: the console's only stream is SSE, which needs no upgrade header, so the cutover drops the `Upgrade`/`Connection` pair and the vhost stops depending on that map (`deploy/vhost-snippet.conf` is the target shape) |
 
 ## 10. v2 candidates
 

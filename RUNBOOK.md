@@ -1,0 +1,227 @@
+# nginx-console — runbook
+
+Day-to-day operations on api01 and api02. Every command is run **on the host** unless it says
+"from the build host". Paths are the installed ones; `deploy/README-host.md` is the map.
+
+Conventions: `sudo` means root on that host. The console is at
+`https://nginx.planckly.com` once cut over, and on `127.0.0.1:9100` on the host itself.
+
+---
+
+## 0. First install on a host
+
+Nothing below works until three files exist in `/etc/nginx-console`. `install.sh` creates
+`config.json` from the example and warns about the other two; it never invents them.
+
+**a. `config.json`** — check `host_id` matches this host (`api01` or `api02`). Everything else
+must be identical on both hosts (the snapshot heartbeat compares a hash of it and shows
+"config drift" on the overview when they diverge).
+
+**b. `secret.key`** — a Fernet key, **identical on both hosts**, because both decrypt the same
+TOTP secrets from the shared database. Generate it once on the first host and copy it to the
+second:
+
+    python3 -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
+    # write the value to /etc/nginx-console/secret.key (0600 root), then:
+    scp root@api01:/etc/nginx-console/secret.key root@api02:/etc/nginx-console/secret.key
+
+Read the value once, write it once, then forget it. Losing it makes every TOTP secret in the
+database unreadable, and the only copy is the one inside the nightly backup archive.
+
+**c. `database_url`** — `postgresql://nginx_console:<password>@192.168.2.3:5433/nginx_console?sslmode=require`,
+written through the admin CLI so the password never lands in shell history:
+
+    printf '%s\n' 'postgresql://…' | /root/work/nginx-console/bin/nginx-console-admin set-db-url
+
+It proves the URL with a `SELECT 1` through the app's own driver before writing it, and fails
+without writing anything if the database cannot be reached.
+
+**d. Migrate and start on each host** (idempotent, advisory-locked; on the second host it is a
+no-op and at the same time the only direct proof that host reaches the database):
+
+    /root/work/nginx-console/bin/nginx-console-admin migrate
+    systemctl restart nginx-console
+
+**e. Invite the first admin** (root, on either host — the database is shared):
+
+    /root/work/nginx-console/bin/nginx-console-admin invite you --role admin
+
+It prints a one-time URL valid for 24 hours. Open it, set a password (12+ characters), then
+enrol TOTP by scanning the QR and entering one code to confirm.
+
+---
+
+## 1. Signing in, and the step-up window
+
+Login is **password only** — no code. Every *change* (apply, cancel, user admin, changing your
+own password or TOTP) asks for a TOTP code **once**, and then not again for 20 minutes on that
+session. The window lives on the session row in the database, so it survives the load balancer
+sending your next click to the other host; logging out, being disabled, or a role change ends
+it immediately. Reading (inventory, sites, certificates, job logs) never asks for a code.
+
+A code is single-use even inside the window: replay protection is separate from the prompt.
+
+Roles: `operator` does everything the product does; `admin` also sees Users and Audit.
+
+---
+
+## 2. Add a site
+
+1. **+ Add a site** in the sidebar. Names: one per line or comma separated, **the first line is
+   the primary** (it names the file and the certificate). Every name must end in
+   `planckly.com`. Upstream: one of the allowed values (`localhost`, `192.168.1.5`,
+   `192.168.1.4`) plus the port the container publishes.
+2. The **preview** runs the helper with `--dry-run` on every selected host. It shows, per host:
+   whether each name is registered with acme-dns, whether its `_acme-challenge` CNAME resolves,
+   which certificate mode applies (`reuse` / `issue` / `covered` / `expand`), the names being
+   added, and the exact vhost that will be written.
+3. **Apply** (TOTP unless the window is open). Jobs run one host at a time, api01 first; a
+   failure cancels the rest. The job page streams the helper's own output.
+
+A rejected preview is never a console bug: read the per-name table. `prereq_missing` means the
+name is not registered or its CNAME does not resolve — see §3.
+
+## 3. Add a name to an existing site (and the prerequisites per name)
+
+**One acme-dns registration per name, and it must exist on both hosts.** Do this first, for
+every new name:
+
+    sudo nginx-add-proxy prepare shop.planckly.com     # forwarded to the legacy CLI
+    # it prints the CNAME to create:
+    #   _acme-challenge.shop.planckly.com  CNAME  <id>.auth.acme-dns.io
+
+1. Create that CNAME at one.com. A CNAME cannot coexist with a TXT at the same name — delete a
+   stale TXT first.
+2. Copy `registrations.json` to the other host (the preview checks each host separately):
+
+       scp root@api01:/etc/letsencrypt/acme-dns/registrations.json root@api02:/etc/letsencrypt/acme-dns/
+
+3. Confirm from **each** host: `dig +short CNAME _acme-challenge.shop.planckly.com`
+4. Then in the console: the site → the block's **add names**, one name per line → preview →
+   apply.
+
+The certificate that covers the block is expanded, never replaced: the primary stays first and
+no existing name is dropped. If the block shares a certificate it does not own, the preview
+refuses with `cert_not_owned` — that is deliberate; a shared lineage must not be rewritten for
+one site's benefit. If the name is already covered, the mode is `covered` and no certificate
+call is made at all.
+
+## 4. When issuance fails
+
+| Symptom in the job output | Cause | What to do |
+|---|---|---|
+| `prereq_missing`, `CNAME not found` | the `_acme-challenge` CNAME is missing, stale, or was typed with a trailing dot | fix DNS on one.com, wait for TTL, preview again |
+| `prereq_missing`, `not registered` | `prepare` was not run, or `registrations.json` was not copied to **this** host | §3 steps 1 and 2 |
+| `certbot failed` (exit 4) | rate limit, a `_acme-challenge` TXT still present, or the acme-dns service is down | fix the cause first; retrying blindly burns rate limit |
+| `nginx -t` failed (exit 5) | the rendered vhost does not parse | nothing was reloaded: the previous vhost is back, the rejected file is archived under `/root/nginx-add-proxy/` |
+| `busy` (exit 7) | another helper run holds the lock | wait; the console runs one job per host at a time |
+| `reload failed` (exit 8) | nginx refused to reload | the old vhost was restored; check `journalctl -u nginx` |
+
+The helper is the authority on all of this: `sudo nginx-add-proxy add ... --dry-run --json`
+reproduces any decision outside the console, and `inventory --json` shows what nginx really
+has.
+
+## 5. Users
+
+| Task | How |
+|---|---|
+| Add a user | Users → invite (`admin`) or `nginx-console-admin invite NAME` as root |
+| Change a role | Users → the user's role control (TOTP) |
+| Turn a user off | Users → disable (TOTP), or `nginx-console-admin disable NAME`; all their sessions die |
+| Reset a password / TOTP | Users → reset access, or `nginx-console-admin invite NAME` (re-invites an existing user: clears password and TOTP, kills sessions) |
+| Locked out after failed logins | it clears itself: the lock grows as `30s × 2^(n−5)`, capped at 15 minutes. To clear it now, reset access as above |
+| Lost the last admin | `nginx-console-admin invite NAME --role admin` as root on either host |
+
+Nobody can disable, demote or reset themselves, and the last enabled admin cannot be removed.
+
+## 6. Rotate the database password
+
+Rotating happens in pgAdmin, outside this product. Then, **on each host**:
+
+    printf '%s\n' 'postgresql://nginx_console:<new>@192.168.2.3:5433/nginx_console?sslmode=require' \
+        | /root/work/nginx-console/bin/nginx-console-admin set-db-url
+    systemctl restart nginx-console
+
+`set-db-url` proves the new URL with `SELECT 1` before writing it and never echoes it. Do api01
+first and confirm a login works before touching api02; the old password must keep working until
+both hosts have been restarted.
+
+Nothing else needs rotating. Do **not** regenerate `secret.key` unless you are prepared to
+re-enrol every user's TOTP: it decrypts all of them.
+
+## 7. Restore the configuration from a backup
+
+    systemctl stop nginx-console
+    tar -xzf /root/work/nginx-console/backups/<host>-<date>.tar.gz -C /etc/nginx-console
+    systemctl start nginx-console
+
+The archive holds `config.json`, `secret.key` and `database_url` and nothing else. The database
+is **not** in it — there is no `pg_dump` on these hosts. If the database is lost, restore it
+from its own backups; if you only lose the users, re-invite them (audit history is the only
+real loss).
+
+Check an archive without unpacking it: `tar tzf <archive>`.
+
+## 8. Local / UTC
+
+The toggle in the top bar flips the display zone for **your** session. Local means
+`display_timezone` in `config.json` (Europe/London), not the server's clock and not your
+browser's. Job output is never converted — hours there are the helper's own.
+
+## 9. Redeploy and roll back the console
+
+From the build host: `bash deploy/bundle.sh` (records the size and a sha256; the budget is
+80 MB and the current tree is 38 MB). Copy the tarball into
+`/root/work/nginx-console/releases/` on the host, then:
+
+    sha256sum -c SHA256SUMS
+    /opt/nginx-console/deploy/install.sh /root/work/nginx-console/releases/nginx-console-<version>.tar.gz
+
+`install.sh` refuses while a job is running, stages the new tree, swaps it, re-installs the
+helper, sudoers and units, runs `migrate`, restarts the service and probes the port. It never
+overwrites `/etc/nginx-console`. To roll back, see the block `install.sh` prints at the end
+(`/opt/nginx-console.prev` is the previous tree). Migrations are forward-only: roll back only
+to a release that still knows the current schema.
+
+## 10. Cut over `nginx.planckly.com` (once per host, api01 first)
+
+Neither host serves this name today, so there is no traffic at risk — but the gate stays.
+`/root/work/nginx-console/vhost-snippet.conf` is the target shape.
+
+1. `nginx -t` passes, and `curl -s 127.0.0.1:9100/login` returns the console (start the service
+   first, or the vhost only moves from one 502 to another).
+2. Back up the vhost: `cp -a /etc/nginx/sites-available/nginx.planckly.com.conf{,.bak-<ts>}`
+3. Rewrite it **once**: `proxy_pass http://127.0.0.1:9100;`, drop `proxy_next_upstream`, and on
+   api02 remove the `upstream nginxui_planckly` block in the same edit (it is still referenced
+   by `proxy_pass`, so removing it first cannot pass `nginx -t`).
+4. `nginx -t` — on failure restore the `.bak` and stop; do not reload.
+5. `systemctl reload nginx` (never restart).
+6. `openssl s_client -servername nginx.planckly.com -connect 127.0.0.1:443 | openssl x509 -noout -serial`
+   shows the same serial as before, and
+   `curl -sk --resolve nginx.planckly.com:443:127.0.0.1 https://nginx.planckly.com/login`
+   returns the login page.
+
+**Rollback:** restore the `.bak`, `nginx -t`, `systemctl reload nginx`. One host at a time.
+
+## 11. Housekeeping: the `.conf` suffix
+
+Files still named `app.planckly.com.conf` work (nginx includes `sites-enabled/*`), but the
+console uses the file name as the site's identity, so they show with an amber ⚠. Dropping the
+suffix is a **host** operation, dry run first:
+
+    sudo /usr/local/sbin/nginx-rename-site --dry-run
+    sudo /usr/local/sbin/nginx-rename-site --apply                 # every file that needs it
+    sudo /usr/local/sbin/nginx-rename-site --apply --site <file>   # just this one
+
+It renames the file, repoints the symlink, runs `nginx -t`, and puts both back if nginx
+refuses; it never edits the contents and never touches a name that already has no suffix.
+
+## 12. Never
+
+- Delete or rename a live vhost or certificate from the browser. The console only adds;
+  removals stay on the CLI (`nginx-add-proxy-legacy remove`).
+- Edit anything under `/opt/nginx-console` on a host. Redeploy instead.
+- Regenerate `secret.key` (it invalidates every TOTP secret in the database).
+- Add `ProtectSystem`, `ProtectHome`, `ReadOnlyPaths`, `RestrictAddressFamilies` or
+  `NoNewPrivileges` to the unit: the sudo'd helper inherits the sandbox and will fail mid-apply.
+- Deploy while a job is running. `install.sh` refuses; do not work around it.

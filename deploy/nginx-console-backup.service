@@ -1,0 +1,12 @@
+[Unit]
+Description=nginx-console host configuration backup
+Documentation=file:/root/work/nginx-console/README.md
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /root/work/nginx-console/backup.py
+# The archive holds secret.key and database_url: root only, nothing readable by nginxadmin.
+User=root
+Group=root
+PrivateTmp=yes
