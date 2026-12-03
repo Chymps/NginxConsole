@@ -193,6 +193,7 @@ button.link:hover { color: var(--ink); }
   color: var(--muted); font-size: 12px; cursor: pointer;
 }
 .help:hover { color: var(--ink); }
+.head-tools { display: flex; align-items: center; gap: 10px; }
 .dialog-x { padding: 0; }
 table.hosts th, table.hosts td { white-space: nowrap; }
 table.hosts td:first-child { white-space: normal; }

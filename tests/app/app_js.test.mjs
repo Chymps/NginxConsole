@@ -1,12 +1,13 @@
-/* Behavioural test for src/nginx_console/static/app.js, run by tests/app/test_dialogs_js.py.
+/* Behavioural test for src/nginx_console/static/app.js, run by tests/app/test_app_js.py.
  *
- *   node tests/app/dialogs.test.mjs
+ *   node tests/app/app_js.test.mjs
  *
- * There is no browser and no jsdom here: a ~120-line DOM shim is enough to answer the only
- * question that matters, "does clicking this button close that dialog", and it runs the real
- * app.js source rather than a copy. The fixture deliberately has **no #log element**, because
- * that is the page shape where a top-level `return` in app.js used to skip the whole dialog
- * wiring and leave the close buttons dead.
+ * There is no browser and no jsdom here: a ~120-line DOM shim is enough to answer the two
+ * questions that matter — "does clicking this button close that dialog" and "does the domains
+ * filter narrow the table without a reload" — and it runs the real app.js source rather than a
+ * copy. The fixture deliberately has **no #log element**, because that is the page shape where
+ * a top-level `return` in app.js used to skip the whole dialog wiring and leave the close
+ * buttons dead.
  */
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -14,7 +15,9 @@ import { fileURLToPath } from "node:url";
 import vm from "node:vm";
 
 const here = dirname(fileURLToPath(import.meta.url));
-const APP_JS = join(here, "..", "..", "src", "nginx_console", "static", "app.js");
+/* APP_JS lets a review run the same checks against a *different* app.js — which is how the
+   checks are proved to fail on the code before a fix, rather than agreeing with everything. */
+const APP_JS = process.env.APP_JS || join(here, "..", "..", "src", "nginx_console", "static", "app.js");
 
 let failures = 0;
 
@@ -239,6 +242,25 @@ const addBlockDialog = new DialogEl({ id: "add-block-dialog" }).append(
 );
 const addBlockOpener = new El("a", { class: "button", href: "/sites/x?addblock=1", "data-dialog": "add-block-dialog" });
 
+/* ---------- the overview's domains table: 20 rows, all rendered ---------- */
+
+const domainInput = new El("input", { id: "domain-filter", name: "domain" });
+const domainForm = new El("form", { id: "domain-filter-form", method: "get" }).append(domainInput);
+const domainCount = new El("p", { id: "domain-count" });
+const domainsBody = new El("tbody", { id: "domains-body" });
+const domainRows = [];
+for (let i = 0; i < 20; i += 1) {
+  const name = "host" + i + ".planckly.com";
+  const row = new El("tr", { "data-search": name + " app.planckly.com dev app.planckly.com" });
+  row.append(new El("td", { class: "mono" }), new El("td"), new El("td"));
+  domainsBody.append(row);
+  domainRows.push(row);
+}
+
+function visibleRows() {
+  return domainRows.filter((row) => row.hidden !== true).length;
+}
+
 /* ---------- run the real app.js ---------- */
 
 vm.runInNewContext(readFileSync(APP_JS, "utf8"), { window, document, console });
@@ -300,8 +322,59 @@ check(
 );
 check("the footer close button closes the dialog", renameDialog.open === false);
 
+/* ---------- the domains table ---------- */
+
+check(
+  "the domains table shows 15 of 20 rows on load",
+  visibleRows() === 15,
+  "visible: " + visibleRows(),
+);
+check(
+  "…and the count says how many there are in total",
+  domainCount.textContent === "showing the first 15 of 20 domains — filter to narrow it",
+  JSON.stringify(domainCount.textContent),
+);
+
+domainInput.value = "host1";
+const typed = fire(domainInput, "input");
+check(
+  "typing filters the rows without touching the page",
+  visibleRows() === 11,
+  "visible: " + visibleRows(),
+);
+check(
+  "…and the count reports the matches and the total",
+  domainCount.textContent === "11 of 20 domains match \u201chost1\u201d",
+  JSON.stringify(domainCount.textContent),
+);
+check("…and typing never submits the form", typed.defaultPrevented === false);
+
+const submitted = fire(domainForm, "submit");
+check("pressing Enter in the filter does not reload the page", submitted.defaultPrevented === true);
+
+domainInput.value = "nothing-matches";
+fire(domainInput, "input");
+check("a filter that matches nothing hides every row", visibleRows() === 0);
+check(
+  "…and says so instead of showing an empty table",
+  domainCount.textContent === "\u201cnothing-matches\u201d matches no domain",
+  JSON.stringify(domainCount.textContent),
+);
+
+domainInput.value = "";
+fire(domainInput, "input");
+check("clearing the filter brings the first 15 rows back", visibleRows() === 15);
+
+domainInput.value = "dev";
+fire(domainInput, "input");
+check(
+  "the filter also matches the host column, and still pages at 15",
+  visibleRows() === 15 && domainCount.textContent === "showing the first 15 of 20 matches — narrow the filter",
+  JSON.stringify(domainCount.textContent),
+);
+
 if (failures) {
-  console.log("\ndialogs: " + failures + " check(s) failed");
+  console.log("\napp.js: " + failures + " check(s) failed");
   process.exit(1);
 }
-console.log("\ndialogs: ok");
+console.log("\napp.js: ok");

@@ -116,6 +116,25 @@ def main() -> int:
         assert editable, "no site on the overview offers add-names"
         keys = editable + [key for key in keys if key not in editable]
         print("    editable site: %s (of %d linked)" % (keys[0], len(keys)))
+
+        # domains: every row is rendered (the filter and the 15-row page are the browser's job)
+        total = int(_re.search(r'<span class="muted small">(\d+) total</span>', home).group(1))
+        domain_rows = _re.findall(r'<tr data-search="([^"]*)">(.*?)</tr>', home, _re.S)
+        assert len(domain_rows) == total, \
+            "the overview must render every domain (%d rows, %d total)" % (len(domain_rows), total)
+        for element_id in ("domains-body", "domain-filter", "domain-count", "domain-filter-form"):
+            assert 'id="%s"' % element_id in home, "the domains table lost #%s" % element_id
+        days = []
+        for _, row_html in domain_rows:
+            found = _re.search(r"<td[^>]*>\s*(-?\d+)d</td>", row_html)
+            days.append(int(found.group(1)) if found else None)
+        dated = [day for day in days if day is not None]
+        assert dated == sorted(dated), "the domains table is not sorted by expiry: %s" % dated[:8]
+        assert all(day is None for day in days[len(dated):]), \
+            "a domain with no certificate must sort last, not in the middle"
+        assert "soonest expiry first" in home, "the no-JS count line is missing"
+        print("    domains: %d rows all rendered, soonest expiry first (%sd), %d with no certificate"
+              % (len(domain_rows), dated[0] if dated else "—", len(days) - len(dated)))
         detail = show("GET /sites/%s" % keys[0], client.get("/sites/%s" % keys[0]))
         assert "File contents" in detail, "site page has no read-only file view"
         assert "# managed-by: nginx-add-proxy" in detail, "the file text is not in the page"

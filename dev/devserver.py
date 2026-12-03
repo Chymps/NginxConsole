@@ -85,6 +85,10 @@ server {{
 }}
 """
 
+# More names than the overview's domains table shows at once, so its 15-row page and the
+# client-side filter can be looked at locally instead of only in the Node test.
+BULK_NAMES = ["bulk.planckly.com"] + ["n%02d.bulk.planckly.com" % i for i in range(1, 18)]
+
 
 def build_fake_root() -> None:
     nginx = FAKE / "nginx"
@@ -111,6 +115,7 @@ def build_fake_root() -> None:
         "promocue.planckly.com": (["promocue.planckly.com", "www.promocue.planckly.com"], 17),
         "api2.planckly.com": (["api2.planckly.com"], 63),
         "chat2.planckly.com": (["chat2.planckly.com"], -40),
+        "bulk.planckly.com": (BULK_NAMES, 45),
     }
     today = datetime.date.today()
     for name, (sans, days) in certs.items():
@@ -149,6 +154,18 @@ def build_fake_root() -> None:
         os.symlink(nginx / "sites-available" / "promocue.planckly.com.conf", link)
     except OSError:
         os.link(nginx / "sites-available" / "promocue.planckly.com.conf", link)
+
+    # a second managed site, with 18 names on one block: the domains table pages at 15
+    (nginx / "sites-available" / "bulk.planckly.com").write_text(
+        MANAGED.format(names=" ".join(BULK_NAMES), le=str(le), cert="bulk.planckly.com"),
+        encoding="utf-8")
+    link = nginx / "sites-enabled" / "bulk.planckly.com"
+    if link.exists() or link.is_symlink():
+        link.unlink()
+    try:
+        os.symlink(nginx / "sites-available" / "bulk.planckly.com", link)
+    except OSError:
+        os.link(nginx / "sites-available" / "bulk.planckly.com", link)
 
 
 def write_config() -> None:

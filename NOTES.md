@@ -438,3 +438,26 @@ Evidence: 230 tests (11 new), `ruff` clean, `dev/smoke.py` green over the whole 
 asserts the seven host columns, the help trigger and dialog plus the server-side `?help=hosts` open,
 the shared `button, .button` rule, the hover-underline rule and its button exception, the title-case
 labels (and the absence of the old ones), and that icons are present per page.
+## Overview: every domain, filtered in the browser, soonest expiry first (2026-12-03)
+
+- **The 60-row cap is gone.** The overview renders every domain the two hosts know about; the old
+  `showing X of 60` note went with the cap.
+- **Sorted by expiry, soonest first.** `_expiry_key` in the route: ascending `days_left`, and a domain
+  with no covering certificate last, because it has no date to sort by. Sorted in the route rather
+  than in `viewmodel`, so the site page keeps its stable alphabetical order.
+- **The filter is client-side.** `initDomainTable` matches `data-search` (domain, site, host,
+  certificate) on `input`, shows the first 15 matches, and rewrites the count line —
+  `showing the first 15 of 25 domains — filter to narrow it`, `11 of 25 domains match "shop"`,
+  `"zzz" matches no domain`. Enter in the field is intercepted, so nothing reloads.
+- **Without JS it still works.** The form stays a real `GET` (`?domain=` filters server-side, exactly
+  as before) and the page ships every row plus `25 total` in the section head, so the count is there
+  even before the script runs.
+- **Dev fixture:** a second managed site, `bulk.planckly.com`, with 18 names on one block. The fake
+  root only had 7 domains, so the 15-row page and the filter could not be reviewed locally at all.
+
+Evidence: the Node DOM test now covers the table — 15 of 20 on load, an 11-match filter, no matches,
+clearing, host-column matching, and Enter not submitting (24 checks). `APP_JS=` makes the same script
+run against a different app.js, which is how the new checks were proved to fail: **9 of the 10 table
+checks fail against the previous app.js**, and all 24 pass against this one. Smoke asserts that every
+domain is rendered (rows == total), that the expiry column is ascending with undated rows last, that
+the table's ids are present, and that the no-JS count line is in the HTML.

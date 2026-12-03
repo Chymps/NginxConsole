@@ -13,7 +13,12 @@ from .. import auth, viewmodel
 
 router = APIRouter()
 
-DOMAIN_ROWS = 60  # the overview is a summary; the filter narrows it
+
+def _expiry_key(row):
+    """Soonest expiry first, then alphabetical. No certificate at all sorts last."""
+    if row.days_left is None:
+        return (1, 0, row.domain, row.host)
+    return (0, row.days_left, row.domain, row.host)
 
 
 async def build_model(request: Request) -> viewmodel.Model:
@@ -52,13 +57,14 @@ async def overview(request: Request):
         needle = domain_query.lower()
         domains = [row for row in domains
                    if needle in row.domain.lower() or needle in row.site_label.lower()]
-    shown = domains[:DOMAIN_ROWS]
+    # Every domain is rendered: the filter and the 15-row page are the browser's job. Sorted
+    # by expiry because this table is where you look for what is about to break.
+    domains = sorted(domains, key=_expiry_key)
 
     return _render(request, "overview.html", model, {
         "model": model, "alerts": model.alerts,
-        "sites": sites, "domains": shown, "domain_total": len(domains),
+        "sites": sites, "domains": domains, "domain_total": len(model.domains),
         "site_query": site_query, "domain_query": domain_query,
-        "domain_rows": DOMAIN_ROWS,
         "open_rename": request.query_params.get("rename"),
         "open_help": request.query_params.get("help"),
     })

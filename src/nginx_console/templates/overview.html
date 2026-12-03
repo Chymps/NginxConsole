@@ -62,32 +62,38 @@
 
 <div class="panel-head section-head">
   <h2>Domains</h2>
-  <form class="inline-filter" method="get" action="/">
-    <input name="domain" value="{{ domain_query }}" placeholder="filter domains…">
-    {% if domain_query %}<a class="button ghost" href="/">{{ ico('x') }}Clear</a>{% endif %}
-  </form>
+  <div class="head-tools">
+    <span class="muted small">{{ domain_total }} total</span>
+    <form class="inline-filter" method="get" action="/" id="domain-filter-form">
+      <input name="domain" id="domain-filter" value="{{ domain_query }}" autocomplete="off"
+             placeholder="filter domains, sites or hosts…">
+      {% if domain_query %}<a class="button ghost" href="/">{{ ico('x') }}Clear</a>{% endif %}
+    </form>
+  </div>
 </div>
 
 <section class="panel">
-  <table class="tight">
-    <tr><th>domain</th><th>site</th><th>host</th><th>SSL certificate</th><th>expires</th></tr>
-    {% for row in domains %}
-    <tr>
-      <td class="mono">{{ row.domain }}</td>
-      <td><a href="/sites/{{ row.site_key }}">{{ row.site_label }}</a></td>
-      <td class="muted">{{ row.host }}</td>
-      <td class="mono">
-        {% if row.covered_by %}<span class="ok">{{ row.covered_by }}</span>
-        {% else %}<span class="bad">not covered</span>{% endif %}
-      </td>
-      <td class="{{ 'bad' if row.days_left is not none and row.days_left < 0 else ('warn' if row.days_left is not none and row.days_left < 30 else '') }}">
-        {{ row.days_left if row.days_left is not none else '—' }}d</td>
-    </tr>
-    {% endfor %}
+  <table class="tight" id="domains-table">
+    <thead>
+      <tr><th>domain</th><th>site</th><th>host</th><th>SSL certificate</th><th>expires</th></tr>
+    </thead>
+    <tbody id="domains-body">
+      {% for row in domains %}
+      <tr data-search="{{ row.domain }} {{ row.site_label }} {{ row.host }} {{ row.covered_by or '' }}">
+        <td class="mono">{{ row.domain }}</td>
+        <td><a href="/sites/{{ row.site_key }}">{{ row.site_label }}</a></td>
+        <td class="muted">{{ row.host }}</td>
+        <td class="mono">
+          {% if row.covered_by %}<span class="ok">{{ row.covered_by }}</span>
+          {% else %}<span class="bad">not covered</span>{% endif %}
+        </td>
+        <td class="{{ 'bad' if row.days_left is not none and row.days_left < 0 else ('warn' if row.days_left is not none and row.days_left < 30 else '') }}">
+          {{ row.days_left if row.days_left is not none else '—' }}d</td>
+      </tr>
+      {% endfor %}
+    </tbody>
   </table>
-  {% if domain_total > domains|length %}
-  <p class="muted small">showing {{ domains|length }} of {{ domain_total }} rows — filter to narrow it.</p>
-  {% endif %}
+  <p class="muted small" id="domain-count">{{ domain_total }} domain{{ '' if domain_total == 1 else 's' }}, soonest expiry first</p>
 </section>
 
 <div class="panel-head section-head">

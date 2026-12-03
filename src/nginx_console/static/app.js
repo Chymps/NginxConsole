@@ -202,7 +202,60 @@
     }
   }
 
+  /* ---------- overview: the domains table (filter and page locally, never reload) ---------- */
+  /* Every domain is already in the page, sorted by expiry server-side. Filtering and the
+     15-row page happen here; the form stays a working GET so it still narrows without JS. */
+  function initDomainTable() {
+    var body = document.getElementById("domains-body");
+    var input = document.getElementById("domain-filter");
+    var count = document.getElementById("domain-count");
+    var form = document.getElementById("domain-filter-form");
+    if (!body || !input) { return; }
+
+    var rows = body.querySelectorAll("tr");
+    var PAGE = 15;
+
+    function render() {
+      var query = (input.value || "").trim().toLowerCase();
+      var total = rows.length;
+      var matched = 0;
+      var shown = 0;
+      for (var i = 0; i < rows.length; i += 1) {
+        var haystack = (rows[i].getAttribute("data-search") || "").toLowerCase();
+        var hit = !query || haystack.indexOf(query) >= 0;
+        if (hit) { matched += 1; }
+        var visible = hit && shown < PAGE;
+        if (visible) { shown += 1; }
+        rows[i].hidden = !visible;
+      }
+      if (!count) { return; }
+      if (matched === 0) {
+        count.textContent = "\u201c" + query + "\u201d matches no domain";
+      } else if (!query) {
+        count.textContent = total > PAGE
+          ? "showing the first " + PAGE + " of " + total + " domains \u2014 filter to narrow it"
+          : total + " domain" + (total === 1 ? "" : "s") + ", soonest expiry first";
+      } else if (matched > PAGE) {
+        count.textContent = "showing the first " + PAGE + " of " + matched +
+          " matches \u2014 narrow the filter";
+      } else {
+        count.textContent = matched + " of " + total + " domains match \u201c" + query + "\u201d";
+      }
+    }
+
+    input.addEventListener("input", render);
+    if (form) {
+      /* Enter in the filter must not reload the page: the filtering is already local. */
+      form.addEventListener("submit", function (event) {
+        event.preventDefault();
+        render();
+      });
+    }
+    render();
+  }
+
   initSwitcher();
   initJobLog();
   initDialogs();
+  initDomainTable();
 })();
