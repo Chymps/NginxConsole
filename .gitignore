@@ -1,0 +1,16 @@
+# local tooling, never committed
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+dist/
+build/
+*.egg-info/
+
+# build outputs: the bundle is produced by deploy/bundle.sh, not stored
+vendor/
+*.tar.gz
+*.sha256
+
+# owner notes that may hold host details
+NOTES.local.md
