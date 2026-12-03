@@ -317,10 +317,8 @@ dialog pre { margin: 0 0 10px; }
   padding: 12px 14px; border: 1px solid var(--line2); border-radius: 10px; background: var(--panel);
 }
 .timeline { list-style: none; margin: 0; padding: 0; }
-.step {
-  display: grid; grid-template-columns: 320px minmax(0, 1fr); gap: 0 16px;
-  border-top: 1px solid var(--line);
-}
+/* Accordion: the step is the row, its details open underneath and use the full width. */
+.step { display: block; border-top: 1px solid var(--line); }
 .step:first-child { border-top: 0; }
 .step.user { background: rgba(229,181,103,.04); }
 .step.failed { box-shadow: inset 3px 0 0 var(--bad); }
@@ -344,12 +342,18 @@ dialog pre { margin: 0 0 10px; }
 .step-mark.skipped { color: var(--accent); border-color: rgba(79,142,247,.3); opacity: .65; }
 .step.failed .step-mark { color: var(--bad); border-color: rgba(239,122,122,.5); }
 .step-title { flex: 1; }
-.step-body { padding: 10px 6px 14px; min-width: 0; }
+.step-body { padding: 2px 8px 16px 37px; min-width: 0; }
 .step-summary { margin: 0 0 8px; }
-.step-body form.inline { display: inline-block; margin-right: 8px; }
+.step-body form.inline { display: inline-flex; align-items: center; gap: 8px; margin-right: 8px; }
+.records { margin: 0 0 10px; }
+.record {
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  padding: 8px 10px; margin-bottom: 6px; background: #0d0d0f;
+  border: 1px solid var(--line); border-radius: 8px;
+}
+.record .button { padding: 3px 10px; font-size: 11.5px; }
 pre.cmd { background: #0d0d0f; margin: 0 0 8px; max-height: 220px; }
 .step .facts { grid-template-columns: 190px 1fr; margin-bottom: 8px; }
-@media (max-width: 900px) { .step { grid-template-columns: 1fr; } }
 .handwritten-note { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12px; }
 .handwritten-note .help { font-size: 12px; }
 

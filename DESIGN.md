@@ -691,7 +691,7 @@ For `add`, the first name is the primary. `upstream_host` must equal one of `con
 | `GET /sites` | operator | vhosts by host; managed sites show name chips, cert expiry, coverage badge, **Add names** button |
 | `GET /sites/new` | operator | form: names (first line = primary, one per line or comma separated), upstream dropdown, port text field, max body (default 64m), target hosts |
 | `GET /sites/{site}/add-names` | operator | shows current names and cert coverage; textarea for new names; same preview/apply flow |
-| `POST /register` (begin a registration chain), `GET /changes/{group}`, `POST /changes/{group}/recheck` | operator | §6.8 |
+| `GET /changes/{group}`, `POST /changes/{group}/register` (inline), `POST /changes/{group}/recheck` | operator | §6.8 |
 | `GET /jobs`, `GET /jobs/{id}`, `GET /jobs/{id}/stream`, `POST /jobs/{id}/cancel` | operator | history, logs |
 | `GET,POST /users…` | admin | list, invite, change role, disable/enable, reset access |
 | `GET /audit` | admin | paginated, filter by user/action/host/date |

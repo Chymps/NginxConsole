@@ -288,32 +288,37 @@ def main() -> int:
         assert 'class="step user' in blocked_page, \
             "the DNS step must be marked with the user icon, not a label"
         assert 'title="Your step: the console cannot do this one"' in blocked_page
-        assert "_acme-challenge.demo.planckly.com" in blocked_page, \
-            "the record to create must be spelled out"
+        assert "demo.planckly.com" in blocked_page, "the step must name the domain"
+        assert "_acme-challenge.demo.planckly.com" not in blocked_page, \
+            "there is no record to create until the name is registered — Register comes first"
         assert "nginx-add-proxy prepare" not in blocked_page, \
             "the page must not hand out CLI commands any more"
-        assert 'action="/register"' in blocked_page and "Register 1 name for me" in blocked_page, \
-            "an unregistered name must offer the register flow"
+        assert 'action="/changes/%s/register"' % blocked_group in blocked_page, \
+            "the DNS step must offer Register inline"
+        assert 'action="/changes/%s/recheck"' % blocked_group not in blocked_page, \
+            "Done must not be offered before the name is registered"
+        assert "Register 1 name for me" in blocked_page
         print("    a failed dry run cancels the run and hands the DNS step to the operator")
 
-        # …and the browser can do the registration itself
-        register_page = show("GET /register?names=demo.planckly.com",
-                             client.get("/register", params={"names": "demo.planckly.com"}))
-        assert "demo.planckly.com" in register_page, "the register page lost the name"
-        assert 'name="totp"' in register_page or "Inside the 20-minute window" in register_page, \
-            "the register page must ask for a code, or say the window is open"
-        started = client.post("/register", data={"names": "demo.planckly.com", "totp": code()})
-        show("POST /register (begin)", started, expect=303)
-        register_group = started.headers["location"].rsplit("/", 1)[-1]
-        register_run = wait_for_run(register_group, want="followed automatically", tries=40)
-        assert 'data-step="register"' in register_run and 'data-step="cname"' in register_run, \
-            "the register timeline is missing its steps"
+        # Register inline: it calls acme-dns now, shows the record, and only then offers Done
+        started = client.post("/changes/%s/register" % blocked_group, data={"totp": code()})
+        show("POST register (inline)", started, expect=303)
+        after_group = started.headers["location"].rsplit("/", 1)[-1]
+        after = wait_for_run(after_group, want="was cancelled", tries=40)
+        assert "demo-planckly-com.auth.acme-dns.io" in after, \
+            "the step must show the target acme-dns returned"
+        assert "data-copy" in after, "the record needs its copy button"
+        assert 'action="/changes/%s/recheck"' % after_group in after, \
+            "Done must appear once the name is registered"
+        assert 'action="/changes/%s/register"' % after_group not in after, \
+            "Register must be gone once the name is registered"
         registrations = (FAKE / "letsencrypt" / "acme-dns" / "registrations.json").read_text(
             encoding="utf-8")
         assert "demo.planckly.com" in registrations, \
             "the registration was not written by the helper"
-        print("    registered demo.planckly.com from the browser; the target is in "
-              "registrations.json")
+        done = client.post("/changes/%s/recheck" % after_group, data={"totp": code()})
+        show("POST done (recheck)", done, expect=303)
+        print("    registered upload: the record and Copy appeared, then Done")
 
         sites = ""
         for _ in range(30):

@@ -8,7 +8,7 @@ import uuid
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, StreamingResponse
 
-from .. import auth, jobs, vhostrender
+from .. import auth, helper, jobs, vhostrender
 from ..config import Config
 from ..steps import steps_for
 from ..validate import (
@@ -19,6 +19,7 @@ from ..validate import (
     build_add_names,
     build_issue_cert,
     build_register,
+    helper_argv,
 )
 
 router = APIRouter()
@@ -85,6 +86,10 @@ async def _start_run(request: Request, request_obj: ChangeRequest, hosts: list[s
     """
     principal = auth.require_user(request)
     group = str(uuid.uuid4())
+    # A chain group holds two jobs per host (its dry run and its real run), so a caller that built
+    # the host list from the group's rows would ask for the same host twice — the unique index on
+    # (source_group, host) then refuses the second apply, which is how this was caught.
+    hosts = list(dict.fromkeys(hosts))
     await jobs.enqueue_run(request.app.state.pool, group_id=group, hosts=hosts,
                            user_id=principal.id, request=request_obj)
     await auth.audit(request, "change.apply",
@@ -172,35 +177,6 @@ async def site_add_block_submit(request: Request, site: str):
     if form.get("confirmed") != "1":
         return _confirm(request, config, change, form, cancel="/sites/%s" % site)
     principal = auth.require_user(request)
-    await auth.require_stepup(request, principal, form.get("totp"))
-    return await _start_run(request, change, _selected_hosts(form, config))
-
-
-@router.get("/register", response_class=HTMLResponse)
-async def register_page(request: Request):
-    """The page behind the Register button on a preview whose names are not registered yet."""
-    principal = auth.require_user(request)
-    config: Config = request.app.state.config
-    try:
-        change = build_register(request.query_params.get("names") or "", config)
-    except Invalid as bad:
-        raise HTTPException(status_code=400, detail=bad.message) from bad
-    return _render(request, "register.html", {
-        "change": change, "names": change.names, "hosts": config.hosts,
-        "stepped_up": principal.stepped_up, "crumbs_here": "register",
-    })
-
-
-@router.post("/register")
-async def register_submit(request: Request):
-    """Queue the dry run for a registration; Apply on the preview does the real call."""
-    principal = auth.require_user(request)
-    config: Config = request.app.state.config
-    form = await request.form()
-    try:
-        change = build_register(form.get("names") or "", config)
-    except Invalid as bad:
-        raise HTTPException(status_code=400, detail=bad.message) from bad
     await auth.require_stepup(request, principal, form.get("totp"))
     return await _start_run(request, change, _selected_hosts(form, config))
 
@@ -314,6 +290,58 @@ async def change_recheck(request: Request, group: str):
                      detail={"group": group, "action": request_obj.action,
                              "names": request_obj.names, "hosts": hosts})
     return await _start_run(request, request_obj, hosts)
+
+
+def _unregistered(rows: list[dict]) -> list[str]:
+    """The names the group's dry run reported as having no acme-dns registration."""
+    names: list[str] = []
+    for row in rows:
+        result = row.get("result") or {}
+        for prereq in (result.get("prereqs") or []):
+            name = prereq.get("name")
+            if (prereq.get("required", True) and not prereq.get("registered")
+                    and name and name not in names):
+                names.append(name)
+    return names
+
+
+@router.post("/changes/{group}/register")
+async def change_register(request: Request, group: str):
+    """Register the names this step is waiting for — inline, then check again.
+
+    Synchronous on purpose: one HTTP call to acme-dns writes `registrations.json` on this host and
+    returns the CNAME target, so the record appears inside the step instead of on another page.
+    Afterwards the chain is re-armed, so the next page state is the check that now sees it.
+    """
+    principal = auth.require_user(request)
+    form = await request.form()
+    await auth.require_stepup(request, principal, form.get("totp"))
+    pool = request.app.state.pool
+    config: Config = request.app.state.config
+    rows = await _group_jobs(pool, group)
+    if not rows:
+        raise HTTPException(status_code=404, detail="no such change group")
+    change = ChangeRequest.from_args(rows[0]["args"])
+    hosts = [row["host"] for row in rows]
+    names = _unregistered(rows)
+    if not names:
+        raise HTTPException(status_code=409,
+                            detail="every name on this change is already registered")
+    try:
+        register = build_register(names, config)
+    except Invalid as bad:
+        raise HTTPException(status_code=400, detail=bad.message) from bad
+    run = await helper.run(config, helper_argv(register, config.helper, dry_run=False),
+                           timeout=90)
+    result = run.result or {}
+    if not result.get("ok"):
+        message = ((result.get("error") or {}).get("message") or run.error
+                   or "the registration call failed")
+        await auth.audit(request, "change.register", ok=False,
+                         detail={"group": group, "names": names, "error": message})
+        raise HTTPException(status_code=502, detail=message)
+    await auth.audit(request, "change.register", detail={"group": group, "names": names})
+    return await _start_run(request, change, hosts)
 
 
 @router.get("/jobs", response_class=HTMLResponse)

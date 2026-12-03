@@ -21,7 +21,7 @@ const here = dirname(fileURLToPath(import.meta.url));
 const JS_DIR = join(here, "..", "..", "src", "nginx_console", "static", "js");
 const MODULES = process.env.APP_JS
   ? [process.env.APP_JS]
-  : ["switcher.js", "joblog.js", "dialogs.js", "domains.js", "preview.js", "otp.js"]
+  : ["switcher.js", "joblog.js", "dialogs.js", "domains.js", "preview.js", "otp.js", "copy.js"]
       .map((name) => join(JS_DIR, name));
 
 let failures = 0;
@@ -223,7 +223,10 @@ const document = {
   addEventListener(type, fn) { (this.listeners[type] ||= []).push(fn); },
 };
 
-const window = { location, history, document, EventSource: undefined, setTimeout: (fn) => fn() };
+const timeouts = [];
+const copied = [];
+const window = { location, history, document, EventSource: undefined,
+  setTimeout: (fn) => { timeouts.push(fn); return timeouts.length; } };
 
 /* ---------- the fixtures: a site page, with dialogs and no #log ---------- */
 
@@ -290,9 +293,19 @@ const otpNote = new El("p", { class: "hint otp-note", hidden: "" });
 const otpForm = new El("form", { method: "post", action: "/sites/new" })
   .append(otpInput, otpNote, otpSubmit);
 
+/* ---------- a DNS record with its copy button ---------- */
+
+const copyButton = new El("button", { class: "button ghost", type: "button",
+  "data-copy": "_acme-challenge.demo.planckly.com CNAME demo.auth.acme-dns.io" });
+copyButton.textContent = "Copy";
+const records = new El("div", { class: "records" }).append(copyButton);
+
 /* ---------- run the real modules, in the order the pages load them ---------- */
 
-const context = vm.createContext({ window, document, console });
+const context = vm.createContext({
+  window, document, console,
+  navigator: { clipboard: { writeText: (text) => { copied.push(text); return Promise.resolve(); } } },
+});
 for (const file of MODULES) {
   vm.runInContext(readFileSync(file, "utf8"), context, { filename: file });
 }
@@ -455,6 +468,15 @@ check("…clearing the field disables the button again", otpSubmit.disabled === 
 otpInput.value = "59-40-46";
 fire(otpInput, "input");
 check("…dashes are fine too", otpSubmit.disabled === false);
+
+/* ---------- the copy button ---------- */
+
+copyButton.click();
+check("a copy button copies exactly its record",
+  copied.length === 1 && copied[0] === "_acme-challenge.demo.planckly.com CNAME demo.auth.acme-dns.io",
+  JSON.stringify(copied));
+check("…and says so on the button", copyButton.textContent === "Copied",
+  JSON.stringify(copyButton.textContent));
 
 if (failures) {
   console.log("\napp.js: " + failures + " check(s) failed");

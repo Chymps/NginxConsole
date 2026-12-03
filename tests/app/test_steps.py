@@ -153,9 +153,24 @@ def test_a_missing_dns_record_is_a_step_the_user_must_take():
     assert step["key"] == "prereqs"
     assert step["kind"] == "user" and step["state"] == "waiting" and step["mark"] == "user"
     assert step["mark_title"] == "Your step: the console cannot do this one"
-    assert "_acme-challenge.demo.planckly.com" in step["body"]
-    assert step["register"] == ["demo.planckly.com"]
+    assert step["register"] == ["demo.planckly.com"], step["register"]
+    assert step["records"] == [], \
+        "a record only makes sense once the name is registered and has a target"
     assert step["lines"] == [], "the page must not hand out CLI commands any more"
+    assert "Register the name here" in step["note"]
+
+
+def test_a_registered_name_without_its_record_shows_the_record_not_the_register_button():
+    """The two buttons are exclusive: register first, then create the record, then Done."""
+    registered_only = result(prereqs=[
+        {"name": "demo.planckly.com", "required": True, "registered": True, "cname_ok": False,
+         "cname_target": "demo.auth.acme-dns.io"},
+    ])
+    step = steps.steps_for(row(registered_only), ADD, config())[0]
+    assert step["register"] == [], "nothing left to register"
+    assert step["records"] == [{"name": "_acme-challenge.demo.planckly.com",
+                                "target": "demo.auth.acme-dns.io"}]
+    assert "press Done" in step["note"]
 
 
 def test_a_step_that_cannot_be_done_yet_is_pending_with_its_number():
@@ -252,7 +267,8 @@ def test_a_registration_has_two_steps_the_second_one_yours():
     assert steps_list[0]["kind"] == "auto" and steps_list[0]["state"] == "pending"
     assert steps_list[0]["mark"] == "number", "not started yet, so it shows its number"
     assert steps_list[1]["kind"] == "user" and steps_list[1]["mark"] == "user"
-    assert "_acme-challenge.demo.planckly.com" in steps_list[1]["body"]
+    assert steps_list[1]["records"] == [{"name": "_acme-challenge.demo.planckly.com",
+                                         "target": ""}]
 
 
 def test_an_already_registered_name_needs_no_call():

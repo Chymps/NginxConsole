@@ -67,10 +67,11 @@ def _context(config: Config):
 
 def _step(key: str, *, title: str = "", kind: str = "auto", state: str = "pending",
           summary: str = "", rows: list | None = None, lines: list | None = None,
-          body: str = "", note: str = "", register: list | None = None) -> dict:
+          body: str = "", note: str = "", register: list | None = None,
+          records: list | None = None) -> dict:
     return {"key": key, "title": title or TITLES.get(key, key), "kind": kind, "state": state,
             "summary": summary, "rows": rows or [], "lines": lines or [], "body": body,
-            "note": note, "register": register or []}
+            "note": note, "register": register or [], "records": records or []}
 
 
 def _mark(step: dict) -> None:
@@ -109,17 +110,16 @@ def _prereqs(context, result: dict, request: ChangeRequest) -> dict:
         return _step("prereqs", kind="auto", state="done" if result else "pending",
                      summary="Every name already has a registration and a resolving CNAME.")
     if blocked:
+        unregistered = [p.get("name") for p in blocked if not p.get("registered")]
         records = [{"name": "_acme-challenge.%s" % p.get("name"),
-                    "target": p.get("cname_target") or ""} for p in blocked]
+                    "target": p.get("cname_target") or ""}
+                   for p in blocked if p.get("registered")]
+        note = ("Register the name here, then create the record it gives you."
+                if unregistered else
+                "Create the record at the DNS provider, then press Done — the check runs again.")
         return _step("prereqs", kind="user", state="waiting",
                      summary="%d of %d names are not ready yet." % (len(blocked), len(needed)),
-                     rows=rows,
-                     body="\n".join("%s  CNAME  %s" % (r["name"], r["target"] or "<target>")
-                                    for r in records),
-                     note="Create that record at the DNS provider, then press Done to check it "
-                          "again. A name with no acme-dns registration can be registered from "
-                          "here first.",
-                     register=[p.get("name") for p in blocked if not p.get("registered")])
+                     rows=rows, note=note, records=records, register=unregistered)
     return _step("prereqs", kind="auto", state="done",
                  summary="Every name is registered and its CNAME resolves.", rows=rows)
 
@@ -210,8 +210,9 @@ def _register_steps(result: dict, request: ChangeRequest, context) -> list[dict]
         "cname", kind="user", state="waiting" if done else "pending",
         summary="One record per name, at the DNS provider. That is the only step the console "
                 "cannot do.",
-        body="\n".join("%s  CNAME  %s" % (row.get("cname"), row.get("target") or "<target>")
-                       for row in names),
+        records=[{"name": row.get("cname"),
+                  "target": row.get("target") or ""} for row in names],
+        note="Create the record, then press Done — the check runs again.",
         rows=[(row.get("name", "?"), row.get("target") or "not registered") for row in names]))
     return steps
 
