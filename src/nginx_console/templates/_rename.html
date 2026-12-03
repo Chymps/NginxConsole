@@ -1,0 +1,46 @@
+{% macro rename_icon(site) %}
+{% if site.legacy_suffix %}
+<a class="warnicon" href="?rename={{ site.key|urlencode }}"
+   data-dialog="rename-{{ site.key|replace('.', '-') }}"
+   title="This file still carries the .conf suffix">⚠</a>
+{% endif %}
+{% endmacro %}
+
+{% macro rename_dialog(site, open_rename=None) %}
+{% if site.legacy_suffix %}
+<dialog id="rename-{{ site.key|replace('.', '-') }}"{{ ' open' if open_rename and open_rename == site.key else '' }}>
+  <div class="dialog-head">
+    <h2>Drop the .conf suffix</h2>
+    <button type="button" class="dialog-x" data-close aria-label="close">×</button>
+  </div>
+  <div class="dialog-body">
+    <p class="mono">{{ site.file }} <span class="muted">→</span> {{ site.rename_to }}</p>
+    <p>nginx loads <code>include /etc/nginx/sites-enabled/*</code>, which takes every entry whatever
+      its name. The suffix is a convention, and this console uses the file name as the site's
+      identity — so this site is called <span class="mono">{{ site.file }}</span> until the file is
+      renamed.</p>
+    <p class="muted small">Renaming is a host operation, not a console action: it moves a file and
+      repoints its symlink at the same time. Run it as root on <strong>each</strong> host.</p>
+    <h3 class="dlg-h">1 · dry run</h3>
+    <pre>sudo /usr/local/sbin/nginx-rename-site --dry-run</pre>
+    <h3 class="dlg-h">2 · apply</h3>
+    <pre>sudo /usr/local/sbin/nginx-rename-site --apply</pre>
+    <p class="muted small">Only this file, leaving the rest alone:</p>
+    <pre>sudo /usr/local/sbin/nginx-rename-site --apply --site {{ site.file }}</pre>
+    <dl class="facts">
+      <dt>what it does</dt>
+      <dd>renames <span class="mono">sites-available/{{ site.file }}</span>, recreates
+        <span class="mono">sites-enabled/{{ site.rename_to }}</span> pointing at it, runs
+        <span class="mono">nginx -t</span>, and reloads nginx.</dd>
+      <dt>on failure</dt>
+      <dd>both the file and the link are put back exactly as they were, and nginx is not reloaded.</dd>
+      <dt>what it leaves alone</dt>
+      <dd>the file contents, every other site, and anything already without a suffix.</dd>
+    </dl>
+  </div>
+  <div class="dialog-foot">
+    <button type="button" class="button" data-close>close</button>
+  </div>
+</dialog>
+{% endif %}
+{% endmacro %}

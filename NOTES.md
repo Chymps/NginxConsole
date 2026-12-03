@@ -266,3 +266,26 @@ back.
   write; managed blocks keep `add names`, `issue a certificate` and `add a server block`.
 - The overview keeps its site grid, and the smoke now asserts it, asserts `planckly` is reachable by
   its file name, and asserts that its page offers no edit dialogs.
+## Renaming the `.conf` suffix away (2026-12-03)
+
+`script/nginx_rename_site.py` is a host CLI, deliberately **not** wired to the console — it moves a
+file and repoints a symlink, which is not something to trigger from a browser:
+
+    sudo /usr/local/sbin/nginx-rename-site --dry-run     # plan, change nothing
+    sudo /usr/local/sbin/nginx-rename-site --apply       # rename + repoint + nginx -t + reload
+    sudo /usr/local/sbin/nginx-rename-site --apply --site <file>   # one file only
+
+Per file it renames `sites-available/<name>.conf` → `sites-available/<name>`, recreates
+`sites-enabled/<name>` pointing at it, and runs `nginx -t`; a rejection puts both back and does not
+reload. It takes the helper's lock, so it cannot race an `add`, and it skips anything already without
+the suffix or whose target name is taken (`conflict`, reported, no change).
+
+The console shows an amber **⚠ next to a site whose file still ends in `.conf`** (overview card and
+site page), and clicking it opens a dialog with the commands and exactly what the script does and does
+not touch. Nothing in the UI can run it: `?rename=<site>` only opens the dialog, so it also works with
+JS off.
+
+Eight tests cover the script on a fake root: dry run changes nothing, apply renames and repoints, the
+contents stay byte-identical, plain names are untouched, a rejected `nginx -t` rolls both back, a
+conflict blocks only that file, reload happens only when something changed, and `--site` narrows the
+work.

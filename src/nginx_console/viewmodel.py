@@ -59,6 +59,8 @@ class SiteView:
     cert_owned: bool = True
     missing_in_cert: list[str] = field(default_factory=list)
     managed_blocks: list[dict] = field(default_factory=list)
+    legacy_suffix: bool = False
+    rename_to: str = ""
     raw_by_host: dict[str, str] = field(default_factory=dict)
     size_by_host: dict[str, int] = field(default_factory=dict)
     truncated_by_host: dict[str, bool] = field(default_factory=dict)
@@ -230,6 +232,8 @@ def build(snapshots: dict[str, dict], config: Config, cards: list[dict],
                         parts = block.cert.replace("\\", "/").split("/")
                         if "live" in parts and parts.index("live") + 1 < len(parts):
                             site.cert_name = parts[parts.index("live") + 1]
+        site.legacy_suffix = site.file.endswith(".conf")
+        site.rename_to = site.file[:-5] if site.legacy_suffix else site.file
         site.flags = _site_flags(site)
     # hand-written files get the same cards, from their own server blocks; the console
     # shows them read-only because the helper will not edit a file it did not write

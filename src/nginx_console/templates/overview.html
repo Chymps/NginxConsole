@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% block title %}overview · nginx-console{% endblock %}
+{% from "_rename.html" import rename_icon, rename_dialog %}
 {% block content %}
 <div class="page-head">
   <h1>Overview</h1>
@@ -31,7 +32,7 @@
   {% for site in sites %}
   <article class="blockcard sitecard">
     <header>
-      <a class="mono blockname" href="/sites/{{ site.key }}">{{ site.label }}</a>
+      <a class="mono blockname" href="/sites/{{ site.key }}">{{ site.label }}</a>{{ rename_icon(site) }}
       {% if site.managed %}<span class="tag">managed</span>{% else %}<span class="tag dim">hand-written</span>{% endif %}
       {% for flag in site.flags %}<span class="tag warn">{{ flag }}</span>{% endfor %}
     </header>
@@ -108,4 +109,5 @@
   </div>
   {% endfor %}
 </section>
+{% for site in sites %}{{ rename_dialog(site, open_rename) }}{% endfor %}
 {% endblock %}

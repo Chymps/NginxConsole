@@ -59,6 +59,7 @@ async def overview(request: Request):
         "sites": sites, "domains": shown, "domain_total": len(domains),
         "site_query": site_query, "domain_query": domain_query,
         "domain_rows": DOMAIN_ROWS,
+        "open_rename": request.query_params.get("rename"),
     })
 
 
@@ -79,6 +80,7 @@ async def render_site(request: Request, site_key: str, *, open_add: str | bool |
         "open_block": open_block, "block_error": block_error,
         "block_form": block_form or {}, "upstreams": request.app.state.config.upstream_hosts,
         "open_issue": request.query_params.get("issue"),
+        "open_rename": request.query_params.get("rename"),
     }, status_code=status_code)
 
 

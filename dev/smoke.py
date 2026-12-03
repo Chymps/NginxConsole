@@ -88,6 +88,8 @@ def main() -> int:
         assert 'class="crumbs"' in detail and 'href="/"' in detail, "no breadcrumb trail"
         assert 'class="blockcard sitecard"' in home, "the overview lost its site grid"
         assert 'href="/sites/planckly"' in home, "a hand-written site must be reachable"
+        assert 'class="warnicon"' in home, "a .conf site needs the rename warning"
+        assert "nginx-rename-site --apply" in home, "the rename dialog must carry the command"
         hand = show("GET /sites/planckly", client.get("/sites/planckly"))
         assert "hand-written" in hand and 'class="blockcard"' in hand, \
             "a hand-written site needs its block cards"

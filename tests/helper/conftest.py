@@ -222,8 +222,11 @@ class Env:
         return env
 
     def run(self, *args, timeout=120):
+        return self.run_script(HELPER, *args, timeout=timeout)
+
+    def run_script(self, script, *args, timeout=120):
         proc = subprocess.run(
-            [sys.executable, HELPER] + list(args),
+            [sys.executable, script] + list(args),
             capture_output=True, text=True, env=self.environ(), timeout=timeout,
         )
         return Result(proc)

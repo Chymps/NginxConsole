@@ -269,3 +269,11 @@ dialog[open] {
   background: var(--panel); border: 1px solid var(--line2); border-radius: 7px; color: var(--ink);
 }
 .sitecard footer { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+/* ---------- .conf warning */
+.warnicon {
+  display: inline-block; margin-left: 6px; color: var(--warn); font-size: 13px;
+  text-decoration: none; vertical-align: 1px;
+}
+.warnicon:hover { color: #f0c87a; text-decoration: none; }
+.dlg-h { margin: 14px 0 4px; font-size: 11px; letter-spacing: .05em; text-transform: uppercase; color: var(--muted); }
+dialog pre { margin: 0 0 10px; }
