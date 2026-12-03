@@ -11,6 +11,7 @@ Then open http://127.0.0.1:9100 and sign in as `admin` / `dev-password-123`.
 """
 from __future__ import annotations
 
+import datetime
 import json
 import os
 import pathlib
@@ -102,15 +103,18 @@ def build_fake_root() -> None:
     except OSError:
         os.link(nginx / "sites-available" / "planckly", link)
 
+    # Days from today, not fixed dates: the fixture keeps showing one expired, one expiring
+    # inside the 30-day warning and three healthy certificates however long from now it runs.
     certs = {
-        "nginx.planckly.com": (["nginx.planckly.com"], "Mar  2 12:00:00 2027 GMT"),
-        "loyalty.game.planckly.com": (["loyalty.game.planckly.com"], "Jan 27 09:00:00 2027 GMT"),
-        "promocue.planckly.com": (["promocue.planckly.com", "www.promocue.planckly.com"],
-                                  "Dec 20 00:00:00 2026 GMT"),
-        "api2.planckly.com": (["api2.planckly.com"], "Feb  4 00:00:00 2027 GMT"),
-        "chat2.planckly.com": (["chat2.planckly.com"], "Jan 15 00:00:00 2020 GMT"),
+        "nginx.planckly.com": (["nginx.planckly.com"], 89),
+        "loyalty.game.planckly.com": (["loyalty.game.planckly.com"], 55),
+        "promocue.planckly.com": (["promocue.planckly.com", "www.promocue.planckly.com"], 17),
+        "api2.planckly.com": (["api2.planckly.com"], 63),
+        "chat2.planckly.com": (["chat2.planckly.com"], -40),
     }
-    for name, (sans, not_after) in certs.items():
+    today = datetime.date.today()
+    for name, (sans, days) in certs.items():
+        not_after = (today + datetime.timedelta(days=days)).strftime("%b %d %H:%M:%S %Y GMT")
         live = le / "live" / name
         live.mkdir(parents=True, exist_ok=True)
         (live / "fullchain.pem").write_text("stub certificate\n", encoding="utf-8")

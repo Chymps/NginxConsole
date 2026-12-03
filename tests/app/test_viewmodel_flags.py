@@ -1,0 +1,125 @@
+"""Site flags and host cards: the wording the overview shows, and when it shows it.
+
+The flag once read "one host only" for every site whenever a single-host config was used
+(`on_both_hosts` was `len(site.hosts) > 1`, which is false for a one-host cluster). It now
+names the hosts the site is actually on, and only fires when a host that is *reporting* does
+not have the site — a host with no snapshot at all is a host-table problem, not a site flag.
+"""
+from __future__ import annotations
+
+import os
+import sys
+
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.join(ROOT, "src"))
+
+from nginx_console import inventory, viewmodel  # noqa: E402
+from nginx_console.config import Config, Upstream  # noqa: E402
+
+
+def config(hosts=("api01", "api02"), host_id="api01") -> Config:
+    return Config(
+        host_id=host_id, hosts=list(hosts), base_url="https://nginx.planckly.com",
+        listen="127.0.0.1:9100", helper="/usr/local/sbin/nginx-add-proxy",
+        upstream_hosts=[Upstream(label="This server", value="localhost")],
+        allowed_suffixes=["planckly.com"], display_timezone="Europe/London",
+        deny_ports=[22], snapshot_interval_s=300, apply_timeout_s=900, preview_timeout_s=60,
+    )
+
+
+def site_row(file: str, names: list[str], port: int = 8080) -> dict:
+    return {
+        "file": file, "managed": True, "enabled": True,
+        "managed_info": {
+            "site": names[0], "names": list(names), "upstream_host": "localhost",
+            "upstream_port": port, "max_body": "64m", "cert_name": names[0],
+            "cert_owned": True, "missing_in_cert": [],
+        },
+        "servers": [{
+            "names": list(names), "listen": ["443 ssl"], "proxy_pass": "http://localhost:%d" % port,
+            "root": None, "return": None,
+            "ssl_certificate": "/etc/letsencrypt/live/%s/fullchain.pem" % names[0],
+            "cert_path_exists": True, "locations": 1, "location_list": [],
+        }],
+        "raw": "server { }", "raw_bytes": 11, "raw_truncated": False,
+    }
+
+
+def snapshot(cfg: Config, host: str, files: list[tuple[str, list[str]]], age: int = 10) -> dict:
+    sites = [site_row(file, names) for file, names in files]
+    return {"host": host, "taken_at": None, "ok": True, "error": None,
+            "data": {"certs": [], "nginx": {"version": "1.24.0", "test_ok": True,
+                                            "active": True, "test_output": ""},
+                     "sites": sites},
+            "app_version": "0.1.0", "config_hash": inventory.config_hash(cfg), "age_s": age}
+
+
+def model(snapshots: dict, cfg: Config | None = None, queue: dict | None = None):
+    cfg = cfg or config()
+    cards = inventory.host_cards(snapshots, cfg, queue or {})
+    return viewmodel.build(snapshots, cfg, cards, [])
+
+
+APP = [("app.planckly.com", ["app.planckly.com", "www.app.planckly.com"])]
+
+
+def test_a_site_missing_from_a_reporting_host_names_the_host_it_is_on():
+    cfg = config()
+    snapshots = {"api01": snapshot(cfg, "api01", APP), "api02": snapshot(cfg, "api02", [])}
+    site = model(snapshots, cfg).site("app.planckly.com")
+    assert site.missing_hosts == ["api02"]
+    assert "only on api01" in site.flags, site.flags
+    assert "one host only" not in site.flags
+
+
+def test_a_site_on_every_reporting_host_is_not_flagged():
+    cfg = config()
+    snapshots = {"api01": snapshot(cfg, "api01", APP), "api02": snapshot(cfg, "api02", APP)}
+    site = model(snapshots, cfg).site("app.planckly.com")
+    assert site.missing_hosts == []
+    assert not [flag for flag in site.flags if flag.startswith("only on")], site.flags
+
+
+def test_a_silent_host_does_not_flag_every_site():
+    """api02 is down: its row says so. Twenty sites tagged 'only on api01' would bury it."""
+    cfg = config()
+    snapshots = {"api01": snapshot(cfg, "api01", APP)}
+    site = model(snapshots, cfg).site("app.planckly.com")
+    assert site.missing_hosts == []
+    assert not [flag for flag in site.flags if flag.startswith("only on")], site.flags
+
+
+def test_a_single_host_cluster_has_no_such_flag():
+    cfg = config(hosts=("dev",), host_id="dev")
+    snapshots = {"dev": snapshot(cfg, "dev", APP)}
+    site = model(snapshots, cfg).site("app.planckly.com")
+    assert site.flags == [], site.flags
+
+
+def test_three_hosts_name_every_host_the_site_is_on():
+    cfg = config(hosts=("api01", "api02", "api03"))
+    snapshots = {"api01": snapshot(cfg, "api01", APP), "api02": snapshot(cfg, "api02", APP),
+                 "api03": snapshot(cfg, "api03", [])}
+    site = model(snapshots, cfg).site("app.planckly.com")
+    assert "only on api01, api02" in site.flags, site.flags
+
+
+def test_host_cards_carry_the_queue_even_without_a_snapshot():
+    cfg = config()
+    queue = {"api01": {"queued": 0, "running": 1}, "api02": {"queued": 3, "running": 0}}
+    cards = inventory.host_cards({"api01": snapshot(cfg, "api01", APP)}, cfg, queue)
+    by_host = {card["host"]: card for card in cards}
+    assert by_host["api01"]["running"] == 1 and by_host["api01"]["queued"] == 0
+    # a host with no inventory at all can still have work waiting for it: that is the
+    # "console down, job stuck in queued" case the table exists to show
+    assert by_host["api02"]["seen"] is False
+    assert by_host["api02"]["queued"] == 3
+
+
+def test_host_cards_mark_a_host_stale_after_three_intervals():
+    cfg = config()
+    snapshots = {"api01": snapshot(cfg, "api01", APP, age=899),
+                 "api02": snapshot(cfg, "api02", APP, age=901)}
+    cards = {card["host"]: card for card in inventory.host_cards(snapshots, cfg, {})}
+    assert cards["api01"]["stale"] is False
+    assert cards["api02"]["stale"] is True, "3 x 300s = 900s is the stale threshold"

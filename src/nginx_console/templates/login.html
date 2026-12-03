@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "_icons.html" import ico %}
 {% block title %}sign in · nginx-console{% endblock %}
 {% block content %}
 <section class="card narrow">
@@ -7,7 +8,7 @@
   <form method="post" action="/login" class="stack">
     <label>username <input name="username" value="{{ username }}" autocomplete="username" autofocus required></label>
     <label>password <input name="password" type="password" autocomplete="current-password" required></label>
-    <button class="primary">sign in</button>
+    <button class="button primary">{{ ico('log-in') }}Sign In</button>
   </form>
   <p class="hint">A TOTP code is asked for when you change something, not to sign in.</p>
 </section>

@@ -137,3 +137,40 @@ def test_issue_cert_round_trip():
     assert helper_argv(original, "/h", dry_run=False) == [
         "/h", "issue-cert", "app.planckly.com", "--block", "shop.app.planckly.com", "--json"]
     assert ChangeRequest.from_args(original.as_args()) == original
+
+
+def test_a_legacy_dot_conf_site_is_a_valid_site_argument():
+    """The console's site is the file name; a `.conf` suffix must not be read as a domain.
+
+    It used to be: `check_name("promocue.planckly.com.conf")` fails the suffix rule, so every
+    add-names on a legacy file came back 422 with "%s is not under planckly.com" — on exactly
+    the files the rename hint exists for.
+    """
+    cfg = config()
+    change = build_add_names("promocue.planckly.com.conf", "shop.planckly.com", cfg)
+    assert change.site == "promocue.planckly.com.conf"
+    argv = helper_argv(change, "/usr/local/sbin/nginx-add-proxy", dry_run=True)
+    assert argv[1] == "add-names"
+    assert argv[2] == "promocue.planckly.com.conf", argv
+
+
+def test_the_other_existing_site_actions_accept_a_dot_conf_site():
+    cfg = config()
+    block = build_add_block("app.planckly.com.conf", "shop.app.planckly.com", "localhost",
+                            "9090", "32m", cfg)
+    assert block.site == "app.planckly.com.conf"
+    issue = build_issue_cert("app.planckly.com.conf", "app.planckly.com", cfg)
+    assert issue.site == "app.planckly.com.conf"
+    assert issue.block == "app.planckly.com", "the block is still a domain"
+
+
+@pytest.mark.parametrize("site", ["", "   ", "../etc/passwd", "a/b", "-x", "..", ".hidden",
+                                  "a" * 300])
+def test_a_site_that_is_not_a_file_name_is_refused(site):
+    with pytest.raises(Invalid):
+        build_add_names(site, "shop.planckly.com", config())
+
+
+def test_a_block_is_still_validated_as_a_domain():
+    with pytest.raises(Invalid):
+        build_add_names("app.planckly.com", "shop.planckly.com", config(), block="not a domain")

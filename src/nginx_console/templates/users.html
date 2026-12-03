@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% block title %}users · nginx-console{% endblock %}
+{% from "_icons.html" import ico %}
 {% block content %}
 <h1>Users</h1>
 {% if message %}<p class="ok">{{ message }}</p>{% endif %}
@@ -14,8 +15,8 @@
     <td>{{ row.last_login_at|display(tz_mode) or '—' }}</td>
     <td>{% if row.disabled %}<span class="pill bad">disabled</span>{% else %}<span class="pill ok">active</span>{% endif %}</td>
     <td>
-      <form method="post" action="/users/{{ row.id }}/{{ 'enable' if row.disabled else 'disable' }}" class="inline"><button class="link">{{ 'enable' if row.disabled else 'disable' }}</button></form>
-      <form method="post" action="/users/{{ row.id }}/reset" class="inline"><button class="link">reset access</button></form>
+      <form method="post" action="/users/{{ row.id }}/{{ 'enable' if row.disabled else 'disable' }}" class="inline"><button class="link">{{ ico('check' if row.disabled else 'x') }}{{ 'Enable' if row.disabled else 'Disable' }}</button></form>
+      <form method="post" action="/users/{{ row.id }}/reset" class="inline"><button class="link">{{ ico('refresh') }}Reset Access</button></form>
     </td>
   </tr>
   {% endfor %}
@@ -25,7 +26,7 @@
   <form method="post" action="/users/invite" class="row">
     <label>username <input name="username" required></label>
     <label>role <select name="role"><option>operator</option><option>admin</option></select></label>
-    <button class="primary">create invite</button>
+    <button class="button primary">{{ ico('user-plus') }}Create Invite</button>
   </form>
 </section>
 {% endblock %}

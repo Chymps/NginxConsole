@@ -44,6 +44,27 @@ async def chain(pool, first_id: str, second_id: str) -> None:
             await conn.commit()
 
 
+async def queue_by_host(pool) -> dict[str, dict[str, int]]:
+    """Queued and running jobs per host, for the overview's host table.
+
+    A job that is queued for a host whose console is down never leaves 'queued', so this
+    count is the only place the overview can show work waiting on a host that is not
+    checking in.
+    """
+    async with pool.connection() as conn:
+        async with conn.cursor() as cur:
+            await cur.execute("""
+                SELECT host,
+                       count(*) FILTER (WHERE status = 'queued')  AS queued,
+                       count(*) FILTER (WHERE status = 'running') AS running
+                  FROM jobs
+                 WHERE status IN ('queued', 'running')
+                 GROUP BY host""")
+            rows = await cur.fetchall()
+    return {host: {"queued": int(queued), "running": int(running)}
+            for host, queued, running in rows}
+
+
 async def claim(pool, host: str) -> dict | None:
     """Claim the next runnable job for this host, or None.
 

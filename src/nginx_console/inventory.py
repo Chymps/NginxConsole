@@ -84,13 +84,18 @@ def stale(snapshot: dict, config: Config) -> bool:
     return snapshot["age_s"] > STALE_FACTOR * config.snapshot_interval_s
 
 
-def host_cards(snapshots: dict[str, dict], config: Config) -> list[dict]:
+def host_cards(snapshots: dict[str, dict], config: Config,
+               queue: dict[str, dict[str, int]] | None = None) -> list[dict]:
     """One row per configured host, with the summary the overview renders."""
+    queue = queue or {}
     cards = []
     for host in config.hosts:
+        pending = queue.get(host, {})
         snap = snapshots.get(host)
         if not snap:
-            cards.append({"host": host, "seen": False})
+            cards.append({"host": host, "seen": False,
+                          "queued": pending.get("queued", 0),
+                          "running": pending.get("running", 0)})
             continue
         data = snap["data"] or {}
         certs = data.get("certs", [])
@@ -110,6 +115,8 @@ def host_cards(snapshots: dict[str, dict], config: Config) -> list[dict]:
             "version": snap["app_version"],
             "config_hash": snap["config_hash"],
             "drift": snap["config_hash"] != config_hash(config),
+            "queued": pending.get("queued", 0),
+            "running": pending.get("running", 0),
         })
     return cards
 

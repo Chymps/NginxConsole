@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% block title %}add a site · nginx-console{% endblock %}
+{% from "_icons.html" import ico %}
 {% block content %}
 <section class="card">
   <h1>Add a site</h1>
@@ -23,7 +24,7 @@
       <label class="check"><input type="checkbox" name="host_{{ h }}" checked> {{ h }}</label>
       {% endfor %}
     </fieldset>
-    <button class="primary">preview on the selected hosts</button>
+    <button class="button primary">{{ ico('eye') }}Preview on the Selected Hosts</button>
   </form>
   <p class="hint">Names that are not yet registered with acme-dns will show up as a prerequisite failure in the preview — nothing is written until you apply.</p>
 </section>

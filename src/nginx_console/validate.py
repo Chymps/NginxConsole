@@ -16,6 +16,8 @@ from .config import Config
 NAME_RE = re.compile(r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$")
 HOST_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.-]{0,63}$")
 BODY_RE = re.compile(r"^[1-9][0-9]{0,5}[kKmMgG]?$")
+# A site is the config file's basename: dots and hyphens are ordinary, slashes are not.
+SITE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,199}$")
 MAX_NAMES = 25
 
 
@@ -67,6 +69,22 @@ def check_name(name: str, config: Config) -> str:
             raise Invalid("names", "%s is not under %s" % (
                 name, ", ".join(config.allowed_suffixes)))
     return name
+
+
+def check_site(value: str) -> str:
+    """A site is a config file, not a domain — so `promocue.planckly.com.conf` is valid.
+
+    Validating a site through `check_name` rejected any file still carrying the `.conf`
+    suffix (the suffix rule fires: `promocue.planckly.com.conf` is not under `planckly.com`),
+    which broke add-names and issue-cert on exactly the files the rename hint is about. The
+    site is an opaque identifier the helper resolves (the block primary, one of its names,
+    the file stem, or the stem without its last suffix); all the console must do is refuse
+    anything that could escape the sites directory.
+    """
+    text = (value or "").strip()
+    if not SITE_RE.match(text) or text.startswith("-") or ".." in text:
+        raise Invalid("site", "invalid site name: %r" % value)
+    return text
 
 
 def check_names(raw: list[str] | str, config: Config) -> list[str]:
@@ -163,39 +181,32 @@ def build_add(names: list[str] | str, upstream_host: str, port: str | int,
 
 def build_add_names(site: str, names: list[str] | str, config: Config,
                     block: str | None = None) -> ChangeRequest:
-    primary = check_name(normalise_names([site])[0] if normalise_names([site]) else site, config)
     which = None
     if block:
         normalised = normalise_names([block])
         which = check_name(normalised[0] if normalised else block, config)
-    return ChangeRequest(action="add-names", names=check_names(names, config), site=primary,
-                         block=which)
+    return ChangeRequest(action="add-names", names=check_names(names, config),
+                         site=check_site(site), block=which)
 
 
 def build_issue_cert(site: str, block: str, config: Config) -> ChangeRequest:
     """Issue the certificate a block's existing names need."""
-    site_names = normalise_names([site])
-    if not site_names:
-        raise Invalid("site", "a site is required")
     block_names = normalise_names([block])
     if not block_names:
         raise Invalid("block", "a block is required")
     return ChangeRequest(action="issue-cert",
                          names=[],
-                         site=check_name(site_names[0], config),
+                         site=check_site(site),
                          block=check_name(block_names[0], config))
 
 
 def build_add_block(site: str, names: list[str] | str, upstream_host: str, port: str | int,
                     max_body: str, config: Config) -> ChangeRequest:
     """Another server block inside an existing managed file, with its own certificate."""
-    primary = normalise_names([site])
-    if not primary:
-        raise Invalid("site", "a site is required")
     return ChangeRequest(
         action="add-block",
         names=check_names(names, config),
-        site=check_name(primary[0], config),
+        site=check_site(site),
         upstream_host=check_host(upstream_host, config),
         port=check_port(port, config),
         max_body=check_body(max_body),

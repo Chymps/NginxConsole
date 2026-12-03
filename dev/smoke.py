@@ -21,6 +21,9 @@ TOTP_SECRET = "JBSWY3DPEHPK3PXP"
 NEW_SITE = "app.planckly.com"
 EXTRA_NAME = "www.app.planckly.com"
 BLOCK_SITE = "shop.app.planckly.com"
+# The apply button's label, in one place: it is title case now, and the smoke used to grep for
+# the lower-case string in four separate spots.
+APPLY_LABEL = "Apply on Every Host"
 
 
 def code() -> str:
@@ -75,9 +78,44 @@ def main() -> int:
         assert "Sites" in home and "Domains" in home, "the overview must carry both sections"
         assert "filter sites" in home and "filter domains" in home, "the overview needs both filters"
 
+        # hosts: a table with real columns, and a help dialog that explains the roster
+        assert '<table class="hosts">' in home, "the hosts section is not a table"
+        for column in ("<th>host</th>", "<th>nginx</th>", "<th>sites</th>", "<th>certificates</th>",
+                       "<th>next expiry</th>", "<th>queue</th>", "<th>last seen</th>"):
+            assert column in home, "the host table lost the %s column" % column
+        assert 'class="help"' in home and 'data-dialog="hosts-help"' in home, \
+            "the hosts table has no help trigger"
+        assert 'id="hosts-help"' in home, "the hosts help dialog is missing"
+        assert "Why can&#39;t I add a host here?" in home or "Why can't I add a host here?" in home, \
+            "the help dialog does not explain why hosts cannot be added here"
+        assert 'id="hosts-help" open' in show("GET /?help=hosts",
+                                              client.get("/", params={"help": "hosts"})), \
+            "?help=hosts must open the dialog server-side, so it works without JS"
+        assert "one host only" not in home, "the old flag wording is back"
+        print("    hosts: table with 7 columns, queue and expiry, help dialog opens from the URL")
+
+        # buttons: one shared base rule, title case, an icon each
+        css = show("GET /static/app.css", client.get("/static/app.css"))
+        assert "button, .button {" in css, "buttons do not share one base rule"
+        assert "a:hover { color: #fff; text-decoration: underline" in css, \
+            "clickable text must underline on hover"
+        assert "a.button:hover" in css, "buttons must be excluded from the underline"
+        for label in ("Add Site", "Sign Out"):
+            assert label in home, "the %r button is not title case" % label
+        for stale in ("add a site", "sign out", ">clear<"):
+            assert stale not in home, "lower-case button label survived: %s" % stale
+        assert home.count('<svg class="ico"') >= 3, "the overview buttons have no icons"
+
         import re as _re
-        keys = _re.findall(r'href="/sites/([^"/]+)"', home)
+        keys = [key for key in _re.findall(r'href="/sites/([^"/]+)"', home) if key != "new"]
         assert keys, "the sites page links to no site"
+        # Pick a site that really has a managed block. The fixtures are not ordered and a
+        # hand-written file has no add-names dialog at all, so "the first link" proves nothing.
+        editable = [key for key in keys
+                    if 'data-dialog="add-names-1"' in client.get("/sites/%s" % key).text]
+        assert editable, "no site on the overview offers add-names"
+        keys = editable + [key for key in keys if key not in editable]
+        print("    editable site: %s (of %d linked)" % (keys[0], len(keys)))
         detail = show("GET /sites/%s" % keys[0], client.get("/sites/%s" % keys[0]))
         assert "File contents" in detail, "site page has no read-only file view"
         assert "# managed-by: nginx-add-proxy" in detail, "the file text is not in the page"
@@ -122,6 +160,8 @@ def main() -> int:
         assert "planckly.com" in filtered
         filtered_sites = show("GET /?site=promocue", client.get("/", params={"site": "promocue"}))
         assert "promocue" in filtered_sites
+        assert "Clear" in filtered_sites, "the clear-filter button is not title case"
+        assert "<td>" in filtered_sites or "no site matches" in filtered_sites.lower()
         print("    /domains is gone; both filters work on the overview")
         found = show("GET /search?q=planckly", client.get("/search", params={"q": "planckly"}))
         assert "Sites" in found or "Domains" in found
@@ -153,11 +193,12 @@ def main() -> int:
             preview = client.get("/changes/%s" % group).text
             if "Apply" in preview or "Not ready" in preview:
                 break
-        ready = "apply on every host" in preview
+        ready = APPLY_LABEL in preview
         print("    preview rendered, %s" % ("ready to apply" if ready else "NOT ready"))
         if not ready:
             print(preview[:1500].encode("ascii", "replace").decode())
             return 1
+        assert "Open Job" in preview, "the job link is not title case"
 
         response = client.post("/changes/%s/apply" % group, data={"totp": code()})
         show("POST apply (with TOTP)", response, expect=303)
@@ -189,9 +230,9 @@ def main() -> int:
         for _ in range(30):
             time.sleep(1)
             page = client.get("/changes/%s" % group_block).text
-            if "apply on every host" in page or "Not ready" in page:
+            if APPLY_LABEL in page or "Not ready" in page:
                 break
-        print("    add-block preview: %s" % ("ready" if "apply on every host" in page else "blocked"))
+        print("    add-block preview: %s" % ("ready" if APPLY_LABEL in page else "blocked"))
         response = client.post("/changes/%s/apply" % group_block, data={"totp": code()})
         show("POST add-block apply", response, expect=303)
         for _ in range(40):
@@ -209,9 +250,9 @@ def main() -> int:
         for _ in range(30):
             time.sleep(1)
             page = client.get("/changes/%s" % group2).text
-            if "apply on every host" in page or "Not ready" in page:
+            if APPLY_LABEL in page or "Not ready" in page:
                 break
-        print("    add-names preview: %s" % ("ready" if "apply on every host" in page else "blocked"))
+        print("    add-names preview: %s" % ("ready" if APPLY_LABEL in page else "blocked"))
         response = client.post("/changes/%s/apply" % group2, data={"totp": code()})
         show("POST add-names apply", response, expect=303)
         for _ in range(40):

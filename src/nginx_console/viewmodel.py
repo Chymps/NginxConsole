@@ -64,6 +64,7 @@ class SiteView:
     raw_by_host: dict[str, str] = field(default_factory=dict)
     size_by_host: dict[str, int] = field(default_factory=dict)
     truncated_by_host: dict[str, bool] = field(default_factory=dict)
+    missing_hosts: list[str] = field(default_factory=list)
     flags: list[str] = field(default_factory=list)
 
     @property
@@ -151,6 +152,7 @@ def build(snapshots: dict[str, dict], config: Config, cards: list[dict],
           alerts: list[str]) -> Model:
     sites: dict[str, SiteView] = {}
     certs: dict[str, list[dict]] = {}
+    reporting = [host for host in config.hosts if snapshots.get(host)]
 
     for host in config.hosts:
         snap = snapshots.get(host)
@@ -234,6 +236,10 @@ def build(snapshots: dict[str, dict], config: Config, cards: list[dict],
                             site.cert_name = parts[parts.index("live") + 1]
         site.legacy_suffix = site.file.endswith(".conf")
         site.rename_to = site.file[:-5] if site.legacy_suffix else site.file
+        # Only hosts that are actually reporting count: a host with no snapshot makes every
+        # site look "one host only", which would bury the real findings under noise. The host
+        # table is where a silent host shows up.
+        site.missing_hosts = [host for host in reporting if host not in site.hosts]
         site.flags = _site_flags(site)
     # hand-written files get the same cards, from their own server blocks; the console
     # shows them read-only because the helper will not edit a file it did not write
@@ -284,8 +290,8 @@ def _site_flags(site: SiteView) -> list[str]:
     flags = []
     if not site.managed:
         flags.append("hand-written")
-    if not site.on_both_hosts:
-        flags.append("one host only")
+    if site.missing_hosts:
+        flags.append("only on %s" % ", ".join(site.hosts) if site.hosts else "on no host")
     if site.missing_in_cert:
         flags.append("%d name(s) not in cert" % len(site.missing_in_cert))
     for host in site.hosts:
@@ -348,11 +354,12 @@ def _domains(sites: list[SiteView], certs: dict[str, list[dict]]) -> list[Domain
 
 async def load(app) -> "Model":
     """The single entry point: snapshots -> sites, domains, counts, alerts."""
-    from . import inventory
+    from . import inventory, jobs
 
     config = app.state.config
     snapshots = await inventory.load_snapshots(app)
-    cards = inventory.host_cards(snapshots, config)
+    queue = await jobs.queue_by_host(app.state.pool)
+    cards = inventory.host_cards(snapshots, config, queue)
     alerts = []
     for card in cards:
         if not card.get("seen"):
@@ -362,4 +369,6 @@ async def load(app) -> "Model":
             alerts.append("%s last published %d seconds ago" % (card["host"], card["age_s"]))
         if card.get("drift"):
             alerts.append("%s has a different config.json" % card["host"])
+        if card.get("queued") and not card.get("stale"):
+            alerts.append("%s has %d queued job(s)" % (card["host"], card["queued"]))
     return build(snapshots, config, cards, alerts)

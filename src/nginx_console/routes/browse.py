@@ -60,6 +60,7 @@ async def overview(request: Request):
         "site_query": site_query, "domain_query": domain_query,
         "domain_rows": DOMAIN_ROWS,
         "open_rename": request.query_params.get("rename"),
+        "open_help": request.query_params.get("help"),
     })
 
 

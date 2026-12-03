@@ -1,9 +1,10 @@
 {% extends "base.html" %}
+{% from "_icons.html" import ico %}
 {% block title %}error {{ code }}{% endblock %}
 {% block content %}
 <section class="card narrow">
   <h1>{{ code }}</h1>
   <p>{{ detail }}</p>
-  <p><a class="button" href="/">overview</a></p>
+  <p><a class="button" href="/">{{ ico('home') }}Overview</a></p>
 </section>
 {% endblock %}

@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 {% block title %}{{ site.label }} · nginx-console{% endblock %}
 {% from "_rename.html" import rename_icon, rename_dialog %}
+{% from "_icons.html" import ico %}
 {% block content %}
 <div class="page-head">
   <h1>{{ site.label }}{{ rename_icon(site) }}
@@ -29,7 +30,7 @@
       <td>
         {% if not row.covered_by and site.managed and row.block %}
         <a class="button ghost" href="/sites/{{ site.key }}?issue={{ row.block|urlencode }}"
-           data-dialog="issue-{{ row.block|replace('.', '-') }}">issue certificate</a>
+           data-dialog="issue-{{ row.block|replace('.', '-') }}">{{ ico('shield') }}Issue Certificate</a>
         {% endif %}
       </td>
     </tr>
@@ -43,7 +44,7 @@
 
 <div class="panel-head blocks-head">
   <h2>Blocks</h2>
-  <a class="button" href="/sites/{{ site.key }}?addblock=1" data-dialog="add-block-dialog">add a server block</a>
+  <a class="button" href="/sites/{{ site.key }}?addblock=1" data-dialog="add-block-dialog">{{ ico('plus') }}Add Server Block</a>
 </div>
 <div class="cards">
   {% for block in site.managed_blocks %}
@@ -79,7 +80,7 @@
       {% if block.uncovered and site.managed %}
       <p>
         <a class="button primary" href="/sites/{{ site.key }}?issue={{ block.block|urlencode }}"
-           data-dialog="issue-{{ block.block|replace('.', '-') }}">issue a certificate</a>
+           data-dialog="issue-{{ block.block|replace('.', '-') }}">{{ ico('shield') }}Issue Certificate</a>
       </p>
       {% endif %}
     </section>
@@ -106,7 +107,7 @@
     <footer>
       {% if site.managed %}
       <a class="button ghost" href="/sites/{{ site.key }}?add={{ block.block|urlencode }}"
-         data-dialog="add-names-{{ loop.index }}">add names</a>
+         data-dialog="add-names-{{ loop.index }}">{{ ico('plus') }}Add Names</a>
       {% else %}
       <span class="muted small">hand-written file — add names with the CLI</span>
       {% endif %}
@@ -168,8 +169,8 @@
         you apply.</p>
     </div>
     <div class="dialog-foot">
-      <button type="button" class="button ghost" data-close>cancel</button>
-      <button class="button primary">preview and issue</button>
+      <button type="button" class="button ghost" data-close>{{ ico('x') }}Cancel</button>
+      <button class="button primary">{{ ico('shield') }}Preview and Issue</button>
     </div>
   </form>
 </dialog>
@@ -202,8 +203,8 @@
         expanded to keep every existing name.</p>
     </div>
     <div class="dialog-foot">
-      <button type="button" class="button ghost" data-close>cancel</button>
-      <button class="button primary">preview</button>
+      <button type="button" class="button ghost" data-close>{{ ico('x') }}Cancel</button>
+      <button class="button primary">{{ ico('eye') }}Preview</button>
     </div>
   </form>
 </dialog>
@@ -233,8 +234,8 @@
         Existing blocks in this file are left exactly as they are.</p>
     </div>
     <div class="dialog-foot">
-      <button type="button" class="button ghost" data-close>cancel</button>
-      <button class="button primary">preview</button>
+      <button type="button" class="button ghost" data-close>{{ ico('x') }}Cancel</button>
+      <button class="button primary">{{ ico('eye') }}Preview</button>
     </div>
   </form>
 </dialog>

@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% block title %}change preview · nginx-console{% endblock %}
+{% from "_icons.html" import ico %}
 {% block head %}{% endblock %}
 {% block content %}
 {% if pending %}<meta http-equiv="refresh" content="3">{% endif %}
@@ -43,7 +44,7 @@
   {% elif row.output %}
     <pre>{{ row.output }}</pre>
   {% endif %}
-  <p><a class="button" href="/jobs/{{ row.id }}">job {{ row.id[:8] }}</a></p>
+  <p><a class="button" href="/jobs/{{ row.id }}">{{ ico('arrow') }}Open Job {{ row.id[:8] }}</a></p>
 </section>
 {% endfor %}
 
@@ -59,7 +60,7 @@
     {% endif %}
     <form method="post" action="/changes/{{ group }}/apply" class="row">
       {% if not stepped_up %}<label>code <input name="totp" inputmode="numeric" autocomplete="one-time-code" maxlength="6"></label>{% endif %}
-      <button class="primary">apply on every host</button>
+      <button class="button primary">{{ ico('play') }}Apply on Every Host</button>
     </form>
   </section>
 {% elif not pending %}

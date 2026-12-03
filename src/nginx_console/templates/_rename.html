@@ -1,3 +1,4 @@
+{% from "_icons.html" import ico %}
 {% macro rename_icon(site) %}
 {% if site.legacy_suffix %}
 <a class="warnicon" href="?rename={{ site.key|urlencode }}"
@@ -39,7 +40,7 @@
     </dl>
   </div>
   <div class="dialog-foot">
-    <button type="button" class="button" data-close>close</button>
+    <button type="button" class="button" data-close>{{ ico('x') }}Close</button>
   </div>
 </dialog>
 {% endif %}

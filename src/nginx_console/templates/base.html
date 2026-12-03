@@ -1,6 +1,7 @@
 {% set tz = tz_mode %}
 {% set nav_sites = request.state.nav_sites if request.state.nav_sites is defined else [] %}
 {% set counts = request.state.nav_counts if request.state.nav_counts is defined else {} %}
+{% from "_icons.html" import ico %}
 <!doctype html>
 <html lang="en">
 <head>
@@ -51,7 +52,7 @@
     </nav>
 
     <div class="side-foot">
-      <a class="button ghost" href="/sites/new">+ Add a site</a>
+      <a class="button ghost" href="/sites/new">{{ ico('plus') }}Add Site</a>
     </div>
     {% endif %}
   </aside>
@@ -66,7 +67,7 @@
       <div class="who">
         <span class="pill">{{ principal.username }} · {{ principal.role }}</span>
         <a class="tz" href="/tz/{{ 'utc' if tz == 'local' else 'local' }}">{{ 'local' if tz == 'local' else 'UTC' }}</a>
-        <form method="post" action="/logout" class="inline"><button class="link">sign out</button></form>
+        <form method="post" action="/logout" class="inline"><button class="link">{{ ico('log-out') }}Sign Out</button></form>
       </div>
       {% endif %}
     </header>

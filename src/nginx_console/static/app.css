@@ -20,7 +20,12 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 a { color: inherit; text-decoration: none; }
-a:hover { color: #fff; }
+/* Clickable text says so on hover. Chrome that already has its own hover affordance
+   (button-shaped links, the switcher, nav rows, stat tiles) opts out below. */
+a:hover { color: #fff; text-decoration: underline; text-underline-offset: 2px; }
+a.button:hover, a.button:focus,
+.panel-head a.button:hover, .stat:hover, .sw-item:hover, .sw-item:focus,
+.side-nav a:hover, .logo:hover, .switcher:hover, .hit:hover { text-decoration: none; }
 h1 { font-size: 22px; font-weight: 600; margin: 0; letter-spacing: -0.01em; }
 h2 { font-size: 13px; font-weight: 600; margin: 0; letter-spacing: 0.02em; text-transform: uppercase; color: var(--muted); }
 .mono, pre, code { font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font-size: 12px; }
@@ -166,15 +171,31 @@ table.tiny th, table.tiny td { padding: 4px 8px; font-size: 12px; }
 .facts { display: grid; grid-template-columns: 92px 1fr; gap: 5px 12px; margin: 0; }
 .facts dt { color: var(--muted); }
 .facts dd { margin: 0; }
-.button {
-  display: inline-block; padding: 6px 11px; border-radius: 7px; font: inherit;
-  background: var(--panel2); color: var(--ink); border: 1px solid var(--line2); cursor: pointer;
+/* Buttons are the same shape whether they are <a>, <button> or <input>: one base rule, and
+   `primary`/`ghost` modifiers that work on both. Icons sit inside with a 6px gap. */
+button, .button {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 6px 11px; border-radius: 7px; font: inherit;
+  background: var(--panel2); color: var(--ink); border: 1px solid var(--line2);
+  cursor: pointer; text-decoration: none; white-space: nowrap;
 }
-.button:hover { border-color: #3a3a41; text-decoration: none; }
-.button.primary { background: #ededef; color: #0a0a0b; border-color: #ededef; font-weight: 600; }
-.button.ghost { background: transparent; }
+button:hover, .button:hover { border-color: #3a3a41; text-decoration: none; }
+button.primary, .button.primary {
+  background: #ededef; color: #0a0a0b; border-color: #ededef; font-weight: 600;
+}
+button.ghost, .button.ghost { background: transparent; }
+.ico { flex: none; width: 14px; height: 14px; }
+button.link .ico, .button .ico, .help .ico { opacity: .9; }
 button.link { background: none; border: 0; padding: 0; color: var(--muted); cursor: pointer; font: inherit; }
 button.link:hover { color: var(--ink); }
+.help {
+  display: inline-flex; align-items: center; gap: 5px;
+  color: var(--muted); font-size: 12px; cursor: pointer;
+}
+.help:hover { color: var(--ink); }
+.dialog-x { padding: 0; }
+table.hosts th, table.hosts td { white-space: nowrap; }
+table.hosts td:first-child { white-space: normal; }
 form.inline, .inline { display: inline; }
 label { display: block; color: var(--muted); margin-bottom: 10px; }
 input, select, textarea {

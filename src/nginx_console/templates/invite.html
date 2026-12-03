@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "_icons.html" import ico %}
 {% block title %}invite · nginx-console{% endblock %}
 {% block content %}
 <section class="card narrow">
@@ -8,13 +9,13 @@
     <form method="post" action="/invite/{{ token }}" class="stack">
       <label>choose a password (12 characters or more) <input name="password" type="password" required></label>
       <label>repeat it <input name="password_confirm" type="password" required></label>
-      <button class="primary">set password</button>
+      <button class="button primary">{{ ico('key') }}Set Password</button>
     </form>
   {% else %}
     <p>Scan this with your authenticator app, then use its codes for changes.</p>
     <div class="qr">{{ qr|safe }}</div>
     <p class="hint mono">{{ secret }}</p>
-    <p><a class="button" href="/login">go to sign in</a></p>
+    <p><a class="button" href="/login">{{ ico('log-in') }}Go to Sign In</a></p>
   {% endif %}
 </section>
 {% endblock %}

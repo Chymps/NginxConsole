@@ -378,3 +378,63 @@ at the root. Four deviations from `DESIGN.md`, all of them recorded there too:
 starting under systemd, `migrate` against the real Postgres, the helper's `sudo -n` path, and the
 service answering behind nginx. Those are exactly phase 6's first four steps, which is why phase 6 is
 still marked host-only.
+## Overview: hosts as a table, and buttons that look like buttons (2026-12-03)
+
+Five requests, and two bugs found while testing them.
+
+**Hosts is a table.** Seven columns — host, nginx, sites, certificates, next expiry, queue, last
+seen — with each host's state as tags on its name (`never checked in`, `stale`, `config drift`,
+`inventory failed`, `nginx -t fails`). The queue column is new and needed a query
+(`jobs.queue_by_host`): it is the only place the overview can show work waiting on a host whose
+console is down, since that host's row is otherwise just a timestamp. `viewmodel.load` attaches the
+counts to the cards, and a host that has never published still shows its queue.
+
+**A help icon explains the table, including why there is no "add host".** It says what the two
+halves of a row are — the roster from `config.json`, and the last inventory that host published —
+that every instance publishes only its own row and can read everyone's, and why adding a host is
+not a browser action: the roster is also the apply-target list, a change queues one job per host,
+and each instance claims only jobs for its own `host_id`; a host added here could be a machine that
+never claims the work, and any deployment that merely pointed at this database would start
+receiving jobs. It ends with the operator's command (`sudoedit` + restart). `?help=hosts` renders the
+dialog open, so the link works with JS off, the same way `?rename=` does.
+
+**"one host only" now says which host.** Built from a new `SiteView.missing_hosts`: configured hosts
+that are *reporting* but do not have the site. Two consequences worth knowing: a single-host cluster
+(`dev`) no longer tags every site, and a host that has published nothing does not either — its own row
+says `never checked in`, and repeating that on twenty cards would bury the real findings. The old
+behaviour came from `on_both_hosts` being `len(site.hosts) > 1`.
+
+**Buttons are title case, with an icon.** Add Site, Sign Out, Open, Clear, Open Job, Apply on Every
+Host, Add Server Block, Add Names, Issue Certificate, Cancel, Preview, Preview and Issue, Create
+Invite, Reset Access, Enable/Disable, Set Password, Sign In, Go to Sign In, Overview, Close. The icons
+are inline `<svg>` in `templates/_icons.html` — `currentColor` stroke, no sprite, no icon font, no
+inline `style`, so the CSP does not move. Writing them turned up a real defect: `<button
+class="primary">` had **no styling at all**, because `.button.primary` only matched elements carrying
+`.button` — so the apply button and every dialog's submit were browser defaults sitting next to
+styled `a.button`s. One base rule now covers `button, .button`.
+
+**Clickable text underlines on hover**, except the chrome that already has its own hover affordance:
+`a.button`, the switcher, nav rows, the stat tiles, search hits and the logo.
+
+**Two bugs found on the way.**
+
+- **`add-names` was broken on every site whose file still ends in `.conf`.** The console validated the
+  site argument as a *domain*, so `promocue.planckly.com.conf` came back 422 with "…is not under
+  planckly.com" — on exactly the files the rename hint exists for. `check_site` now validates it as a
+  file name (no separators, no leading `-`, no `..`) and leaves the resolution to the helper, which
+  already matches the primary, one of the names, the file stem, or the stem minus its suffix. The same
+  fix applies to `add-block` and `issue-cert`; a *block* is still validated as a domain, because a
+  block is named after its primary.
+- **The smoke trusted "the first site link".** That was `/sites/new` half the time and a hand-written
+  file the rest of it, so it now picks the first site whose page really offers add-names. Its
+  apply-readiness checks also grepped for the old lower-case label in four places — the label lives in
+  one constant now, and the run asserts the title-case text.
+
+Dev only: the fake root's certificate dates are now relative to today (89/55/17/63/−40 days) so the
+overview keeps showing one healthy, one expiring and one expired certificate instead of ageing into
+"everything expired" in 2027.
+
+Evidence: 230 tests (11 new), `ruff` clean, `dev/smoke.py` green over the whole walk. Smoke now
+asserts the seven host columns, the help trigger and dialog plus the server-side `?help=hosts` open,
+the shared `button, .button` rule, the hover-underline rule and its button exception, the title-case
+labels (and the absence of the old ones), and that icons are present per page.

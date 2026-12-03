@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 {% block title %}overview · nginx-console{% endblock %}
 {% from "_rename.html" import rename_icon, rename_dialog %}
+{% from "_icons.html" import ico %}
 {% block content %}
 <div class="page-head">
   <h1>Overview</h1>
@@ -23,7 +24,7 @@
   <h2>Sites</h2>
   <form class="inline-filter" method="get" action="/">
     <input name="site" value="{{ site_query }}" placeholder="filter sites and their domains…">
-    {% if site_query %}<a class="button ghost" href="/">clear</a>{% endif %}
+    {% if site_query %}<a class="button ghost" href="/">{{ ico('x') }}Clear</a>{% endif %}
   </form>
 </div>
 
@@ -50,7 +51,7 @@
     <footer>
       <span class="muted small">{{ site.managed_blocks|length }} block{{ '' if site.managed_blocks|length == 1 else 's' }}
         · {{ site.hosts|join(', ') }}</span>
-      <a class="button ghost" href="/sites/{{ site.key }}">open</a>
+      <a class="button ghost" href="/sites/{{ site.key }}">{{ ico('arrow') }}Open</a>
     </footer>
   </article>
   {% endfor %}
@@ -63,7 +64,7 @@
   <h2>Domains</h2>
   <form class="inline-filter" method="get" action="/">
     <input name="domain" value="{{ domain_query }}" placeholder="filter domains…">
-    {% if domain_query %}<a class="button ghost" href="/">clear</a>{% endif %}
+    {% if domain_query %}<a class="button ghost" href="/">{{ ico('x') }}Clear</a>{% endif %}
   </form>
 </div>
 
@@ -89,25 +90,101 @@
   {% endif %}
 </section>
 
-<div class="panel-head section-head"><h2>Hosts</h2></div>
+<div class="panel-head section-head">
+  <h2>Hosts</h2>
+  <a class="help" href="/?help=hosts" data-dialog="hosts-help">
+    {{ ico('help') }}What is this?
+  </a>
+</div>
 <section class="panel">
-  {% for card in model.cards %}
-  <div class="host-row">
-    <div>
-      <b>{{ card.host }}</b>
-      {% if card.seen %}
-        <span class="tag {{ 'bad' if not card.nginx.test_ok else '' }}">nginx {{ card.nginx.version or '?' }}</span>
+  <table class="hosts">
+    <tr>
+      <th>host</th><th>nginx</th><th>sites</th><th>certificates</th><th>next expiry</th>
+      <th>queue</th><th>last seen</th>
+    </tr>
+    {% for card in model.cards %}
+    <tr>
+      <td>
+        <b class="mono">{{ card.host }}</b>
+        {% if not card.seen %}<span class="tag bad">never checked in</span>{% endif %}
         {% if card.stale %}<span class="tag warn">stale</span>{% endif %}
         {% if card.drift %}<span class="tag warn">config drift</span>{% endif %}
+        {% if card.seen and not card.ok %}<span class="tag bad">inventory failed</span>{% endif %}
+      </td>
+      {% if card.seen %}
+      <td class="mono">{{ card.nginx.version or '?' }}
+        {% if card.nginx.test_ok is defined and not card.nginx.test_ok %}<span class="tag bad">nginx -t fails</span>{% endif %}
+      </td>
+      <td>{{ card.sites }}</td>
+      <td>{{ card.certs }}</td>
+      <td class="{{ 'bad' if card.soonest_days is not none and card.soonest_days < 0 else ('warn' if card.soonest_days is not none and card.soonest_days < 30 else '') }}">
+        {{ (card.soonest_days ~ 'd') if card.soonest_days is not none else '—' }}</td>
       {% else %}
-        <span class="tag bad">no inventory</span>
+      <td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td>
       {% endif %}
-    </div>
-    {% if card.seen %}
-    <div class="muted small">{{ card.sites }} sites · {{ card.certs }} certs · seen {{ card.age_s|age }}</div>
-    {% endif %}
-  </div>
-  {% endfor %}
+      <td>
+        {% if card.running %}{{ card.running }} running{% if card.queued %} · {{ card.queued }} queued{% endif %}
+        {% elif card.queued %}{{ card.queued }} queued
+        {% else %}<span class="muted">—</span>{% endif %}
+      </td>
+      <td>{% if card.seen %}{{ card.age_s|age }}{% else %}<span class="muted">never</span>{% endif %}</td>
+    </tr>
+    {% endfor %}
+  </table>
+  <p class="muted small">A row is a host in this console's roster from <span class="mono">config.json</span>,
+    filled in by the last inventory that host published. It is not a list this page can add to.</p>
 </section>
+
+<dialog id="hosts-help"{{ ' open' if open_help == 'hosts' else '' }}>
+  <div class="dialog-head">
+    <h2>Hosts</h2>
+    <button type="button" class="dialog-x" data-close aria-label="close">×</button>
+  </div>
+  <div class="dialog-body">
+    <p>One row per host in this console's cluster. Two separate things meet in that table:</p>
+    <dl class="facts">
+      <dt>the roster</dt>
+      <dd>the <span class="mono">hosts</span> array in <span class="mono">config.json</span> — it decides
+        which machines this console will send work to, and it is the same on every host.</dd>
+      <dt>the evidence</dt>
+      <dd>the last inventory that host published into the shared database: nginx version, how many
+        sites and certificates it has, and when it last checked in.</dd>
+    </dl>
+    <p>Each host runs its own copy of this console. Every copy knows only its own
+      <span class="mono">host_id</span>, publishes only its own row, and can read everyone's — which is
+      why one login shows both.</p>
+
+    <h3 class="dlg-h">Why can't I add a host here?</h3>
+    <p>Because the roster is also the list of machines that may receive work. A change queues one job
+      per selected host, and each console instance runs only the jobs addressed to its own
+      <span class="mono">host_id</span>. A host added from the browser would be a machine that may never
+      claim them — its job would sit in <span class="mono">queued</span> for ever — and any deployment
+      that merely pointed at this database would start receiving production work.</p>
+    <p>So adding a host is an operator edit on both machines, in a root-owned file:</p>
+    <pre>sudoedit /etc/nginx-console/config.json   # hosts: ["api01", "api02"]
+sudo systemctl restart nginx-console</pre>
+    <p class="muted small">The roster must match on every host, otherwise the row says
+      <b>config drift</b>.</p>
+
+    <h3 class="dlg-h">Reading the columns</h3>
+    <dl class="facts">
+      <dt>never checked in</dt>
+      <dd>the roster names it, but nothing has ever published from it — its console is not running, or
+        cannot reach the database. Not the same as "no such host".</dd>
+      <dt>stale</dt>
+      <dd>no inventory for longer than 3 × the snapshot interval (15 minutes by default). The numbers
+        beside it are from that older snapshot.</dd>
+      <dt>queue</dt>
+      <dd>jobs waiting for that host that have not started. They only start when that host's console
+        claims them, so a growing queue next to a stale row is a host problem, not a stuck job.</dd>
+      <dt>next expiry</dt>
+      <dd>the soonest certificate expiry on that host; amber under 30 days, red once expired.</dd>
+    </dl>
+  </div>
+  <div class="dialog-foot">
+    <button type="button" class="button" data-close>{{ ico('x') }}Close</button>
+  </div>
+</dialog>
+
 {% for site in sites %}{{ rename_dialog(site, open_rename) }}{% endfor %}
 {% endblock %}

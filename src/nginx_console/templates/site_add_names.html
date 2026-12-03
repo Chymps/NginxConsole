@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "_icons.html" import ico %}
 {% block title %}add names · nginx-console{% endblock %}
 {% block content %}
 <section class="card">
@@ -17,7 +18,7 @@
       <legend>apply on</legend>
       {% for h in hosts %}<label class="check"><input type="checkbox" name="host_{{ h }}" checked> {{ h }}</label>{% endfor %}
     </fieldset>
-    <button class="primary">preview</button>
+    <button class="button primary">{{ ico('eye') }}Preview</button>
   </form>
 </section>
 {% endblock %}
