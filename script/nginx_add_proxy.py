@@ -335,6 +335,28 @@ class Site:
         self.managed = MARKER_LEGACY in self.raw
         self.header = self._parse_header()
         self.servers = self._parse_servers()
+        self.file_header_end = self._file_header_end()
+
+    def _file_header_end(self) -> int:
+        """Byte offset just after `# managed-by:` and `# site:`.
+
+        The first block's own header starts here; without this, replacing that block
+        would also delete the file header and the file would stop being `managed`.
+        """
+        offset = 0
+        saw_marker = saw_site = False
+        for line in self.raw.splitlines(keepends=True):
+            stripped = line.strip()
+            if stripped.startswith("# managed-by:") and not saw_site:
+                saw_marker = True
+                offset += len(line)
+                continue
+            if stripped.startswith("# site:") and saw_marker and not saw_site:
+                saw_site = True
+                offset += len(line)
+                continue
+            break
+        return offset
 
     def _parse_header(self) -> dict[str, str]:
         info: dict[str, str] = {}
@@ -487,7 +509,7 @@ class Site:
                 "index": index,
                 "start": start,
                 "end": end,
-                "header_start": previous,
+                "header_start": self.file_header_end if index == 0 else previous,
             })
             previous = end
         return out

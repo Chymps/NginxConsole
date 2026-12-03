@@ -168,3 +168,33 @@ def test_add_block_rolls_back_when_nginx_rejects_it(env):
     assert result.rc == 5, result
     assert open(env.site("app.planckly.com"), encoding="utf-8").read() == before
     assert result.json["archived"] and os.path.isfile(result.json["archived"])
+
+def test_add_names_on_the_first_block_keeps_the_file_header(env):
+    """Regression: splicing block 0 from offset 0 used to delete `# site:` too."""
+    make_site(env, names=("app.planckly.com",))
+    env.register("api.app.planckly.com")
+    result = env.run("add-names", "app.planckly.com", "api.app.planckly.com",
+                     "--block", "app.planckly.com", "--json")
+    assert result.rc == 0, result
+    text = open(env.site("app.planckly.com"), encoding="utf-8").read()
+    assert text.startswith("# managed-by: nginx-add-proxy\n# site: app.planckly.com\n"), text[:120]
+    assert text.count("server {") == 1
+
+    payload = env.run("inventory", "--json").json
+    site = [row for row in payload["sites"] if row["file"] == "app.planckly.com.conf"][0]
+    assert site["managed"] is True, "the file stopped looking managed after an edit"
+    assert site["managed_info"]["blocks"][0]["names"] == ["app.planckly.com",
+                                                          "api.app.planckly.com"]
+
+
+def test_add_block_after_a_splice_still_sees_a_managed_file(env):
+    make_site(env)
+    env.register("api.app.planckly.com")
+    env.run("add-names", "app.planckly.com", "api.app.planckly.com", "--block",
+            "app.planckly.com", "--json")
+    env.register("shop.planckly.com")
+    result = env.run("add-block", "app.planckly.com", "shop.planckly.com", "9090", "--json")
+    assert result.rc == 0, result
+    text = open(env.site("app.planckly.com"), encoding="utf-8").read()
+    assert text.startswith("# managed-by: nginx-add-proxy\n# site: app.planckly.com\n")
+    assert text.count("server {") == 2

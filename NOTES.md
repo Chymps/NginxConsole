@@ -157,3 +157,13 @@ Design notes:
   that certificate; plus a separate "what nginx reads" section with the raw blocks per host.
 
 Still CLI-only, by design: removing a name, deleting a block, deleting a site, deleting a certificate.
+## Fixed after the live review (2026-12-03)
+
+- **Splicing block 0 deleted the file header.** `add-names` on the first block replaced the
+  file from byte 0, which removed `# managed-by:` and `# site:` — the file then reported as
+  `not_managed`, and every later edit refused it. `Site.file_header_end` now marks where the
+  file header ends and the first block's header begins; two regression tests cover it
+  (`test_add_names_on_the_first_block_keeps_the_file_header`, `..._after_a_splice_...`).
+- The `dev/fake-root` is kept across restarts for interactive review: start with
+  `NGINX_CONSOLE_KEEP_FAKE=1`. Without it the harness rebuilds the tree, which is what the
+  automated smoke wants but what makes a hand-built demo vanish.
