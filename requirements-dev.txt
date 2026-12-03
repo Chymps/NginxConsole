@@ -1,0 +1,12 @@
+# Development-only dependencies. The runtime set lives in deploy/requirements.in (and is
+# hash-locked in deploy/requirements.lock); nothing here is installed on a host.
+#
+#   .venv\Scripts\python.exe -m pip install -r requirements-dev.txt
+#
+# pytest-xdist is what makes the loop bearable: the helper suite is 80 tests that each spawn the
+# real helper against a fake root, so it is ~72 s serially and ~13 s with `-n auto`.
+httpx==0.28.1          # dev/smoke.py and the HTTP-level tests
+pytest==8.3.4
+pytest-asyncio==0.25.0
+pytest-xdist==3.8.0
+ruff==0.8.6

@@ -5,9 +5,17 @@ helper is executed directly (config `helper_sudo: false`) against `dev/fake-root
 the stub binaries from `tests/helper/stub.py` standing in for certbot, nginx, systemctl,
 openssl, curl and dig.
 
-    .venv\\Scripts\\python.exe dev/devserver.py
+    .venv\\Scripts\\python.exe -u dev/devserver.py               # reloads when src/ changes
+    .venv\\Scripts\\python.exe -u dev/devserver.py --no-reload   # a server that stays put
 
 Then open http://127.0.0.1:9100 and sign in as `admin` / `dev-password-123`.
+
+Reloading is on by default and watches **src/ only**: a route, the viewmodel or the inventory
+restarts the process (the reloaded child imports `dev/reload_app.py`), while templates, CSS and
+`app.js` are read from disk per request and need none. Watching the whole repo would be wrong —
+the fake root lives inside it and the helper writes all over it, so every job would restart the
+server mid-run. The one-time setup (fake root, migrations, dev users, stub environment) happens
+before the reloader starts and is not repeated.
 """
 from __future__ import annotations
 
@@ -248,6 +256,7 @@ def await_exists(cur) -> bool:
 
 
 def main() -> int:
+    reload = "--no-reload" not in sys.argv[1:]
     if sys.platform == "win32":
         # psycopg async connections cannot run on the Proactor loop (development only)
         import asyncio
@@ -275,8 +284,18 @@ def main() -> int:
   totp      %s  (add it to any authenticator; codes are also printed below)
   config    %s
   fake root %s
-""" % (DEV_PASSWORD, DEV_PASSWORD, DEV_TOTP, CONFIG, FAKE))
-    uvicorn.run(create_app(config), host="127.0.0.1", port=9100, log_level="info")
+  reload    %s
+""" % (DEV_PASSWORD, DEV_PASSWORD, DEV_TOTP, CONFIG, FAKE,
+       "on (src/ only; --no-reload to stop)" if reload else "off"))
+    if reload:
+        # The reloader needs an import string, not an app object; dev/reload_app.py builds it
+        # from the config this process has already exported. Only src/ is watched: the fake
+        # root lives in the repo and the helper writes all over it, which would restart the
+        # server on every job.
+        uvicorn.run("reload_app:app", app_dir=str(ROOT / "dev"), host="127.0.0.1", port=9100,
+                    log_level="info", reload=True, reload_dirs=[str(ROOT / "src")])
+    else:
+        uvicorn.run(create_app(config), host="127.0.0.1", port=9100, log_level="info")
     return 0
 
 

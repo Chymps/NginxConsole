@@ -442,16 +442,16 @@ labels (and the absence of the old ones), and that icons are present per page.
 
 Asked to stop running the whole suite on every change. Measured on this machine (16 cores):
 
-| target | time |
-|---|---|
-| `node tests/app/app_js.test.mjs` | 0.1 s |
-| `pytest -q tests/app/test_validate.py` | 0.6 s |
-| `pytest -q tests/app` (70 tests) | 0.9 s |
-| `pytest -q tests/deploy` (33 tests) | ~2 s |
-| `ruff check .` | 0.0 s |
-| `pytest -q tests/helper` (80 tests) | 72 s |
-| whole suite (230 tests) | 71 s |
-| `dev/smoke.py` | ~90 s (it polls and sleeps on purpose) |
+| target | serial | `-n auto` |
+|---|---|---|
+| `node tests/app/app_js.test.mjs` | 0.1 s | — |
+| `pytest -q tests/app/test_validate.py` | 0.6 s | — |
+| `pytest -q tests/app` (70 tests) | 0.9 s | — |
+| `pytest -q tests/deploy` (33 tests) | ~2 s | — |
+| `ruff check .` | 0.0 s | — |
+| `pytest -q tests/helper` (80 tests) | 72 s | **13.5 s** |
+| whole suite (230 tests) | 71 s | **15.1 s** |
+| `dev/smoke.py` | ~90 s (it polls and sleeps on purpose) | — |
 
 The helper suite is the whole cost: 80 tests that each build a fake root and run the real helper
 with stub `certbot`/`openssl`/`curl`/`dig`, so every one is a process spawn. The browser-side
@@ -464,18 +464,31 @@ the end of a batch, before the commit.**
 | if the change touches | run |
 |---|---|
 | a route, viewmodel, template, CSS or `app.js` | `pytest tests/app` + `node tests/app/app_js.test.mjs` |
-| `script/nginx_add_proxy.py` | `pytest tests/helper` (the slow one — batch those edits) |
+| `script/nginx_add_proxy.py` | `pytest -q -n auto tests/helper` |
 | `deploy/` | `pytest tests/deploy` |
-| anything user-visible, before a commit | `dev/smoke.py`, after restarting the dev server |
+| anything user-visible, before a commit | `dev/smoke.py` |
 
-Two things that would still help, neither applied yet:
+Both things that were left open are now in:
 
-- **`pytest-xdist`** (`pip install pytest-xdist`, dev-only) with `-n auto`: the helper tests are
-  independent processes, so on 16 cores the 72 s should come down to roughly the slowest test plus
-  scheduling. Not installed, because adding a dev dependency is the user's call.
-- **The dev server restart** costs ~10 s every time Python changes, because `dev/devserver.py`
-  builds the app object itself. `uvicorn --reload` needs an import string instead, so it is a
-  small refactor of the harness rather than a flag.
+- **`pytest-xdist`**, pinned in the new `requirements-dev.txt` with the rest of the dev tooling.
+  `-n auto` takes the helper suite from 72 s to 13.5 s and the whole suite to 15.1 s, which makes
+  running everything at the end of a batch cheap. All 230 pass in parallel — these tests were
+  already isolated by `tmp_path`, and none of them share the fixed fake root under `tests/`.
+- **The dev server reloads itself.** `devserver.py` now starts uvicorn against
+  `dev/reload_app.py` with `reload_dirs=["src"]`, so a route or viewmodel edit is picked up in a
+  second or two and only the one-time setup (fake root, migrations, dev users) is skipped. `src/`
+  only, deliberately: the fake root is inside the repo and the helper writes all over it, so
+  watching the whole tree would restart the server on every job. `--no-reload` still gives a
+  server that stays put.
+  - The reloaded child is a fresh process that imports `dev/reload_app.py` and never runs `main()`,
+    so the Windows `WindowsSelectorEventLoopPolicy` had to move into that module — without it the
+    child came up on the Proactor loop and psycopg refused to connect, which looked like "the
+    reload killed the server".
+  - Run it detached and unbuffered: `.venv\Scripts\python.exe -u dev\devserver.py`, started with
+    `Start-Process … -RedirectStandardOutput $env:TEMP\nginx-console-dev.log`. As a child of this
+    harness's background jobs, the server died at the first reload (the job exited the moment the
+    reloader restarted its child); as a detached process it survives, and `-u` means the log has
+    the current line rather than a buffered one.
 ## Overview: every domain, filtered in the browser, soonest expiry first (2026-12-03)
 
 - **The 60-row cap is gone.** The overview renders every domain the two hosts know about; the old
