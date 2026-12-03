@@ -536,8 +536,13 @@ def sites(ctx: Context) -> list[Site]:
         real = os.path.realpath(path)
         if not os.path.isfile(real):
             continue
+        # edit the sites-available file; the enabled entry may be a symlink (hosts) or a
+        # hard link/copy (development), and `include sites-enabled/*` does not care
+        available = os.path.join(ctx.sites_available, os.path.basename(path))
+        if not os.path.isfile(available):
+            available = real
         try:
-            found[real] = Site(real, enabled=True)
+            found[available] = Site(available, enabled=True)
         except OSError:
             continue
     return list(found.values())
@@ -549,7 +554,8 @@ def managed_sites(ctx: Context) -> list[Site]:
 
 def find_site(ctx: Context, key: str) -> Site:
     for site in sites(ctx):
-        if site.primary == key or key in site.names or os.path.basename(site.path) == key + ".conf":
+        stem = os.path.basename(site.path)
+        if site.primary == key or key in site.names or stem == key or stem.rsplit(".", 1)[0] == key:
             if not site.managed:
                 raise Fail(EXIT_CONFLICT, "not_managed",
                            "%s is not a managed site — this tool will not edit it" % site.path)
@@ -863,15 +869,20 @@ def _stamp() -> str:
     return time.strftime("%Y%m%d%H%M%S")
 
 
-def enable(ctx: Context, primary: str) -> None:
-    """Symlink sites-enabled/<primary>.conf, as the bash tool does.
+def enable(ctx: Context, link_name: str, target: str) -> None:
+    """Symlink sites-enabled/<link_name> to `target`, keeping whatever name the file has.
+
+    `include sites-enabled/*` loads every entry regardless of extension, so the link
+    name is the file's own name — never a `primary + ".conf"` guess — and the suffix is
+    only our creation convention, not a requirement.
 
     Falls back to a hard link, then to a copy, only where symlinks are unavailable
     (a Windows development box) — on the hosts this is always a symlink.
     """
     os.makedirs(ctx.sites_enabled, exist_ok=True)
-    link = ctx.enabled_path(primary)
-    target = ctx.site_path(primary)
+    link = os.path.join(ctx.sites_enabled, link_name)
+    if os.path.abspath(link) == os.path.abspath(target):
+        return  # already the file itself (a hard-linked development tree)
     if os.path.islink(link) or os.path.exists(link):
         os.unlink(link)
     try:
@@ -883,8 +894,8 @@ def enable(ctx: Context, primary: str) -> None:
             shutil.copy2(target, link)
 
 
-def disable(ctx: Context, primary: str) -> None:
-    link = ctx.enabled_path(primary)
+def disable(ctx: Context, link_name: str) -> None:
+    link = os.path.join(ctx.sites_enabled, link_name)
     if os.path.islink(link) or os.path.exists(link):
         os.unlink(link)
 
@@ -967,11 +978,16 @@ def reload_nginx(ctx: Context) -> dict:
     return {"ok": proc.returncode == 0, "output": output}
 
 
-def apply_file(ctx: Context, result: dict, *, primary: str, content: str, previous: str | None) -> None:
-    """Write the vhost and pass it through the nginx -t gate, rolling back on failure."""
-    path = ctx.site_path(primary)
+def apply_file(ctx: Context, result: dict, *, path: str, content: str,
+               previous: str | None) -> None:
+    """Write the vhost and pass it through the nginx -t gate, rolling back on failure.
+
+    `path` is the file that was actually read: a managed file may be named anything that
+    `include sites-enabled/*` picks up, so nothing here may rebuild the path from a name.
+    """
+    link_name = os.path.basename(path)
     write_atomic(path, content)
-    enable(ctx, primary)
+    enable(ctx, link_name, path)
     test = nginx_test(ctx)
     result["nginx_test"] = test
     if test["ok"]:
@@ -988,10 +1004,10 @@ def apply_file(ctx: Context, result: dict, *, primary: str, content: str, previo
     os.makedirs(ctx.archive_dir, exist_ok=True)
     archived = os.path.join(ctx.archive_dir, "failed-%s-%s" % (_stamp(), os.path.basename(path)))
     shutil.move(path, archived)
-    disable(ctx, primary)
+    disable(ctx, link_name)
     if previous is not None:
         write_atomic(path, previous)
-        enable(ctx, primary)
+        enable(ctx, link_name, path)
     result["archived"] = archived
     result["applied"] = False
     raise Fail(EXIT_NGINX_TEST, "nginx_test_failed",
@@ -1064,7 +1080,7 @@ def action_add(ctx: Context, args: argparse.Namespace, log: Log) -> dict:
             names, host, port, body, cert, key, primary)])
         result["vhost"]["diff"] = content
 
-    apply_file(ctx, result, primary=primary, content=content, previous=None)
+    apply_file(ctx, result, path=ctx.site_path(primary), content=content, previous=None)
     log("wrote %s" % ctx.site_path(primary))
     result["probes"] = [probe(ctx, name) for name in names]
     for item in result["probes"]:
@@ -1184,7 +1200,7 @@ def action_add_names(ctx: Context, args: argparse.Namespace, log: Log) -> dict:
                                cert_name=cert_name)
         new_raw = _splice(site, block, content)
 
-    apply_file(ctx, result, primary=site.primary, content=new_raw, previous=site.raw)
+    apply_file(ctx, result, path=site.path, content=new_raw, previous=site.raw)
     log("block %s now covers %s" % (block["block"], ", ".join(new_names)))
     result["probes"] = [probe(ctx, name) for name in new_names]
     for item in result["probes"]:
@@ -1258,7 +1274,7 @@ def action_add_block(ctx: Context, args: argparse.Namespace, log: Log) -> dict:
                                   max_body=body, cert=cert, key=key, cert_name=primary)
         new_raw = head + "\n\n" + block_text
 
-    apply_file(ctx, result, primary=site.primary, content=new_raw, previous=site.raw)
+    apply_file(ctx, result, path=site.path, content=new_raw, previous=site.raw)
     log("added block %s to %s" % (primary, site.path))
     result["probes"] = [probe(ctx, name) for name in names]
     for item in result["probes"]:

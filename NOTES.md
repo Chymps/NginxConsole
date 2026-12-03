@@ -183,3 +183,22 @@ Two bugs surfaced while doing this, both from the review:
   working and hid it. `ChangeRequest.from_args()` is now the only rebuild path (runner and apply both
   use it), with round-trip tests.
 - `add-names` on block 0 used to delete the file header (fixed in the previous commit).
+## The `.conf` suffix is a convention, not a rule (2026-12-03)
+
+`include /etc/nginx/sites-enabled/*;` loads **every** entry, extension or not — `planckly` is the proof,
+it has never had a suffix. Three places in the helper assumed otherwise and are fixed:
+
+- `sites()` now records the file **in `sites-available`** as the editable path, whatever the enabled
+  entry is (symlink on the hosts, hard link or copy on the dev box). Editing the enabled entry used to
+  break the link on Windows.
+- `enable()` takes the file's own name and refuses to unlink its own target, instead of rebuilding
+  `primary + ".conf"`.
+- `apply_file()` writes the path it was given; it no longer derives one from the site name — which would
+  have created a second `<primary>.conf` next to a renamed file and broken `nginx -t` on duplicate
+  `server_name`.
+- `find_site()` matches the file name with **or without** the suffix, so a renamed managed file stays
+  reachable by name.
+
+Two tests cover it: a managed file called `plain` is edited in place (no `plain.conf` appears), and a
+site can be looked up by either name. New files the helper creates still use `<primary>.conf`, which is
+the existing convention on these hosts.

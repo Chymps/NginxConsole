@@ -198,3 +198,36 @@ def test_add_block_after_a_splice_still_sees_a_managed_file(env):
     text = open(env.site("app.planckly.com"), encoding="utf-8").read()
     assert text.startswith("# managed-by: nginx-add-proxy\n# site: app.planckly.com\n")
     assert text.count("server {") == 2
+
+def test_a_managed_file_without_a_conf_suffix_is_edited_in_place(env):
+    """`include sites-enabled/*` loads any name — the suffix is only our convention."""
+    env.write_site("plain", env.managed_text("plain.planckly.com",
+                                             names=["plain.planckly.com"]),
+                   filename="plain")
+    env.add_cert("plain.planckly.com", ["plain.planckly.com"])
+    env.register("www.plain.planckly.com")
+
+    result = env.run("add-names", "plain.planckly.com", "www.plain.planckly.com",
+                     "--block", "plain.planckly.com", "--json")
+    assert result.rc == 0, result
+
+    assert os.path.isfile(os.path.join(env.nginx, "sites-available", "plain")), \
+        "the file must be edited where it lives"
+    assert not os.path.exists(os.path.join(env.nginx, "sites-available", "plain.conf")), \
+        "no second file may be created"
+    assert os.path.exists(os.path.join(env.nginx, "sites-enabled", "plain"))
+    text = open(os.path.join(env.nginx, "sites-available", "plain"), encoding="utf-8").read()
+    assert "server_name plain.planckly.com www.plain.planckly.com;" in text
+
+    payload = env.run("inventory", "--json").json
+    assert any(row["file"] == "plain" for row in payload["sites"])
+
+
+def test_a_file_can_be_looked_up_by_its_name_with_or_without_the_suffix(env):
+    env.write_site("plain", env.managed_text("plain.planckly.com",
+                                             names=["plain.planckly.com"]), filename="plain")
+    env.add_cert("plain.planckly.com", ["plain.planckly.com"])
+    env.register("a.plain.planckly.com", "b.plain.planckly.com")
+    assert env.run("add-names", "plain", "a.plain.planckly.com", "--json").rc in (0, 2)
+    assert env.run("add-names", "plain.planckly.com", "b.plain.planckly.com",
+                   "--block", "plain.planckly.com", "--json").rc == 0
