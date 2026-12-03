@@ -729,3 +729,22 @@ for the same code in the same way.
 Evidence: five harness checks (disabled at load, five digits not enough, six enough, non-digits
 stripped, clearing it disables again), all of which fail with only `domains.js` loaded; smoke asserts
 the review page carries `id="begin-submit"` and loads `otp.js`. 274 tests, `ruff` clean, smoke green.
+## The code field ate pasted codes (2026-12-03)
+
+Reported as "it isn't letting me enter letters or paste into it", and it was a real bug of mine:
+`maxlength="6"` truncated a pasted `594 046` to `594 04`, the digit stripper then left five digits,
+and the gate kept the button disabled — so a paste looked like it had been ignored. Many
+authenticators show the code with a space or a dash.
+
+- The field no longer truncates or rewrites what you type. It counts the **digits**, so `594046`,
+  `594 046` and `59-40-46` all enable the button, and the value is normalised to digits at submit.
+- If the field holds something that is not a code — the shared secret, a password — the button stays
+  disabled and a note appears saying so, instead of the field silently emptying. That was the other
+  half of the confusion: stripping non-digits made a pasted secret vanish.
+- The harness fixture grew a `hidden` property, because the DOM treats `hidden` as a boolean and the
+  shim was storing the empty string (a check was passing for the wrong reason until this surfaced).
+
+Evidence: ten harness checks — five digits not enough, pasted-with-space enough, submitted without the
+space, the secret refused *and explained*, typing a real code re-enables, clearing disables, dashes
+accepted — plus smoke asserting the note exists on the review page. 274 tests, `ruff` clean, smoke
+green.

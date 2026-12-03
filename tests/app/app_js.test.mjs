@@ -111,6 +111,9 @@ class El {
   get className() { return this.attrs.class || ""; }
   get open() { return "open" in this.attrs; }
   set open(value) { if (value) { this.attrs.open = ""; } else { delete this.attrs.open; } }
+  /* `hidden` is a boolean property in the DOM, not a string; fixtures rely on both directions. */
+  get hidden() { return "hidden" in this.attrs; }
+  set hidden(value) { if (value) { this.attrs.hidden = ""; } else { delete this.attrs.hidden; } }
 
   hasAttribute(name) { return name.toLowerCase() in this.attrs; }
   getAttribute(name) { const key = name.toLowerCase(); return key in this.attrs ? this.attrs[key] : null; }
@@ -283,8 +286,9 @@ for (let i = 0; i < 3; i += 1) {
 
 const otpInput = new El("input", { name: "totp", type: "text" });
 const otpSubmit = new El("button", { class: "button primary", type: "submit" });
+const otpNote = new El("p", { class: "hint otp-note", hidden: "" });
 const otpForm = new El("form", { method: "post", action: "/sites/new" })
-  .append(otpInput, otpSubmit);
+  .append(otpInput, otpNote, otpSubmit);
 
 /* ---------- run the real modules, in the order the pages load them ---------- */
 
@@ -425,18 +429,32 @@ otpInput.value = "12345";
 fire(otpInput, "input");
 check("…five digits is not enough", otpSubmit.disabled === true);
 
-otpInput.value = "123456";
+otpInput.value = "594 046";
 fire(otpInput, "input");
-check("…six digits enables the button", otpSubmit.disabled === false);
-
-otpInput.value = "12 34 56";
-fire(otpInput, "input");
-check("…and non-digits are stripped from the field", otpInput.value === "123456",
+check("…a code pasted with a space counts as six digits", otpSubmit.disabled === false,
   JSON.stringify(otpInput.value));
+check("…and the note stays quiet for a real code", otpNote.hidden === true);
+
+fire(otpForm, "submit");
+check("…and it is submitted without the space", otpInput.value === "594046",
+  JSON.stringify(otpInput.value));
+
+otpInput.value = "JBSWY3DPEHPK3PXP";
+fire(otpInput, "input");
+check("…the secret is not a code: the button stays disabled", otpSubmit.disabled === true);
+check("…and the page says why instead of silently ignoring it", otpNote.hidden === false);
+
+otpInput.value = "594046";
+fire(otpInput, "input");
+check("…typing a real code enables it again", otpSubmit.disabled === false);
 
 otpInput.value = "";
 fire(otpInput, "input");
 check("…clearing the field disables the button again", otpSubmit.disabled === true);
+
+otpInput.value = "59-40-46";
+fire(otpInput, "input");
+check("…dashes are fine too", otpSubmit.disabled === false);
 
 if (failures) {
   console.log("\napp.js: " + failures + " check(s) failed");

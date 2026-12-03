@@ -41,8 +41,9 @@
       <form method="post" action="/changes/{{ group }}/recheck" class="inline">
         {% if not stepped_up %}
         <label class="inline-code">code
-          <input name="totp" inputmode="numeric" autocomplete="one-time-code" maxlength="6">
+          <input name="totp" inputmode="numeric" autocomplete="one-time-code" data-otp="1">
         </label>
+        <span class="hint otp-note" hidden>six digits, spaces are fine</span>
         {% endif %}
         <button class="button primary" title="I have done it — start the change again">{{ ico('check') }}Done</button>
       </form>

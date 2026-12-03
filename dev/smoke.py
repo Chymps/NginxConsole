@@ -263,6 +263,8 @@ def main() -> int:
             "Begin Process must ask for a code, or say the window is open"
         assert 'id="begin-submit"' in review and "/static/js/otp.js" in review, \
             "the Begin button must be gated on the code"
+        assert 'class="hint otp-note"' in review, \
+            "the code field needs its explanation for a value that is not a code"
         print("    review: the file text, six pending steps, Begin Process with a code")
 
         run_page = wait_for_run(group)

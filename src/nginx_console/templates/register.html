@@ -27,7 +27,9 @@
     {% endfor %}
   </fieldset>
   {% if not stepped_up %}
-  <label>code <input name="totp" inputmode="numeric" autocomplete="one-time-code" maxlength="6"></label>
+  <label>code <input name="totp" inputmode="numeric" autocomplete="one-time-code" data-otp="1"></label>
+  <p class="hint otp-note" hidden>That is not six digits. A code is the 6 digits your authenticator
+    shows right now — spaces are fine, and the shared secret itself is not a code.</p>
   <p class="hint">A TOTP code is needed for the first change in each 20-minute window.</p>
   {% else %}
   <p class="muted">Inside the 20-minute window — no code needed.</p>
