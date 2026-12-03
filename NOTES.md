@@ -438,6 +438,44 @@ Evidence: 230 tests (11 new), `ruff` clean, `dev/smoke.py` green over the whole 
 asserts the seven host columns, the help trigger and dialog plus the server-side `?help=hosts` open,
 the shared `button, .button` rule, the hover-underline rule and its button exception, the title-case
 labels (and the absence of the old ones), and that icons are present per page.
+## Working loop: run the smallest thing that can fail (2026-12-03)
+
+Asked to stop running the whole suite on every change. Measured on this machine (16 cores):
+
+| target | time |
+|---|---|
+| `node tests/app/app_js.test.mjs` | 0.1 s |
+| `pytest -q tests/app/test_validate.py` | 0.6 s |
+| `pytest -q tests/app` (70 tests) | 0.9 s |
+| `pytest -q tests/deploy` (33 tests) | ~2 s |
+| `ruff check .` | 0.0 s |
+| `pytest -q tests/helper` (80 tests) | 72 s |
+| whole suite (230 tests) | 71 s |
+| `dev/smoke.py` | ~90 s (it polls and sleeps on purpose) |
+
+The helper suite is the whole cost: 80 tests that each build a fake root and run the real helper
+with stub `certbot`/`openssl`/`curl`/`dig`, so every one is a process spawn. The browser-side
+tests are 0.1 s, which is why splitting `app.js` into modules would not speed the loop up — it
+would only make the harness load modules instead of one file.
+
+**The rule: per edit, run the smallest target that can fail. Full suite + ruff + smoke once, at
+the end of a batch, before the commit.**
+
+| if the change touches | run |
+|---|---|
+| a route, viewmodel, template, CSS or `app.js` | `pytest tests/app` + `node tests/app/app_js.test.mjs` |
+| `script/nginx_add_proxy.py` | `pytest tests/helper` (the slow one — batch those edits) |
+| `deploy/` | `pytest tests/deploy` |
+| anything user-visible, before a commit | `dev/smoke.py`, after restarting the dev server |
+
+Two things that would still help, neither applied yet:
+
+- **`pytest-xdist`** (`pip install pytest-xdist`, dev-only) with `-n auto`: the helper tests are
+  independent processes, so on 16 cores the 72 s should come down to roughly the slowest test plus
+  scheduling. Not installed, because adding a dev dependency is the user's call.
+- **The dev server restart** costs ~10 s every time Python changes, because `dev/devserver.py`
+  builds the app object itself. `uvicorn --reload` needs an import string instead, so it is a
+  small refactor of the harness rather than a flag.
 ## Overview: every domain, filtered in the browser, soonest expiry first (2026-12-03)
 
 - **The 60-row cap is gone.** The overview renders every domain the two hosts know about; the old
