@@ -1,0 +1,31 @@
+{% extends "base.html" %}
+{% block title %}users · nginx-console{% endblock %}
+{% block content %}
+<h1>Users</h1>
+{% if message %}<p class="ok">{{ message }}</p>{% endif %}
+{% if invite %}<p class="ok mono">invite link: {{ invite }}</p>{% endif %}
+<table>
+  <tr><th>user</th><th>role</th><th>totp</th><th>last login</th><th>state</th><th></th></tr>
+  {% for row in rows %}
+  <tr>
+    <td>{{ row.username }}</td>
+    <td>{{ row.role }}</td>
+    <td>{{ 'enrolled' if row.enrolled else ('invited' if row.invited else '—') }}</td>
+    <td>{{ row.last_login_at|display(tz_mode) or '—' }}</td>
+    <td>{% if row.disabled %}<span class="pill bad">disabled</span>{% else %}<span class="pill ok">active</span>{% endif %}</td>
+    <td>
+      <form method="post" action="/users/{{ row.id }}/{{ 'enable' if row.disabled else 'disable' }}" class="inline"><button class="link">{{ 'enable' if row.disabled else 'disable' }}</button></form>
+      <form method="post" action="/users/{{ row.id }}/reset" class="inline"><button class="link">reset access</button></form>
+    </td>
+  </tr>
+  {% endfor %}
+</table>
+<section class="card">
+  <h2>Invite someone</h2>
+  <form method="post" action="/users/invite" class="row">
+    <label>username <input name="username" required></label>
+    <label>role <select name="role"><option>operator</option><option>admin</option></select></label>
+    <button class="primary">create invite</button>
+  </form>
+</section>
+{% endblock %}

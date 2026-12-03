@@ -1,0 +1,37 @@
+{% set tz = tz_mode %}
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}nginx-console{% endblock %}</title>
+  <link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand"><a href="/">nginx<span>console</span></a></div>
+  {% if principal %}
+  <nav>
+    <a href="/">overview</a>
+    <a href="/certs">certificates</a>
+    <a href="/sites">sites</a>
+    <a href="/jobs">jobs</a>
+    {% if principal.role == 'admin' %}<a href="/users">users</a><a href="/audit">audit</a>{% endif %}
+  </nav>
+  <div class="who">
+    <span class="pill">{{ principal.username }} · {{ principal.role }}</span>
+    <form method="post" action="/logout" class="inline">
+      <button class="link">sign out</button>
+    </form>
+  </div>
+  {% endif %}
+</header>
+<main>
+  {% block content %}{% endblock %}
+</main>
+<footer class="foot">
+  <span>{{ principal.username if principal else 'signed out' }}</span>
+  <span>times in {{ 'local' if tz == 'local' else 'UTC' }}{% if principal %} · <a href="/tz/{{ 'utc' if tz == 'local' else 'local' }}">switch</a>{% endif %}</span>
+</footer>
+</body>
+</html>

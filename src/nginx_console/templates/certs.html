@@ -1,0 +1,19 @@
+{% extends "base.html" %}
+{% block title %}certificates · nginx-console{% endblock %}
+{% block content %}
+<h1>Certificates</h1>
+<table>
+  <tr><th>host</th><th>lineage</th><th>names</th><th>expires</th><th>days</th><th>used by</th><th>flags</th></tr>
+  {% for row in rows %}
+  <tr class="{% if row.stale %}stale{% endif %}">
+    <td>{{ row.host }}</td>
+    <td class="mono">{{ row.cert.name }}</td>
+    <td class="wrap">{{ row.cert.names|join(', ') }}</td>
+    <td>{{ row.cert.not_after }}</td>
+    <td class="{% if row.cert.days_left is not none and row.cert.days_left < 0 %}bad{% elif row.cert.days_left is not none and row.cert.days_left < 30 %}warn{% endif %}">{{ row.cert.days_left }}</td>
+    <td class="wrap">{{ row.cert.used_by|join(', ') or '—' }}</td>
+    <td>{% for flag in row.flags %}<span class="pill warn">{{ flag }}</span> {% endfor %}</td>
+  </tr>
+  {% endfor %}
+</table>
+{% endblock %}

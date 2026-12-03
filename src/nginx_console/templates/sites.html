@@ -1,0 +1,28 @@
+{% extends "base.html" %}
+{% block title %}sites · nginx-console{% endblock %}
+{% block content %}
+<h1>Sites <a class="button primary" href="/sites/new">add a site</a></h1>
+<table>
+  <tr><th>host</th><th>file</th><th>names</th><th>upstream</th><th>cert</th><th></th></tr>
+  {% for row in rows %}
+  <tr>
+    <td>{{ row.host }}</td>
+    <td class="mono">{{ row.site.file }}{% if row.site.managed %} <span class="pill">managed</span>{% endif %}</td>
+    <td class="wrap">
+      {% if row.site.managed_info %}
+        {% for name in row.site.managed_info.names %}<span class="chip">{{ name }}</span>{% endfor %}
+      {% else %}
+        {% for server in row.site.servers %}{% for name in server.names %}<span class="chip dim">{{ name }}</span>{% endfor %}{% endfor %}
+      {% endif %}
+      {% for flag in row.flags %}<span class="pill warn">{{ flag }}</span>{% endfor %}
+    </td>
+    <td class="mono">
+      {% if row.site.managed_info %}{{ row.site.managed_info.upstream_host }}:{{ row.site.managed_info.upstream_port }}
+      {% else %}{% for server in row.site.servers %}{% if server.proxy_pass %}{{ server.proxy_pass }} {% endif %}{% endfor %}{% endif %}
+    </td>
+    <td class="mono">{{ row.site.managed_info.cert_name if row.site.managed_info else '—' }}</td>
+    <td>{% if row.site.managed %}<a class="button" href="/sites/{{ row.site.managed_info.site }}/add-names">add names</a>{% endif %}</td>
+  </tr>
+  {% endfor %}
+</table>
+{% endblock %}

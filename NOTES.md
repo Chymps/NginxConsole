@@ -1,0 +1,89 @@
+# NOTES — build log and deviations
+
+Written by the implementing agent. `DESIGN.md` is the specification; this file records where
+the code, the local setup or the task list diverged from it, and why.
+
+Status: phases 0–4 are implemented and runnable locally; phase 5 (packaging, units, runbook)
+and phase 6 (hosts) are not started. Nothing has been run against api01/api02.
+
+## How to run it locally
+
+Prerequisites: Docker (for a throwaway Postgres), the repo's `.venv`, no Python install needed
+on the machine — the DSH runtime's interpreter is used to create the venv.
+
+```powershell
+python -m venv .venv
+.venv\Scripts\python.exe -m pip install -e ".[dev]"
+
+docker run -d --name nc-dev-pg -e POSTGRES_PASSWORD=ncdev -e POSTGRES_DB=nginx_console ^
+    -p 55432:5432 postgres:17-alpine
+
+.venv\Scripts\python.exe dev\devserver.py        # builds dev/fake-root, migrates, seeds users
+```
+
+Then open <http://127.0.0.1:9100> and sign in as `admin` / `dev-password-123` (or
+`operator` / the same password). The TOTP secret for both users is `JBSWY3DPEHPK3PXP`; add it to
+any authenticator — a code is needed for the first change in each 20-minute window.
+
+`dev\smoke.py` walks the whole product over HTTP (login → preview → apply → add names → logout)
+and is the acceptance check used so far:
+
+```powershell
+.venv\Scripts\python.exe dev\smoke.py
+```
+
+`dev\fake-root\` is rebuilt on every start (set `NGINX_CONSOLE_KEEP_FAKE=1` to keep manual
+changes). `dev\lastjobs.py` prints the most recent jobs with their result, which is the fastest
+way to see what the helper actually did.
+
+## Deviations from DESIGN.md
+
+1. **No htmx.** `DESIGN.md` §6.1 lists a vendored `htmx.min.js`. Nothing needed it: the change
+   page polls itself with `<meta http-equiv="refresh">` while a job is queued or running, and the
+   job log uses `EventSource`. Both are CSP-clean without a third-party bundle. Reverting is
+   cheap if you want htmx for other pages.
+2. **`add-names` in the UI recovers less context.** When the form is opened for a site that is
+   not in any snapshot (for example right after a restart), it answers 404 rather than guessing.
+3. **Session cookie on the dev server.** `__Host-nc_session` requires `Secure`, which browsers
+   only honour over https or `localhost`. The dev server runs on plain `http://127.0.0.1:9100`,
+   so the cookie is named `nc_session` and not flagged Secure *when `base_url` is http*. On the
+   hosts `base_url` is https and the `__Host-` cookie is used exactly as specified.
+4. **The helper is invoked through an interpreter in development.** `config.helper` may carry
+   arguments (`"<python>" "<script>"`), split like a shell would. On the hosts it is the single
+   path `/usr/local/sbin/nginx-add-proxy`. This exists only because a shebang script cannot be
+   executed directly on Windows.
+5. **`helper.run` uses threads, not `asyncio.create_subprocess_exec`.** The dev box runs the
+   Selector event loop (psycopg needs it on Windows) and that loop cannot start subprocesses
+   there. Behaviour on the hosts is the same: stream stderr line by line, parse stdout, SIGTERM
+   on timeout.
+6. **Windowless certificate decision in `add`.** The helper prefers an existing lineage whose
+   SANs cover *every* name (`reuse`), then refuses a lineage named after the primary that does
+   not cover them (`lineage_conflict`). That is §5.5 as written; noted here because the bash tool
+   reused per single name and would happily point at a certificate that covers only one of them.
+
+## Things the specification got wrong (fixed in DESIGN.md, recorded here)
+
+- §5.3 said a site has an HTTP→HTTPS block **and** an HTTPS block. The bash template renders one
+  HTTPS block only; the port is byte-compatible with it (`tests/helper/golden/legacy-single.conf`
+  is generated from the real bash function, and `test_parity.py` compares against it).
+- `tests/vectors/names.json` initially treated `app.planckly` as invalid. By the helper's generic
+  rules it is a valid two-label name; the suffix policy is console-side, as §5.4 now says.
+- The renewal file and the vhost share a basename, so an `add-names` backup needs a distinct name
+  inside the archive directory (`renewal.conf`).
+
+## Tests
+
+`pytest` runs 143 tests: the helper against a fake root with stub binaries (validation, inventory,
+add, add-names, locking, legacy forwarding, parity), plus the console's validator and its security
+primitives. `ruff check` is clean.
+
+Not yet covered: the HTTP layer (login/lockout/step-up/apply guards) is exercised only by
+`dev/smoke.py`; the plan's test matrix rows for lockout, CSRF and double-apply are still to be
+written as automated tests.
+
+## Next, in order
+
+1. Phase 5: `deploy/` (unit, sudoers, backup units, `README-host.md`, bundle + install scripts),
+   `RUNBOOK.md`, and the HTTP-level tests from the matrix.
+2. Phase 6, with your approval per step: `nginxadmin`, `/etc/nginx-console`, helper install
+   beside the legacy script on api01 (T1.8), then the rest.

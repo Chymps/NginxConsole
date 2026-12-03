@@ -1,0 +1,30 @@
+{% extends "base.html" %}
+{% block title %}add a site · nginx-console{% endblock %}
+{% block content %}
+<section class="card">
+  <h1>Add a site</h1>
+  {% if error %}<p class="error">{{ error }}</p>{% endif %}
+  <form method="post" action="/sites/new" class="stack">
+    <label>server names — first line is the primary
+      <textarea name="names" rows="4" required placeholder="app.{{ suffix }}&#10;www.app.{{ suffix }}">{{ form.get('names','') }}</textarea>
+    </label>
+    <div class="row">
+      <label>upstream
+        <select name="upstream_host">
+          {% for u in upstreams %}<option value="{{ u.value }}" {% if form.get('upstream_host')==u.value %}selected{% endif %}>{{ u.label }}</option>{% endfor %}
+        </select>
+      </label>
+      <label>port <input name="port" value="{{ form.get('port','') }}" placeholder="8080" required></label>
+      <label>max body <input name="max_body" value="{{ form.get('max_body','64m') }}"></label>
+    </div>
+    <fieldset>
+      <legend>apply on</legend>
+      {% for h in hosts %}
+      <label class="check"><input type="checkbox" name="host_{{ h }}" checked> {{ h }}</label>
+      {% endfor %}
+    </fieldset>
+    <button class="primary">preview on the selected hosts</button>
+  </form>
+  <p class="hint">Names that are not yet registered with acme-dns will show up as a prerequisite failure in the preview — nothing is written until you apply.</p>
+</section>
+{% endblock %}

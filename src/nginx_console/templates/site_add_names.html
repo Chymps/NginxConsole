@@ -1,0 +1,23 @@
+{% extends "base.html" %}
+{% block title %}add names · nginx-console{% endblock %}
+{% block content %}
+<section class="card">
+  <h1>{{ info.site }}</h1>
+  <p>
+    {% for name in info.names %}<span class="chip">{{ name }}</span>{% endfor %}
+    {% if info.cert_name %}<span class="pill mono">cert {{ info.cert_name }}</span>{% endif %}
+    {% if not info.cert_owned %}<span class="pill warn">shared certificate</span>{% endif %}
+  </p>
+  {% if error %}<p class="error">{{ error }}</p>{% endif %}
+  <form method="post" action="/sites/{{ info.site }}/add-names" class="stack">
+    <label>new names — one per line
+      <textarea name="names" rows="3" required placeholder="shop.{{ suffix }}">{{ form.get('names','') }}</textarea>
+    </label>
+    <fieldset>
+      <legend>apply on</legend>
+      {% for h in hosts %}<label class="check"><input type="checkbox" name="host_{{ h }}" checked> {{ h }}</label>{% endfor %}
+    </fieldset>
+    <button class="primary">preview</button>
+  </form>
+</section>
+{% endblock %}

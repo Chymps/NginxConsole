@@ -1,0 +1,17 @@
+{% extends "base.html" %}
+{% block title %}job · nginx-console{% endblock %}
+{% block content %}
+<h1>{{ job.kind }} on {{ job.host }}</h1>
+<dl class="inline-list">
+  <dt>status</dt><dd><span class="pill {{ 'ok' if job.status=='succeeded' else ('warn' if job.status in ('queued','running') else 'bad') }}">{{ job.status }}</span></dd>
+  <dt>exit</dt><dd>{{ job.exit_code if job.exit_code is not none else '—' }}</dd>
+  <dt>by</dt><dd>{{ job.username }}</dd>
+  <dt>started</dt><dd>{{ job.started_at|display(tz_mode) or '—' }}</dd>
+  <dt>finished</dt><dd>{{ job.finished_at|display(tz_mode) or '—' }}</dd>
+</dl>
+<pre>{{ job.args }}</pre>
+{% if job.result %}<details open><summary>result</summary><pre>{{ job.result }}</pre></details>{% endif %}
+<h2>output</h2>
+<pre id="log" data-job="{{ job.id }}" data-status="{{ job.status }}">{{ job.output or '(no output yet)' }}</pre>
+<script src="/static/app.js"></script>
+{% endblock %}

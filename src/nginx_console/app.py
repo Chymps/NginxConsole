@@ -1,0 +1,132 @@
+"""The FastAPI application: middleware, template environment, lifespan."""
+from __future__ import annotations
+
+import asyncio
+import datetime
+import json
+import logging
+import zoneinfo
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import HTMLResponse, RedirectResponse, Response
+from fastapi.staticfiles import StaticFiles
+from fastapi.templating import Jinja2Templates
+
+from . import auth, db, inventory, jobs, security
+from .config import Config
+
+log = logging.getLogger("nginx_console")
+
+HERE = Path(__file__).resolve().parent
+STATIC_DIR = HERE / "static"
+TEMPLATE_DIR = HERE / "templates"
+
+SECURITY_HEADERS = {
+    "Content-Security-Policy": "default-src 'self'; frame-ancestors 'none'",
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "same-origin",
+}
+
+
+def to_display(value: datetime.datetime | None, tz_mode: str, config: Config):
+    if value is None:
+        return ""
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=datetime.timezone.utc)
+    zone = datetime.timezone.utc
+    if tz_mode == "local":
+        try:
+            zone = zoneinfo.ZoneInfo(config.display_timezone)
+        except zoneinfo.ZoneInfoNotFoundError:
+            zone = datetime.timezone.utc
+    return value.astimezone(zone).strftime("%Y-%m-%d %H:%M")
+
+
+def human_age(seconds: int | None) -> str:
+    if seconds is None:
+        return "never"
+    if seconds < 90:
+        return "%ds ago" % seconds
+    if seconds < 5400:
+        return "%dm ago" % (seconds // 60)
+    if seconds < 172800:
+        return "%dh ago" % (seconds // 3600)
+    return "%dd ago" % (seconds // 86400)
+
+
+def create_app(config: Config) -> FastAPI:
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        app.state.config = config
+        app.state.totp = security.Totp(config.secret_key)
+        app.state.pool = db.make_pool(config.database_url)
+        await app.state.pool.open()
+        db.check_schema(config.database_url)
+        await jobs.recover(app)
+        tasks = [asyncio.create_task(jobs.loop(app)),
+                 asyncio.create_task(inventory.loop(app))]
+        log.info("nginx-console %s started on %s", config.app_version, config.host_id)
+        try:
+            yield
+        finally:
+            for task in tasks:
+                task.cancel()
+            await app.state.pool.close()
+
+    app = FastAPI(title="nginx-console", lifespan=lifespan, docs_url=None, redoc_url=None,
+                  openapi_url=None)
+    app.state.config = config
+    app.state.totp = security.Totp(config.secret_key)
+
+    templates = Jinja2Templates(directory=str(TEMPLATE_DIR))
+    templates.env.filters["display"] = lambda value, mode="utc": to_display(value, mode, config)
+    templates.env.filters["age"] = human_age
+    app.state.templates = templates
+
+    app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+
+    @app.middleware("http")
+    async def security_and_session(request: Request, call_next):
+        principal = await auth.load_principal(request)
+        request.state.principal = principal
+        request.state.config = config
+        request.state.tz_mode = principal.tz_mode if principal else "local"
+        response = await call_next(request)
+        for key, value in SECURITY_HEADERS.items():
+            response.headers.setdefault(key, value)
+        if request.url.path not in ("/login", "/static/app.css"):
+            response.headers.setdefault("Cache-Control", "no-store")
+        return response
+
+    @app.exception_handler(HTTPException)
+    async def http_exception(request: Request, exc: HTTPException):  # noqa: ANN001
+        location = (exc.headers or {}).get("Location")
+        if location:
+            return RedirectResponse(location, status_code=303)
+        templates = request.app.state.templates
+        return templates.TemplateResponse(
+            request, "error.html",
+            {"code": exc.status_code, "detail": exc.detail,
+             "principal": getattr(request.state, "principal", None),
+             "tz_mode": getattr(request.state, "tz_mode", "utc")},
+            status_code=exc.status_code)
+
+    from .routes import auth_routes, changes, pages
+    app.include_router(auth_routes.router)
+    app.include_router(pages.router)
+    app.include_router(changes.router)
+
+    @app.get("/favicon.ico")
+    async def favicon() -> Response:
+        return Response(status_code=204)
+
+    return app
+
+
+def json_dumps(value) -> str:  # used by templates that show raw JSON
+    return json.dumps(value, indent=2, sort_keys=False)
+
+
+__all__ = ["create_app", "to_display", "human_age", "HTMLResponse"]

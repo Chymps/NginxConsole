@@ -1,0 +1,28 @@
+{% extends "base.html" %}
+{% block title %}overview · nginx-console{% endblock %}
+{% block content %}
+<h1>Overview</h1>
+{% if alerts %}
+<ul class="alerts">{% for a in alerts %}<li>{{ a }}</li>{% endfor %}</ul>
+{% endif %}
+<div class="grid">
+{% for card in cards %}
+  <section class="card">
+    <h2>{{ card.host }}{% if card.seen and card.stale %} <span class="pill warn">stale</span>{% endif %}</h2>
+    {% if not card.seen %}
+      <p class="muted">no inventory yet</p>
+    {% else %}
+      <dl>
+        <dt>nginx</dt><dd>{{ card.nginx.version or '?' }} · {% if card.nginx.active %}active{% else %}down{% endif %}
+          {% if card.nginx.test_ok %}<span class="ok">-t ok</span>{% else %}<span class="bad">-t failing</span>{% endif %}</dd>
+        <dt>seen</dt><dd>{{ card.age_s|age }}</dd>
+        <dt>certs</dt><dd>{{ card.certs }}{% if card.soonest_days is not none %} · soonest {{ card.soonest_days }}d{% endif %}</dd>
+        <dt>sites</dt><dd>{{ card.sites }}</dd>
+        <dt>build</dt><dd class="mono">{{ card.version or '?' }} · cfg {{ card.config_hash or '?' }}{% if card.drift %} <span class="pill warn">drift</span>{% endif %}</dd>
+      </dl>
+    {% endif %}
+  </section>
+{% endfor %}
+</div>
+<p class="muted">config hash {{ config_hash }}</p>
+{% endblock %}

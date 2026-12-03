@@ -1,0 +1,243 @@
+"""Preview, apply, and the jobs pages (including the SSE tail)."""
+from __future__ import annotations
+
+import asyncio
+import json
+import uuid
+
+from fastapi import APIRouter, HTTPException, Request
+from fastapi.responses import HTMLResponse, RedirectResponse, StreamingResponse
+
+from .. import auth, jobs
+from ..config import Config
+from ..validate import ChangeRequest, Invalid, build_add, build_add_names
+
+router = APIRouter()
+
+PREVIEW_MAX_AGE_S = 15 * 60
+
+
+def _render(request: Request, name: str, context: dict, status_code: int = 200):
+    principal = getattr(request.state, "principal", None)
+    context.setdefault("principal", principal)
+    context.setdefault("tz_mode", getattr(request.state, "tz_mode", "local"))
+    return request.app.state.templates.TemplateResponse(request, name, context,
+                                                       status_code=status_code)
+
+
+def _selected_hosts(form, config: Config) -> list[str]:
+    chosen = [host for host in config.hosts if form.get("host_" + host)]
+    return chosen or list(config.hosts)
+
+
+async def _start_preview(request: Request, request_obj: ChangeRequest, hosts: list[str]
+                         ) -> RedirectResponse:
+    principal = auth.require_user(request)
+    group = str(uuid.uuid4())
+    previous = None
+    for host in hosts:
+        job_id = await jobs.enqueue(request.app.state.pool, group_id=group, source_group=None,
+                                   host=host, user_id=principal.id, kind="preview",
+                                   request=request_obj)
+        if previous:
+            await jobs.chain(request.app.state.pool, previous, job_id)
+        previous = job_id
+    await auth.audit(request, "change.preview",
+                     detail={"group": group, "action": request_obj.action,
+                             "names": request_obj.names, "hosts": hosts})
+    return RedirectResponse("/changes/%s" % group, status_code=303)
+
+
+@router.post("/sites/new")
+async def site_new_submit(request: Request):
+    auth.require_user(request)
+    config: Config = request.app.state.config
+    form = await request.form()
+    try:
+        change = build_add(form.get("names") or "", form.get("upstream_host") or "",
+                           form.get("port") or "", form.get("max_body") or "64m", config)
+    except Invalid as bad:
+        return _render(request, "site_new.html", {
+            "upstreams": config.upstream_hosts, "hosts": config.hosts,
+            "suffix": config.allowed_suffixes[0] if config.allowed_suffixes else "",
+            "form": dict(form), "error": bad.message,
+        }, status_code=422)
+    return await _start_preview(request, change, _selected_hosts(form, config))
+
+
+@router.post("/sites/{site}/add-names")
+async def site_add_names_submit(request: Request, site: str):
+    auth.require_user(request)
+    config: Config = request.app.state.config
+    form = await request.form()
+    try:
+        change = build_add_names(site, form.get("names") or "", config)
+    except Invalid as bad:
+        return _render(request, "site_add_names.html", {
+            "info": {"site": site, "names": [], "cert_name": "", "cert_owned": False},
+            "hosts": config.hosts,
+            "suffix": config.allowed_suffixes[0] if config.allowed_suffixes else "",
+            "form": dict(form), "error": bad.message,
+        }, status_code=422)
+    return await _start_preview(request, change, _selected_hosts(form, config))
+
+
+async def _group_jobs(pool, group: str) -> list[dict]:
+    async with pool.connection() as conn:
+        async with conn.cursor() as cur:
+            await cur.execute("""
+                SELECT id, host, kind, status, exit_code, result, created_at, finished_at,
+                       started_at, LEFT(output, 4000) AS output
+                  FROM jobs WHERE group_id = %s ORDER BY created_at""", (group,))
+            rows = await cur.fetchall()
+    return [{"id": str(r[0]), "host": r[1], "kind": r[2], "status": r[3], "exit_code": r[4],
+             "result": r[5], "created_at": r[6], "finished_at": r[7], "started_at": r[8],
+             "output": r[9] or ""} for r in rows]
+
+
+@router.get("/changes/{group}", response_class=HTMLResponse)
+async def change_page(request: Request, group: str):
+    principal = auth.require_user(request)
+    pool = request.app.state.pool
+    rows = await _group_jobs(pool, group)
+    if not rows:
+        raise HTTPException(status_code=404, detail="no such change group")
+    ready = all(row["status"] == "succeeded" for row in rows) and bool(rows)
+    async with pool.connection() as conn:
+        async with conn.cursor() as cur:
+            await cur.execute("SELECT count(*) FROM jobs WHERE source_group = %s", (group,))
+            applied = (await cur.fetchone())[0]
+    oldest = min((row["finished_at"] for row in rows if row["finished_at"]), default=None)
+    fresh = True
+    if oldest is not None:
+        import datetime
+        age = (datetime.datetime.now(datetime.timezone.utc) - oldest).total_seconds()
+        fresh = age < PREVIEW_MAX_AGE_S
+    return _render(request, "change.html", {
+        "group": group, "rows": rows, "ready": ready and fresh and not applied,
+        "applied": applied, "fresh": fresh,
+        "stepped_up": principal.stepped_up if principal else False,
+        "pending": any(row["status"] in ("queued", "running") for row in rows),
+    })
+
+
+@router.post("/changes/{group}/apply")
+async def change_apply(request: Request, group: str):
+    principal = auth.require_user(request)
+    pool = request.app.state.pool
+    form = await request.form()
+    await auth.require_stepup(request, principal, form.get("totp"))
+
+    rows = await _group_jobs(pool, group)
+    if not rows:
+        raise HTTPException(status_code=404, detail="no such change group")
+    if any(row["status"] != "succeeded" for row in rows):
+        raise HTTPException(status_code=409, detail="every host preview must succeed first")
+
+    async with pool.connection() as conn:
+        async with conn.cursor() as cur:
+            await cur.execute(
+                "SELECT args, user_id, finished_at FROM jobs WHERE group_id = %s ORDER BY created_at",
+                (group,))
+            previews = await cur.fetchall()
+            await cur.execute("SELECT count(*) FROM jobs WHERE source_group = %s", (group,))
+            if (await cur.fetchone())[0]:
+                raise HTTPException(status_code=409, detail="this preview was already applied")
+    first_args, owner, finished = previews[0]
+    if str(owner) != principal.id:
+        raise HTTPException(status_code=403, detail="this preview belongs to another user")
+
+    args = json.loads(first_args) if isinstance(first_args, str) else first_args
+    request_obj = ChangeRequest(action=args["action"], names=list(args["names"]),
+                                upstream_host=args.get("upstream_host"), port=args.get("port"),
+                                max_body=args.get("max_body"), site=args.get("site"))
+    apply_group = str(uuid.uuid4())
+    previous = None
+    for row in rows:
+        job_id = await jobs.enqueue(pool, group_id=apply_group, source_group=group,
+                                    host=row["host"], user_id=principal.id, kind="apply",
+                                    request=request_obj)
+        if previous:
+            await jobs.chain(pool, previous, job_id)
+        previous = job_id
+    await auth.audit(request, "change.apply",
+                     detail={"preview_group": group, "group": apply_group,
+                             "action": request_obj.action, "names": request_obj.names,
+                             "hosts": [row["host"] for row in rows]})
+    return RedirectResponse("/changes/%s" % group, status_code=303)
+
+
+@router.get("/jobs", response_class=HTMLResponse)
+async def job_list(request: Request):
+    auth.require_user(request)
+    pool = request.app.state.pool
+    async with pool.connection() as conn:
+        async with conn.cursor() as cur:
+            await cur.execute("""
+                SELECT j.id, j.host, j.kind, j.status, j.exit_code, j.created_at,
+                       j.finished_at, u.username, j.args
+                  FROM jobs j JOIN users u ON u.id = j.user_id
+                 ORDER BY j.created_at DESC LIMIT 100""")
+            rows = await cur.fetchall()
+    return _render(request, "jobs.html", {
+        "rows": [{"id": str(r[0]), "host": r[1], "kind": r[2], "status": r[3],
+                  "exit_code": r[4], "created_at": r[5], "finished_at": r[6],
+                  "username": r[7], "args": r[8]} for r in rows]})
+
+
+@router.get("/jobs/{job_id}", response_class=HTMLResponse)
+async def job_page(request: Request, job_id: str):
+    auth.require_user(request)
+    pool = request.app.state.pool
+    async with pool.connection() as conn:
+        async with conn.cursor() as cur:
+            await cur.execute("""
+                SELECT j.id, j.host, j.kind, j.status, j.exit_code, j.output, j.result,
+                       j.created_at, j.started_at, j.finished_at, u.username, j.args,
+                       j.group_id, j.source_group
+                  FROM jobs j JOIN users u ON u.id = j.user_id WHERE j.id = %s""", (job_id,))
+            row = await cur.fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail="no such job")
+    job = {"id": str(row[0]), "host": row[1], "kind": row[2], "status": row[3],
+           "exit_code": row[4], "output": row[5], "result": row[6], "created_at": row[7],
+           "started_at": row[8], "finished_at": row[9], "username": row[10], "args": row[11],
+           "group_id": str(row[12]), "source_group": str(row[13]) if row[13] else None}
+    return _render(request, "job.html", {"job": job})
+
+
+@router.get("/jobs/{job_id}/stream")
+async def job_stream(request: Request, job_id: str):
+    auth.require_user(request)
+
+    async def events():
+        sent = 0
+        for _ in range(1800):
+            if await request.is_disconnected():
+                break
+            state = await jobs.tail(request.app.state, job_id)
+            output = state["output"]
+            if len(output) > sent:
+                chunk = output[sent:]
+                sent = len(output)
+                for line in chunk.splitlines():
+                    yield "data: %s\n\n" % json.dumps({"line": line})
+            yield "data: %s\n\n" % json.dumps({"status": state["status"]})
+            if state["status"] in ("succeeded", "failed", "cancelled"):
+                break
+            await asyncio.sleep(1.0)
+
+    return StreamingResponse(events(), media_type="text/event-stream",
+                             headers={"X-Accel-Buffering": "no", "Cache-Control": "no-store"})
+
+
+@router.post("/jobs/{job_id}/cancel")
+async def job_cancel(request: Request, job_id: str):
+    principal = auth.require_user(request)
+    form = await request.form()
+    await auth.require_stepup(request, principal, form.get("totp"))
+    ok = await jobs.cancel_queued(request.app.state, job_id)
+    await auth.audit(request, "job.cancelled", ok=ok, detail={"job": job_id})
+    if not ok:
+        raise HTTPException(status_code=409, detail="only a queued job can be cancelled")
+    return RedirectResponse("/jobs/%s" % job_id, status_code=303)

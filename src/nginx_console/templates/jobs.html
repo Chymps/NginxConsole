@@ -1,0 +1,19 @@
+{% extends "base.html" %}
+{% block title %}jobs · nginx-console{% endblock %}
+{% block content %}
+<h1>Jobs</h1>
+<table>
+  <tr><th>when</th><th>host</th><th>kind</th><th>status</th><th>exit</th><th>by</th><th></th></tr>
+  {% for row in rows %}
+  <tr>
+    <td>{{ row.created_at|display(tz_mode) }}</td>
+    <td>{{ row.host }}</td>
+    <td>{{ row.kind }}</td>
+    <td><span class="pill {{ 'ok' if row.status=='succeeded' else ('warn' if row.status in ('queued','running') else 'bad') }}">{{ row.status }}</span></td>
+    <td>{{ row.exit_code if row.exit_code is not none else '—' }}</td>
+    <td>{{ row.username }}</td>
+    <td><a class="button" href="/jobs/{{ row.id }}">open</a></td>
+  </tr>
+  {% endfor %}
+</table>
+{% endblock %}

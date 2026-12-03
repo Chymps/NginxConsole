@@ -1,0 +1,24 @@
+{% extends "base.html" %}
+{% block title %}audit · nginx-console{% endblock %}
+{% block content %}
+<h1>Audit</h1>
+<form method="get" action="/audit" class="row">
+  <label>action <input name="action" value="{{ action }}"></label>
+  <label>host <input name="host" value="{{ host }}"></label>
+  <button>filter</button>
+</form>
+<table>
+  <tr><th>when</th><th>host</th><th>who</th><th>action</th><th>ok</th><th>detail</th></tr>
+  {% for row in rows %}
+  <tr>
+    <td>{{ row.at|display(tz_mode) }}</td>
+    <td>{{ row.host }}</td>
+    <td>{{ row.username or '—' }}</td>
+    <td class="mono">{{ row.action }}</td>
+    <td>{% if row.ok %}<span class="ok">ok</span>{% else %}<span class="bad">no</span>{% endif %}</td>
+    <td class="mono wrap">{{ row.detail }}</td>
+  </tr>
+  {% endfor %}
+</table>
+<p class="muted">{{ total }} events · page {{ page }} of {{ pages }}</p>
+{% endblock %}

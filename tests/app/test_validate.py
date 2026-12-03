@@ -1,0 +1,104 @@
+"""The console-side validator: shared vectors plus the policies only the console has."""
+import json
+import os
+import sys
+
+import pytest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.join(ROOT, "src"))
+
+from nginx_console.config import Config, Upstream  # noqa: E402
+from nginx_console.validate import (Invalid, build_add, build_add_names, helper_argv,  # noqa: E402
+                                    normalise_names)
+
+VECTORS = os.path.join(ROOT, "tests", "vectors", "names.json")
+with open(VECTORS, encoding="utf-8") as handle:
+    DATA = json.load(handle)
+
+
+def config(**overrides) -> Config:
+    base = dict(
+        host_id="api01", hosts=["api01", "api02"], base_url="https://nginx.planckly.com",
+        listen="127.0.0.1:9100", helper="/usr/local/sbin/nginx-add-proxy",
+        upstream_hosts=[Upstream("This server (localhost)", "localhost"),
+                        Upstream("Server 01 (api01)", "192.168.1.5")],
+        allowed_suffixes=["planckly.com"], display_timezone="Europe/London",
+        deny_ports=[22, 9100], snapshot_interval_s=300, apply_timeout_s=900,
+        preview_timeout_s=60, secret_key="k" * 44, database_url="postgresql://x/y",
+    )
+    base.update(overrides)
+    return Config(**base)
+
+
+@pytest.mark.parametrize("name", DATA["valid_names"])
+def test_valid_names(name):
+    assert build_add([name], "localhost", "8080", "64m", config()).names == [name.lower()]
+
+
+@pytest.mark.parametrize("name", DATA["invalid_names"])
+def test_invalid_names(name):
+    with pytest.raises(Invalid):
+        build_add([name], "localhost", "8080", "64m", config())
+
+
+@pytest.mark.parametrize("case", DATA["normalised_names"])
+def test_normalisation(case):
+    assert normalise_names([case["input"]]) == [case["expected"]]
+
+
+def test_suffix_is_enforced_by_the_console():
+    with pytest.raises(Invalid) as bad:
+        build_add(["app.example.com"], "localhost", "8080", "64m", config())
+    assert "planckly.com" in bad.value.message
+
+
+def test_upstream_must_come_from_the_config():
+    with pytest.raises(Invalid):
+        build_add(["app.planckly.com"], "172.17.0.1", "8080", "64m", config())
+    assert build_add(["app.planckly.com"], "192.168.1.5", "8080", "64m", config())
+
+
+def test_denied_port():
+    with pytest.raises(Invalid) as bad:
+        build_add(["app.planckly.com"], "localhost", "9100", "64m", config())
+    assert "reserved" in bad.value.message
+
+
+def test_max_names():
+    names = ["n%d.planckly.com" % i for i in range(26)]
+    with pytest.raises(Invalid):
+        build_add(names, "localhost", "8080", "64m", config())
+
+
+def test_hash_is_stable_and_order_sensitive():
+    one = build_add(["a.planckly.com", "b.planckly.com"], "localhost", "8080", "64m", config())
+    same = build_add(["a.planckly.com", "b.planckly.com"], "localhost", "8080", "64m", config())
+    other = build_add(["b.planckly.com", "a.planckly.com"], "localhost", "8080", "64m", config())
+    assert one.args_hash() == same.args_hash()
+    assert one.args_hash() != other.args_hash()
+
+
+def test_helper_argv_shapes():
+    add = build_add(["a.planckly.com", "b.planckly.com"], "192.168.1.5", "8080", "8m", config())
+    argv = helper_argv(add, "/usr/local/sbin/nginx-add-proxy", dry_run=True)
+    assert argv == ["/usr/local/sbin/nginx-add-proxy", "add", "a.planckly.com", "8080",
+                    "--host", "192.168.1.5", "--max-body", "8m",
+                    "--alias", "b.planckly.com", "--dry-run", "--json"]
+    names = build_add_names("a.planckly.com", "c.planckly.com", config())
+    assert helper_argv(names, "/h", dry_run=False) == [
+        "/h", "add-names", "a.planckly.com", "c.planckly.com", "--json"]
+
+
+def test_no_shell_metacharacters_survive():
+    for name in DATA["invalid_names"]:
+        with pytest.raises(Invalid):
+            build_add([name], "localhost", "8080", "64m", config())
+
+
+def test_helper_argv_accepts_an_interpreter_prefix():
+    add = build_add(["a.planckly.com"], "localhost", "8080", "64m", config())
+    argv = helper_argv(add, '"C:\\python.exe" "C:\\app\\helper.py"', dry_run=True)
+    assert argv[0] == "C:\\python.exe"
+    assert argv[1] == "C:\\app\\helper.py"
+    assert argv[2] == "add"
