@@ -39,6 +39,12 @@
         {% for line in step.lines %}<pre class="cmd">{{ line }}</pre>{% endfor %}
         {% endif %}
         {% if step.body %}<pre class="file">{{ step.body }}</pre>{% endif %}
+        {% if step.register %}
+        <form method="get" action="/register" class="inline">
+          <input type="hidden" name="names" value="{{ step.register|join(', ') }}">
+          <button class="button primary">{{ ico('check') }}Register {{ step.register|length }} Name{{ '' if step.register|length == 1 else 's' }}</button>
+        </form>
+        {% endif %}
         {% if step.note %}<p class="muted small">{{ step.note }}</p>{% endif %}
       </div>
     </li>
@@ -53,7 +59,7 @@
   <p class="ok">Applied — {{ applied }} job(s) queued. Watch them on <a href="/jobs">Jobs</a>.</p>
 {% elif ready %}
   <section class="card">
-    <h2>Apply</h2>
+    <h2>{{ apply_title }}</h2>
     {% if stepped_up %}
       <p class="muted">Inside the 20-minute window — no code needed.</p>
     {% else %}
@@ -61,7 +67,7 @@
     {% endif %}
     <form method="post" action="/changes/{{ group }}/apply" class="row">
       {% if not stepped_up %}<label>code <input name="totp" inputmode="numeric" autocomplete="one-time-code" maxlength="6"></label>{% endif %}
-      <button class="button primary">{{ ico('play') }}Apply on Every Host</button>
+      <button class="button primary">{{ ico('play') }}{{ apply_label }}</button>
     </form>
   </section>
 {% elif not pending %}

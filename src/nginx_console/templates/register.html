@@ -1,0 +1,42 @@
+{% extends "base.html" %}
+{% block title %}register names · nginx-console{% endblock %}
+{% from "_icons.html" import ico %}
+{% from "_labels.html" import tag %}
+{% block content %}
+<div class="page-head">
+  <h1>Register {{ names|length }} name{{ '' if names|length == 1 else 's' }}</h1>
+  <p class="sub">acme-dns hands back one CNAME per name. The console does the registration; you
+    create the records it prints.</p>
+</div>
+
+<section class="panel">
+  <p>The helper registers these on <strong>each</strong> selected host — the registrations file is
+    per host, and so is the CNAME check.</p>
+  <p>{% for name in names %}<span class="chip">{{ name }}</span>{% endfor %}</p>
+  <p class="muted small">It writes only <span class="mono">/etc/letsencrypt/acme-dns/registrations.json</span>
+    on that host: atomically, 0600, with one backup. No nginx change, no certificate, no reload —
+    {{ tag('managed') }} sites are not touched at all.</p>
+</section>
+
+<form method="post" action="/register">
+  <input type="hidden" name="names" value="{{ names|join(', ') }}">
+  <fieldset>
+    <legend>on</legend>
+    {% for host in hosts %}
+    <label class="check"><input type="checkbox" name="host_{{ host }}" checked> {{ host }}</label>
+    {% endfor %}
+  </fieldset>
+  {% if not stepped_up %}
+  <label>code <input name="totp" inputmode="numeric" autocomplete="one-time-code" maxlength="6"></label>
+  <p class="hint">A TOTP code is needed for the first change in each 20-minute window.</p>
+  {% else %}
+  <p class="muted">Inside the 20-minute window — no code needed.</p>
+  {% endif %}
+  <div class="row">
+    <a class="button ghost" href="/">{{ ico('x') }}Cancel</a>
+    <button class="button primary">{{ ico('check') }}Check and Continue</button>
+  </div>
+  <p class="hint">This queues a dry run first: the next page shows what would be registered, the
+    exact record to create, and then registers it when you press Register.</p>
+</form>
+{% endblock %}

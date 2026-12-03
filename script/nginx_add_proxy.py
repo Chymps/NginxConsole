@@ -150,6 +150,10 @@ class Context:
         self.lock_file = env.get("NAP_LOCK_FILE", "/run/nginx-add-proxy.lock")
         self.reg_file = env.get("NAP_REG_FILE", os.path.join(self.le_dir, "acme-dns", "registrations.json"))
         self.acme_hook = env.get("NAP_ACME_HOOK", "/usr/local/bin/acme-dns-hook")
+        self.acme_register_url = env.get("NAP_ACME_REGISTER", "https://auth.acme-dns.io/register")
+        # Seam: read the registration response from a file instead of calling acme-dns.
+        # Used by the tests and the dev harness; sudo's env_reset keeps it unreachable in prod.
+        self.acme_register_file = env.get("NAP_ACME_REGISTER_FILE", "")
         self.legacy = tool("NAP_LEGACY", "/usr/local/sbin/nginx-add-proxy-legacy")
         self.certbot = tool("NAP_CERTBOT", "certbot")
         self.nginx = tool("NAP_NGINX", "/usr/sbin/nginx")
@@ -816,8 +820,120 @@ def require_prereqs(rows: list[dict], data: dict | None = None) -> None:
                    data)
 
 
-# --------------------------------------------------------------------------- locking
+# --------------------------------------------------------------------------- register
 
+def fetch_registration(ctx: Context, name: str = "") -> dict:
+    """One acme-dns registration: `{username, password, fulldomain, subdomain}`.
+
+    NAP_ACME_REGISTER_FILE short-circuits the call, so the tests and the dev harness never
+    talk to the real service. It may be a JSON file, or a directory of `<name>.json` files
+    with a synthesised fallback for the dev harness. sudo's env_reset keeps it unreachable
+    in production.
+    """
+    seam = ctx.acme_register_file
+    if seam:
+        path = seam
+        if os.path.isdir(seam):
+            candidate = os.path.join(seam, name + ".json")
+            if os.path.isfile(candidate):
+                path = candidate
+            else:
+                return {"username": "dev", "password": "dev", "subdomain": name,
+                        "fulldomain": name.replace(".", "-") + ".auth.acme-dns.io"}
+        with open(path, "r", encoding="utf-8") as handle:
+            return json.load(handle)
+    import urllib.request
+    request = urllib.request.Request(ctx.acme_register_url, data=b"", method="POST")
+    with urllib.request.urlopen(request, timeout=30) as response:  # noqa: S310 - https, fixed
+        return json.loads(response.read().decode("utf-8"))
+
+
+def write_registrations(ctx: Context, data: dict, log: Log, backup: str | None = None) -> str:
+    """Replace registrations.json atomically, 0600, keeping one backup of the original."""
+    import tempfile
+    import time
+    if backup is None:
+        backup = "%s.bak-%s" % (ctx.reg_file, time.strftime("%Y%m%d%H%M%S"))
+        shutil.copy2(ctx.reg_file, backup)
+    directory = os.path.dirname(ctx.reg_file) or "."
+    handle, tmp = tempfile.mkstemp(dir=directory, prefix=".registrations-")
+    try:
+        with os.fdopen(handle, "w", encoding="utf-8") as stream:
+            json.dump(data, stream, indent=2, sort_keys=True)
+            stream.write("\n")
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, ctx.reg_file)
+    except BaseException:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+        raise
+    log("wrote %s (%d names, backup %s)" % (ctx.reg_file, len(data), os.path.basename(backup)))
+    return backup
+
+
+def action_register(ctx: Context, args, log: Log) -> dict:
+    """Register names with acme-dns and report the CNAME to create.
+
+    Additive and reversible: it never touches nginx, never issues a certificate and never
+    reloads. It writes one root-owned file (`registrations.json`), which is the only reason
+    it needs root at all.
+    """
+    names: list[str] = []
+    for raw in normalise_names(list(args.names)):
+        validate_name(raw)
+        if raw not in names:
+            names.append(raw)
+    if not names:
+        raise Fail(EXIT_USAGE, "usage", "at least one name is required")
+    if not os.path.isfile(ctx.reg_file):
+        raise Fail(EXIT_PREREQ, "registrations_missing",
+                   "%s does not exist — acme-dns is not set up on this host" % ctx.reg_file)
+
+    registered = registrations(ctx)
+    rows = []
+    for name in names:
+        entry = registered.get(name) or {}
+        rows.append({"name": name, "cname": "_acme-challenge." + name,
+                     "target": str(entry.get("fulldomain") or ""),
+                     "already_registered": bool(entry)})
+    dry_run = bool(getattr(args, "dry_run", False))
+    result = {"schema": SCHEMA, "ok": True, "error": None, "action": "register",
+              "dry_run": dry_run, "applied": False,
+              "registrations_file": ctx.reg_file, "names": rows,
+              "counts": {"before": len(registered), "after": len(registered)}}
+    pending = [row for row in rows if not row["already_registered"]]
+    if not pending:
+        log("every name is already registered with acme-dns")
+        result["applied"] = True
+        return result
+    if dry_run:
+        log("%d of %d names would be registered: %s" % (
+            len(pending), len(rows), ", ".join(row["name"] for row in pending)))
+        return result
+
+    backup = None
+    for row in pending:
+        try:
+            response = fetch_registration(ctx, row["name"])
+        except Exception as exc:  # noqa: BLE001 - any failure means "do not half-write"
+            raise Fail(EXIT_CERTBOT, "acme_dns_failed",
+                       "acme-dns registration failed for %s: %s"
+                       % (row["name"], exc)) from exc
+        target = str((response or {}).get("fulldomain") or "")
+        if not target:
+            raise Fail(EXIT_CERTBOT, "acme_dns_failed",
+                       "acme-dns returned no fulldomain for %s" % row["name"])
+        registered[row["name"]] = response
+        backup = write_registrations(ctx, registered, log, backup)
+        row["target"] = target
+        row["already_registered"] = True
+        log("registered %s -> %s" % (row["name"], target))
+    result["applied"] = True
+    result["counts"]["after"] = len(registered)
+    return result
+
+
+# --------------------------------------------------------------------------- locking
 class Lock:
     """Non-blocking exclusive lock; a second concurrent run exits 7."""
 
@@ -1549,6 +1665,12 @@ def build_parser() -> argparse.ArgumentParser:
     iss.add_argument("--dry-run", action="store_true")
     iss.add_argument("--json", action="store_true")
 
+    reg = sub.add_parser("register",
+                         help="register names with acme-dns and print the CNAME to create")
+    reg.add_argument("names", nargs="+")
+    reg.add_argument("--dry-run", action="store_true")
+    reg.add_argument("--json", action="store_true")
+
     inv = sub.add_parser("inventory", help="read-only snapshot of nginx, certificates and sites")
     inv.add_argument("--json", action="store_true")
 
@@ -1596,6 +1718,17 @@ def print_human(result: dict) -> None:
             print("  probe:    https://%s/ -> %s" % (item["name"], item["status"]))
         for warning in result["warnings"]:
             print("  warning:  %s" % warning)
+    elif action == "register":
+        print("register  (%s)" % ("dry-run" if result["dry_run"] else "applied"))
+        for row in result["names"]:
+            state = ("already registered" if row["already_registered"]
+                     else ("would register" if result["dry_run"] else "not registered"))
+            print("  %-34s %-18s %s" % (row["name"], state, row["target"] or "-"))
+        if not result["dry_run"]:
+            print("\nCreate these records at the DNS provider:\n")
+            for row in result["names"]:
+                if row["target"]:
+                    print("    %-46s CNAME  %s" % (row["cname"], row["target"]))
     elif action == "inventory":
         print("nginx %s active=%s test=%s" % (result["nginx"]["version"], result["nginx"]["active"],
                                               result["nginx"]["test_ok"]))
@@ -1681,6 +1814,9 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "issue-cert":
             with Lock(ctx.lock_file):
                 result = action_issue_cert(ctx, args, log)
+        elif args.command == "register":
+            with Lock(ctx.lock_file):
+                result = action_register(ctx, args, log)
         else:
             parser.print_help()
             return EXIT_USAGE

@@ -25,6 +25,8 @@ FAILURE_STEP = {
     "cert_not_owned": "cert",
     "nginx_test_failed": "test",
     "reload_failed": "reload",
+    "acme_dns_failed": "register",
+    "registrations_missing": "register",
     "not_managed": "vhost",
     "block_required": "vhost",
     "no_such_block": "vhost",
@@ -38,6 +40,9 @@ TITLES = {
     "test": "Test the configuration",
     "reload": "Reload nginx",
     "probe": "Probe every name on this host",
+    "check": "Check what is already registered",
+    "register": "Register with acme-dns",
+    "cname": "Create the CNAME at the DNS provider",
 }
 
 
@@ -47,12 +52,12 @@ def _context(config: Config):
     return module.Context(dict(os.environ))
 
 
-def _step(key: str, *, state: str = "pending", manual: bool = False, summary: str = "",
-          rows: list | None = None, lines: list | None = None, body: str = "",
-          note: str = "") -> dict:
-    return {"key": key, "title": TITLES[key], "state": state, "manual": manual,
-            "summary": summary, "rows": rows or [], "lines": lines or [], "body": body,
-            "note": note}
+def _step(key: str, *, title: str = "", state: str = "pending", manual: bool = False,
+          summary: str = "", rows: list | None = None, lines: list | None = None,
+          body: str = "", note: str = "", register: list | None = None) -> dict:
+    return {"key": key, "title": title or TITLES.get(key, key), "state": state,
+            "manual": manual, "summary": summary, "rows": rows or [], "lines": lines or [],
+            "body": body, "note": note, "register": register or []}
 
 
 def _prereqs(context, result: dict, request: ChangeRequest) -> dict:
@@ -82,8 +87,10 @@ def _prereqs(context, result: dict, request: ChangeRequest) -> dict:
                              % (len(blocked), len(needed)),
                      rows=rows, lines=lines,
                      note="Create the CNAME at the DNS provider, then wait for it to resolve "
-                          "on both hosts before applying.",
-                     body="\n".join("%s  CNAME  %s" % (r["name"], r["target"]) for r in records))
+                          "on both hosts before applying. A name with no registration at all "
+                          "can be registered from here.",
+                     body="\n".join("%s  CNAME  %s" % (r["name"], r["target"]) for r in records),
+                     register=[p.get("name") for p in blocked if not p.get("registered")])
     return _step("prereqs", state="ok", summary="Every name is registered and its CNAME resolves.",
                  rows=rows)
 
@@ -157,11 +164,50 @@ def _after(result: dict, context) -> list[dict]:
     return out
 
 
+def _register_steps(result: dict, request: ChangeRequest, context) -> list[dict]:
+    """The timeline for a registration: check, call acme-dns, then the record you create."""
+    rows = result.get("names") or []
+    names = rows or [{"name": n, "cname": "_acme-challenge." + n, "target": ""}
+                     for n in request.names]
+    pending = [row for row in names if not row.get("already_registered") and not row.get("target")]
+    steps = [_step("check", state="ok",
+                   summary="A registered name already has its CNAME target; nothing is called "
+                           "for it again.",
+                   rows=[(row.get("name", "?"),
+                          ("registered → %s" % row["target"]) if row.get("target")
+                          else "not registered") for row in names])]
+    steps.append(_step(
+        "register", state="manual" if pending else "ok", manual=False,
+        summary=("%d name(s) would be registered" % len(pending)) if pending
+                else "Every name is already registered.",
+        lines=["POST %s   (once per new name)"
+               % getattr(context, "acme_register_url", "https://auth.acme-dns.io/register")],
+        note="Writes only registrations.json on that host — atomically, 0600, with one backup. "
+             "No nginx change, no certificate, no reload."))
+    steps.append(_step(
+        "cname", state="manual", manual=True,
+        summary="Create one record per name at the DNS provider; that is the only step the "
+                "console cannot do.",
+        body="\n".join("%s  CNAME  %s" % (row.get("cname"), row.get("target") or "<target>")
+                       for row in names)))
+    return steps
+
+
 def steps_for(row: dict, request: ChangeRequest, config: Config) -> list[dict]:
     result = row.get("result") or {}
     if not isinstance(result, dict):
         result = {}
     context = _context(config)
+    if request.action == "register":
+        steps = _register_steps(result, request, context)
+        error = result.get("error") or {}
+        if (error or {}).get("code") in ("acme_dns_failed", "registrations_missing"):
+            steps[1]["state"] = "fail"
+            steps[2]["state"] = "skipped"
+        if not row.get("result") and row.get("status") in ("queued", "running"):
+            for step in steps:
+                step["state"] = "pending"
+        return steps
     error = result.get("error") or {}
     failed_step = FAILURE_STEP.get((error or {}).get("code") or "")
     steps = [_prereqs(context, result, request), _cert(context, config, result, request)]

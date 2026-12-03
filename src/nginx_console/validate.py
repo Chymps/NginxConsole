@@ -124,7 +124,7 @@ def check_body(value: str) -> str:
 
 @dataclass(frozen=True)
 class ChangeRequest:
-    action: str                      # add | add-block | add-names
+    action: str                      # add | add-block | add-names | issue-cert | register
     names: list[str]
     upstream_host: str | None = None
     port: int | None = None
@@ -213,10 +213,22 @@ def build_add_block(site: str, names: list[str] | str, upstream_host: str, port:
     )
 
 
+def build_register(names: list[str] | str, config: Config) -> ChangeRequest:
+    """Register names with acme-dns and hand back the CNAME to create.
+
+    Additive and reversible: no vhost, no certificate, no reload. It is here rather than on the
+    CLI because the operator cannot create the DNS record until the registration exists, and the
+    console showing the record is what makes adding a domain a browser action.
+    """
+    return ChangeRequest(action="register", names=check_names(names, config))
+
+
 def helper_argv(request: ChangeRequest, helper: str, *, dry_run: bool) -> list[str]:
     """The only place an argv for the helper is built."""
     cmd = split_command(helper)
-    if request.action == "add":
+    if request.action == "register":
+        argv = cmd + ["register"] + list(request.names)
+    elif request.action == "add":
         argv = cmd + ["add", request.names[0], str(request.port),
                       "--host", str(request.upstream_host), "--max-body", str(request.max_body)]
         for name in request.names[1:]:

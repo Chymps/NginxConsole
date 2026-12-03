@@ -30,6 +30,7 @@ REQUESTS = {
                                site="app.planckly.com", block="app.planckly.com"),
     "issue-cert": ChangeRequest(action="issue-cert", names=[], site="app.planckly.com",
                                 block="app.planckly.com"),
+    "register": ChangeRequest(action="register", names=["demo.planckly.com"]),
 }
 
 
@@ -73,8 +74,9 @@ def test_nothing_else_is_permitted():
         ("add-block", "*"),
         ("add-names", "*"),
         ("issue-cert", "*"),
+        ("register", "*"),
         ("inventory", "--json"),
-    }, "deploy/sudoers allows more or less than the five subcommands"
+    }, "deploy/sudoers allows more or less than the six subcommands the code can emit"
 
 
 def test_destructive_and_human_commands_are_unreachable():

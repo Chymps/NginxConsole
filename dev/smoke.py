@@ -8,6 +8,8 @@ layer: this is the same code path a browser takes.
 """
 from __future__ import annotations
 
+import json
+import pathlib
 import sys
 import time
 
@@ -21,6 +23,7 @@ TOTP_SECRET = "JBSWY3DPEHPK3PXP"
 NEW_SITE = "app.planckly.com"
 EXTRA_NAME = "www.app.planckly.com"
 BLOCK_SITE = "shop.app.planckly.com"
+FAKE = pathlib.Path(__file__).resolve().parent / "fake-root"
 # The apply button's label, in one place: it is title case now, and the smoke used to grep for
 # the lower-case string in four separate spots.
 APPLY_LABEL = "Apply on Every Host"
@@ -59,6 +62,13 @@ def reset_demo_site() -> None:
                     path.unlink()
     shutil.rmtree(fake / "letsencrypt" / "live" / NEW_SITE, ignore_errors=True)
     shutil.rmtree(fake / "letsencrypt" / "renewal" / NEW_SITE, ignore_errors=True)
+    # the walk registers this name through the console; put it back to "not registered" so the
+    # Register button has something to do on the next run
+    reg = fake / "letsencrypt" / "acme-dns" / "registrations.json"
+    if reg.is_file():
+        data = json.loads(reg.read_text(encoding="utf-8") or "{}")
+        if data.pop("demo.planckly.com", None) is not None:
+            reg.write_text(json.dumps(data, indent=2), encoding="utf-8")
 
 
 def main() -> int:
@@ -250,6 +260,38 @@ def main() -> int:
         assert "_acme-challenge.demo.planckly.com" in blocked_page, \
             "the record to create must be spelled out"
         print("    an unregistered name is a highlighted step: prepare + the CNAME to create")
+
+        # …and the browser can do the registration itself, without the CLI
+        assert 'action="/register"' in blocked_page and "Register 1 Name" in blocked_page, \
+            "an unregistered name must offer the register flow"
+        register_page = show("GET /register?names=demo.planckly.com",
+                             client.get("/register", params={"names": "demo.planckly.com"}))
+        assert "demo.planckly.com" in register_page and 'name="totp"' in register_page
+        started = client.post("/register", data={"names": "demo.planckly.com", "totp": code()})
+        show("POST /register (preview)", started, expect=303)
+        register_group = started.headers["location"].rsplit("/", 1)[-1]
+        for _ in range(30):
+            time.sleep(1)
+            register_preview = client.get("/changes/%s" % register_group).text
+            if APPLY_LABEL in register_preview or "Register on Every Host" in register_preview \
+                    or "Not ready" in register_preview:
+                break
+        assert "Register on Every Host" in register_preview, \
+            "the register preview is not ready to apply"
+        assert 'data-step="register"' in register_preview and 'data-step="cname"' in \
+            register_preview, "the register timeline is missing its steps"
+        show("POST register apply",
+             client.post("/changes/%s/apply" % register_group, data={"totp": code()}), expect=303)
+        for _ in range(40):
+            time.sleep(1)
+            if "running" not in client.get("/jobs").text:
+                break
+        registrations = (FAKE / "letsencrypt" / "acme-dns" / "registrations.json").read_text(
+            encoding="utf-8")
+        assert "demo.planckly.com" in registrations, \
+            "the registration was not written by the helper"
+        print("    registered demo.planckly.com from the browser; the target is in "
+              "registrations.json")
 
         response = client.post("/sites/new", data={**form, "confirmed": "1"})
         show("POST /sites/new (proceed)", response, expect=303)

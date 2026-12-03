@@ -18,6 +18,7 @@ from ..validate import (
     build_add_block,
     build_add_names,
     build_issue_cert,
+    build_register,
 )
 
 router = APIRouter()
@@ -162,6 +163,35 @@ async def site_add_block_submit(request: Request, site: str):
     return await _start_preview(request, change, _selected_hosts(form, config))
 
 
+@router.get("/register", response_class=HTMLResponse)
+async def register_page(request: Request):
+    """The page behind the Register button on a preview whose names are not registered yet."""
+    principal = auth.require_user(request)
+    config: Config = request.app.state.config
+    try:
+        change = build_register(request.query_params.get("names") or "", config)
+    except Invalid as bad:
+        raise HTTPException(status_code=400, detail=bad.message) from bad
+    return _render(request, "register.html", {
+        "change": change, "names": change.names, "hosts": config.hosts,
+        "stepped_up": principal.stepped_up, "crumbs_here": "register",
+    })
+
+
+@router.post("/register")
+async def register_submit(request: Request):
+    """Queue the dry run for a registration; Apply on the preview does the real call."""
+    principal = auth.require_user(request)
+    config: Config = request.app.state.config
+    form = await request.form()
+    try:
+        change = build_register(form.get("names") or "", config)
+    except Invalid as bad:
+        raise HTTPException(status_code=400, detail=bad.message) from bad
+    await auth.require_stepup(request, principal, form.get("totp"))
+    return await _start_preview(request, change, _selected_hosts(form, config))
+
+
 async def _group_jobs(pool, group: str) -> list[dict]:
     async with pool.connection() as conn:
         async with conn.cursor() as cur:
@@ -196,9 +226,12 @@ async def change_page(request: Request, group: str):
     config: Config = request.app.state.config
     change = ChangeRequest.from_args(rows[0]["args"]) if rows else None
     steps = {row["host"]: steps_for(row, change, config) for row in rows} if change else {}
+    registering = bool(change and change.action == "register")
     return _render(request, "change.html", {
         "group": group, "rows": rows, "steps": steps, "ready": ready and fresh and not applied,
         "applied": applied, "fresh": fresh,
+        "apply_title": "Register" if registering else "Apply",
+        "apply_label": "Register on Every Host" if registering else "Apply on Every Host",
         "crumbs_here": "preview", "stepped_up": principal.stepped_up if principal else False,
         "pending": any(row["status"] in ("queued", "running") for row in rows),
     })

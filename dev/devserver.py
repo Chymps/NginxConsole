@@ -203,6 +203,7 @@ def write_config() -> None:
 def export_env() -> None:
     quoted = lambda p: '"%s"' % p  # noqa: E731
     stub = "%s %s" % (quoted(sys.executable), quoted(STUB))
+    (FAKE / "acme-register").mkdir(parents=True, exist_ok=True)
     os.environ.update({
         "NGINX_CONSOLE_CONFIG": str(CONFIG),
         "NGINX_CONSOLE_SECRET_KEY": DEV_SECRET_KEY,
@@ -223,6 +224,9 @@ def export_env() -> None:
         "NAP_LEGACY": "%s legacy" % stub,
         "NAP_STUB_CNAME": str(FAKE / "cname.json"),
         "NAP_STUB_LOG": str(FAKE / "stub-log.jsonl"),
+        # acme-dns registrations are answered from this directory instead of the real service;
+        # a directory means "<name>.json" per name, with a synthesised fallback (dev only).
+        "NAP_ACME_REGISTER_FILE": str(FAKE / "acme-register"),
     })
 
 

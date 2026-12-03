@@ -16,6 +16,7 @@ from nginx_console.validate import (  # noqa: E402
     build_add_block,
     build_add_names,
     build_issue_cert,
+    build_register,
     helper_argv,
     normalise_names,
 )
@@ -136,6 +137,16 @@ def test_issue_cert_round_trip():
     original = build_issue_cert("app.planckly.com", "shop.app.planckly.com", config())
     assert helper_argv(original, "/h", dry_run=False) == [
         "/h", "issue-cert", "app.planckly.com", "--block", "shop.app.planckly.com", "--json"]
+    assert ChangeRequest.from_args(original.as_args()) == original
+
+
+def test_register_request_round_trip():
+    """Registering is a dry run in a preview and a real call in an apply — same argv shape."""
+    original = build_register(["demo.planckly.com"], config())
+    assert helper_argv(original, "/h", dry_run=False) == [
+        "/h", "register", "demo.planckly.com", "--json"]
+    assert helper_argv(original, "/h", dry_run=True) == [
+        "/h", "register", "demo.planckly.com", "--dry-run", "--json"]
     assert ChangeRequest.from_args(original.as_args()) == original
 
 

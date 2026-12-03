@@ -40,7 +40,7 @@ Non-goals (v1)
 | Dependencies on hosts | pre-built wheels vendored into `/opt/nginx-console/vendor`; no pip, venv or compiler on hosts | `/home/nginxadmin/.nvm` (~150 MB) |
 | Helper | `nginx-add-proxy` ported to **one stdlib-only Python file**; adds multi-name, `add-names`, `inventory`, `--json` | bash script |
 | Reads | via helper `inventory --json` (root, sudo) | `setfacl` on `/etc/nginx` and `/etc/letsencrypt` (also exposed `privkey*.pem`) |
-| Sudoers | one binary, five fixed patterns | three binaries |
+| Sudoers | one binary, six fixed patterns | three binaries |
 | Reload button | removed; `add`/`add-names` already test and reload with rollback | `POST /api/nginx/reload` |
 | Roles | `operator`, `admin` (no `viewer`) | viewer / operator / admin |
 | Health endpoints | none; the static `/healthz` in both vhosts is never touched | a DB-status `/healthz` route and an "add liveness to monitoring" task |
@@ -103,12 +103,17 @@ Cmnd_Alias NGINX_CONSOLE = \
     /usr/local/sbin/nginx-add-proxy add-block *, \
     /usr/local/sbin/nginx-add-proxy add-names *, \
     /usr/local/sbin/nginx-add-proxy issue-cert *, \
+    /usr/local/sbin/nginx-add-proxy register *, \
     /usr/local/sbin/nginx-add-proxy inventory --json
 nginxadmin ALL=(root) NOPASSWD: NGINX_CONSOLE
 ```
 
 `prepare` and `remove` are intentionally not reachable from the console. `test` is not reachable
 either: `inventory --json` already reports `nginx.test_ok`, so the console never needs a bare `nginx -t`.
+`prepare` is the legacy bash script (the helper `execv`s it), so granting it would hand the service
+account that whole script; the console gets `register` instead — a native verb with a JSON contract
+that writes only `registrations.json`, which is what makes adding a domain a browser action without
+widening what the account can do.
 
 systemd unit (comments on their own lines; systemd does not allow trailing comments):
 
@@ -217,6 +222,8 @@ The helper is the privileged seam, so it is the most carefully specified part.
 | `add NAME PORT [--alias NAME]... [--host ADDR] [--max-body SIZE] [--dry-run] [--json]` | `NAME` is the primary. `--alias` repeatable. Backwards compatible with `add DOMAIN PORT`. |
 | `add-block SITE NAME PORT [--alias NAME]... [--host ADDR] [--max-body SIZE] [--dry-run] [--json]` | Another server block **inside an existing managed file**, with its own certificate lineage. Existing blocks keep their exact text. |
 | `add-names SITE [--block BLOCK] NAME [NAME]... [--dry-run] [--json]` | Adds names to one block and expands **that block's** certificate. `--block` is required once a file holds more than one block. |
+| `issue-cert SITE --block BLOCK [--dry-run] [--json]` | Issue the certificate a block's existing names need, without touching the vhost. |
+| `register NAME [NAME]... [--dry-run] [--json]` | **Additive**: register names with acme-dns and return the CNAME target to create. Writes only `registrations.json` (atomic, 0600, one backup); no nginx write, no certificate, no reload. |
 | `inventory --json` | Read-only snapshot of nginx, certs, sites (§5.8). |
 | `test [--json]` | `nginx -t`, for a human; not reachable from the console (§4). |
 | `list` | human text, unchanged. |

@@ -83,22 +83,28 @@ name is not registered or its CNAME does not resolve — see §3.
 
 ## 3. Add a name to an existing site (and the prerequisites per name)
 
-**One acme-dns registration per name, and it must exist on both hosts.** Do this first, for
-every new name:
+**One acme-dns registration per name, and it must exist on both hosts.** The console can do the
+registration itself; the only manual act left is creating the DNS record.
+
+From the browser: preview the change. If a name is not registered yet, the prerequisites step says
+so and offers **Register N Names** — that page shows the names, asks for a TOTP code, and queues a
+dry run. Press **Register on Every Host** on the next page and the helper registers the name on
+each host (`register`, which writes only `registrations.json`) and prints the target. Then:
+
+1. Create that CNAME at one.com — `_acme-challenge.<name> CNAME <target>`. A CNAME cannot coexist
+   with a TXT at the same name, so delete a stale TXT first.
+2. Confirm from **each** host: `dig +short CNAME _acme-challenge.shop.planckly.com`
+3. Preview the change again → **Proceed** → **Apply**. Nothing is issued until the CNAME resolves
+   on every selected host; that is what the prerequisites step checks.
+
+The CLI path still exists for a host with no console reachable, or for a batch:
 
     sudo nginx-add-proxy prepare shop.planckly.com     # forwarded to the legacy CLI
-    # it prints the CNAME to create:
     #   _acme-challenge.shop.planckly.com  CNAME  <id>.auth.acme-dns.io
+    # then copy registrations.json to the other host:
+    scp root@api01:/etc/letsencrypt/acme-dns/registrations.json root@api02:/etc/letsencrypt/acme-dns/
 
-1. Create that CNAME at one.com. A CNAME cannot coexist with a TXT at the same name — delete a
-   stale TXT first.
-2. Copy `registrations.json` to the other host (the preview checks each host separately):
-
-       scp root@api01:/etc/letsencrypt/acme-dns/registrations.json root@api02:/etc/letsencrypt/acme-dns/
-
-3. Confirm from **each** host: `dig +short CNAME _acme-challenge.shop.planckly.com`
-4. Then in the console: the site → the block's **add names**, one name per line → preview →
-   apply.
+`register` and `prepare` write the same file, so the two paths are interchangeable.
 
 The certificate that covers the block is expanded, never replaced: the primary stays first and
 no existing name is dropped. If the block shares a certificate it does not own, the preview
@@ -111,7 +117,7 @@ call is made at all.
 | Symptom in the job output | Cause | What to do |
 |---|---|---|
 | `prereq_missing`, `CNAME not found` | the `_acme-challenge` CNAME is missing, stale, or was typed with a trailing dot | fix DNS on one.com, wait for TTL, preview again |
-| `prereq_missing`, `not registered` | `prepare` was not run, or `registrations.json` was not copied to **this** host | §3 steps 1 and 2 |
+| `prereq_missing`, `not registered` | the name was never registered with acme-dns on **this** host | press **Register** on the preview's prerequisites step, or run `prepare` on the host |
 | `certbot failed` (exit 4) | rate limit, a `_acme-challenge` TXT still present, or the acme-dns service is down | fix the cause first; retrying blindly burns rate limit |
 | `nginx -t` failed (exit 5) | the rendered vhost does not parse | nothing was reloaded: the previous vhost is back, the rejected file is archived under `/root/nginx-add-proxy/` |
 | `busy` (exit 7) | another helper run holds the lock | wait; the console runs one job per host at a time |

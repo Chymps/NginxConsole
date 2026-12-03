@@ -609,3 +609,32 @@ green.
 Evidence: smoke asserts no `shared certificate` and no add-block button on the hand-written site,
 the CLI note and its dialog, the server-side `?cli=blocks` open, and tooltips present on the
 overview. 250 tests, `ruff` clean, smoke green.
+## Registering a name is a button now (2026-12-03)
+
+Adding a domain used to need a shell for one step: `prepare`. It is now a console action, and the
+privilege model grew by exactly one narrow verb rather than by the script that used to do it.
+
+- **`register NAME... [--dry-run] [--json]`** is a native helper verb. For each name: already in
+  `registrations.json` → return the existing CNAME target and call nothing; otherwise one POST to
+  the acme-dns endpoint, then a merge into `registrations.json` — atomic replace, 0600, sorted,
+  with one timestamped backup. It never touches nginx, never issues a certificate and never reloads,
+  which is the whole reason it is safe to hand to the service account.
+- **Not `prepare`**: the helper `execv`s `nginx-add-proxy-legacy` for that, so granting `prepare`
+  would grant the entire bash script, with no JSON contract and an argument surface that is not the
+  one-validated-value-per-argv design. `register` is the narrower instrument; `prepare` stays on the
+  human CLI and writes the same file, so the two paths are interchangeable.
+- **sudoers** gains `/usr/local/sbin/nginx-add-proxy register *` — six patterns, and the replay test
+  proves the six are exactly what `helper_argv()` can emit.
+- **Console**: the preview's prerequisites step, when a name has no registration, shows
+  **Register N Names** → `/register` (names, hosts, TOTP when the step-up window has lapsed) → a
+  preview of the *register* action, whose timeline is its own three steps — check what is already
+  registered, register with acme-dns, create the CNAME — the last one amber because it is the only
+  step the console cannot do → **Register on Every Host**.
+- **Dev harness**: registrations are answered from `dev/fake-root/acme-register/` (a directory:
+  `<name>.json` per name, synthesised fallback) so the flow runs locally without acme-dns. The
+  smoke walk registers `demo.planckly.com` through the browser and asserts the target landed in
+  `registrations.json`, then resets that one entry so the next run has something to register again.
+
+Evidence: 9 helper tests — all nine fail against `git show HEAD`'s helper and pass against this one
+(the file was restored and hash-checked afterwards) — plus the argv round-trip, four timeline tests
+and the six-pattern replay test. 265 tests, `ruff` clean, smoke green.

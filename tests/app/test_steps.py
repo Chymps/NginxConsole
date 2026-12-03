@@ -19,6 +19,7 @@ from nginx_console.validate import (  # noqa: E402
     build_add_block,
     build_add_names,
     build_issue_cert,
+    build_register,
 )
 
 HELPER = os.path.join(ROOT, "script", "nginx_add_proxy.py")
@@ -204,3 +205,60 @@ def test_a_probe_failure_is_reported_per_name():
     probe = steps.steps_for(row(probed), ADD, config())[-1]
     assert ("www.app.planckly.com", "HTTP 502") in probe["rows"]
     assert any("--resolve www.app.planckly.com:443:127.0.0.1" in line for line in probe["lines"])
+
+
+# ------------------------------------------------------------------- register
+
+def register_result(target: str = "", already: bool = False) -> dict:
+    return {"schema": 1, "ok": True, "error": None, "action": "register",
+            "dry_run": not already, "applied": already,
+            "registrations_file": "/etc/letsencrypt/acme-dns/registrations.json",
+            "names": [{"name": "demo.planckly.com", "cname": "_acme-challenge.demo.planckly.com",
+                       "target": target, "already_registered": already}],
+            "counts": {"before": 0, "after": 1 if already else 0}}
+
+
+REGISTER = build_register(["demo.planckly.com"], config())
+
+
+def test_a_registration_has_its_own_three_step_timeline():
+    steps_list = steps.steps_for(row(register_result()), REGISTER, config())
+    assert keys(steps_list) == ["check", "register", "cname"]
+    assert steps_list[0]["state"] == "ok"
+    assert steps_list[1]["state"] == "manual", "a name to register is a step the operator starts"
+    assert steps_list[2]["manual"] is True and "_acme-challenge.demo.planckly.com" in \
+        steps_list[2]["body"]
+    assert "registrations.json" in steps_list[1]["note"]
+
+
+def test_an_already_registered_name_needs_no_call():
+    steps_list = steps.steps_for(row(register_result(target="demo.auth.acme-dns.io", already=True)),
+                                 REGISTER, config())
+    assert steps_list[1]["state"] == "ok"
+    assert "already registered" in steps_list[1]["summary"]
+
+
+def test_a_failed_registration_marks_the_call_and_skips_the_record():
+    failed = register_result()
+    failed.update({"ok": False, "error": {"code": "acme_dns_failed", "message": "boom"}})
+    states = {step["key"]: step["state"] for step in
+              steps.steps_for(row(failed), REGISTER, config())}
+    assert states == {"check": "ok", "register": "fail", "cname": "skipped"}
+
+
+def test_a_register_preview_is_pending_until_it_runs():
+    steps_list = steps.steps_for(row(None, "queued"), REGISTER, config())
+    assert keys(steps_list) == ["check", "register", "cname"]
+    assert {step["state"] for step in steps_list} == {"pending"}
+
+
+def test_an_unregistered_name_offers_the_register_button_data():
+    missing = result(prereqs=[
+        {"name": "app.planckly.com", "required": True, "registered": True, "cname_ok": True,
+         "cname_target": "app.auth.acme-dns.io"},
+        {"name": "demo.planckly.com", "required": True, "registered": False, "cname_ok": False,
+         "cname_target": ""},
+    ])
+    step = steps.steps_for(row(missing), ADD, config())[0]
+    assert step["register"] == ["demo.planckly.com"], step["register"]
+    assert step["manual"] is True
