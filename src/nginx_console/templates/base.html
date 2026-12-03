@@ -65,7 +65,7 @@
                value="{{ q or '' }}" autocomplete="off">
       </form>
       <div class="who">
-        <span class="pill">{{ principal.username }} · {{ principal.role }}</span>
+        <span class="pill" title="You are signed in as this user, with this role.">{{ principal.username }} · {{ principal.role }}</span>
         <a class="tz" href="/tz/{{ 'utc' if tz == 'local' else 'local' }}">{{ 'local' if tz == 'local' else 'UTC' }}</a>
         <form method="post" action="/logout" class="inline"><button class="link">{{ ico('log-out') }}Sign Out</button></form>
       </div>

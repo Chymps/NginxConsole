@@ -1,0 +1,58 @@
+{# Every label on every page, in one place, with the sentence that explains it on hover.
+
+   A tag nobody can decode is noise: `shared certificate` on a block that shows its own
+   certificate is the example that produced this file. Each macro takes the text and adds the
+   `title` from HELP, so the wording lives here and not in ten templates. Dynamic flags (they
+   carry a host name or a count) are matched by prefix/suffix in `flag`.
+#}
+{% set HELP = {
+  'managed': 'The helper wrote this file, so the console can add names, blocks and certificates to it.',
+  'hand-written': 'The helper did not write this file. It is shown read-only: the tool refuses to edit a file it did not render.',
+  'shared certificate': 'This block uses a certificate lineage that also serves something else, so the console will not expand it — that would rewrite the other site\'s certificate too.',
+  'covers every name': 'Every server_name in this block is present in the certificate it uses.',
+  'not covered': 'No certificate lineage on this host covers this name yet.',
+  'no certificate set': 'This server block has no ssl_certificate directive, so nothing is served over TLS from it.',
+  'never checked in': 'The host is in config.json but has never published an inventory — its console is down or cannot reach the database.',
+  'stale': 'No inventory for longer than three snapshot intervals (15 minutes by default). The numbers beside it are from that older snapshot.',
+  'config drift': 'This host\'s config.json differs from the one this console is running with. Both hosts must carry the same file apart from host_id.',
+  'inventory failed': 'The last inventory run on that host returned an error; its numbers are from the last successful run.',
+  'nginx -t fails': 'The configuration on that host does not pass nginx -t right now. Fix it before applying anything.',
+  'expiring': 'This certificate expires within 30 days.',
+  'expired': 'This certificate has already expired.',
+  'orphan': 'No enabled vhost references this certificate lineage.',
+  'no renew hook': 'The renewal config has no deploy hook, so a renewal would not reload nginx.',
+  'queued': 'Waiting for its host: only that host\'s console can run it.',
+  'running': 'In progress on that host.',
+  'succeeded': 'Finished with exit code 0 and a JSON result that said ok.',
+  'failed': 'Finished with a non-zero exit, or a result that said not ok. The output has the reason.',
+  'cancelled': 'Never ran: the job it depended on failed first.',
+  'preview': 'A read-only dry run. It writes nothing and issues nothing.',
+  'apply': 'A real run: it writes the file, issues the certificate and reloads nginx.',
+  'pending': 'Has not run yet.',
+  'ok': 'Done, and the check passed.',
+  'fail': 'This step failed here. Everything after it was skipped.',
+  'skipped': 'Not reached, because an earlier step failed.',
+  'manual': 'Needs the operator; the console cannot do this part.',
+  'your action': 'This step is yours: do it before pressing Apply.'
+} %}
+
+{% macro tag(text, kind='', help='') -%}
+<span class="tag{% if kind %} {{ kind }}{% endif %}"{% if help or HELP.get(text) %} title="{{ help or HELP.get(text) }}"{% endif %}>{{ text }}</span>
+{%- endmacro %}
+
+{% macro pill(text, kind='', help='') -%}
+<span class="pill{% if kind %} {{ kind }}{% endif %}"{% if help or HELP.get(text) %} title="{{ help or HELP.get(text) }}"{% endif %}>{{ text }}</span>
+{%- endmacro %}
+
+{# Site/block flags are built in the viewmodel, so their text carries the host or the count. #}
+{% macro flag(text, kind='warn') -%}
+{%- set hint = 'A warning derived from that host\'s own inventory.' -%}
+{%- if text.startswith('only on') -%}
+  {%- set hint = 'This site exists on some hosts but not on others that are reporting: the file is missing there, so the two hosts serve different names. Fix it before adding domains.' -%}
+{%- elif text.endswith('not in cert') -%}
+  {%- set hint = 'Names in this file that the certificate it points at does not cover. Browsers will warn on those names.' -%}
+{%- elif text == 'cert file missing' -%}
+  {%- set hint = 'A block points at a certificate path that does not exist on that host.' -%}
+{%- endif -%}
+{{ tag(text, kind, hint) }}
+{%- endmacro %}

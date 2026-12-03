@@ -2,6 +2,7 @@
 {% block title %}overview · nginx-console{% endblock %}
 {% from "_rename.html" import rename_icon, rename_dialog %}
 {% from "_icons.html" import ico %}
+{% from "_labels.html" import tag, pill, flag %}
 {% block content %}
 <div class="page-head">
   <h1>Overview</h1>
@@ -34,8 +35,8 @@
   <article class="blockcard sitecard">
     <header>
       <a class="mono blockname" href="/sites/{{ site.key }}">{{ site.label }}</a>{{ rename_icon(site) }}
-      {% if site.managed %}<span class="tag">managed</span>{% else %}<span class="tag dim">hand-written</span>{% endif %}
-      {% for flag in site.flags %}<span class="tag warn">{{ flag }}</span>{% endfor %}
+      {% if site.managed %}{{ tag('managed') }}{% else %}{{ tag('hand-written', 'dim') }}{% endif %}
+      {% for item in site.flags %}{{ flag(item) }}{% endfor %}
     </header>
     <section class="blockpart">
       <h3>Domains</h3>
@@ -112,14 +113,14 @@
     <tr>
       <td>
         <b class="mono">{{ card.host }}</b>
-        {% if not card.seen %}<span class="tag bad">never checked in</span>{% endif %}
-        {% if card.stale %}<span class="tag warn">stale</span>{% endif %}
-        {% if card.drift %}<span class="tag warn">config drift</span>{% endif %}
-        {% if card.seen and not card.ok %}<span class="tag bad">inventory failed</span>{% endif %}
+        {% if not card.seen %}{{ tag('never checked in', 'bad') }}{% endif %}
+        {% if card.stale %}{{ tag('stale') }}{% endif %}
+        {% if card.drift %}{{ tag('config drift') }}{% endif %}
+        {% if card.seen and not card.ok %}{{ tag('inventory failed', 'bad') }}{% endif %}
       </td>
       {% if card.seen %}
       <td class="mono">{{ card.nginx.version or '?' }}
-        {% if card.nginx.test_ok is defined and not card.nginx.test_ok %}<span class="tag bad">nginx -t fails</span>{% endif %}
+        {% if card.nginx.test_ok is defined and not card.nginx.test_ok %}{{ tag('nginx -t fails', 'bad') }}{% endif %}
       </td>
       <td>{{ card.sites }}</td>
       <td>{{ card.certs }}</td>

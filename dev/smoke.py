@@ -92,6 +92,7 @@ def main() -> int:
                                               client.get("/", params={"help": "hosts"})), \
             "?help=hosts must open the dialog server-side, so it works without JS"
         assert "one host only" not in home, "the old flag wording is back"
+        assert home.count('title="') >= 4, "labels must explain themselves on hover"
         print("    hosts: table with 7 columns, queue and expiry, help dialog opens from the URL")
 
         # buttons: one shared base rule, title case, an icon each
@@ -154,6 +155,17 @@ def main() -> int:
             "a hand-written site needs its block cards"
         assert 'data-dialog="add-names-1"' not in hand, \
             "a hand-written file must not offer edits"
+        assert "shared certificate" not in hand, \
+            "a hand-written block must not claim a shared certificate it cannot know about"
+        assert "add blocks with the CLI" in hand and 'id="cli-blocks-help"' in hand, \
+            "a hand-written file needs the CLI note and the dialog behind its ?"
+        assert 'data-dialog="add-block-dialog"' not in hand, \
+            "no add-block button when the helper would refuse to edit the file"
+        assert 'id="cli-blocks-help" open' in show(
+            "GET /sites/planckly?cli=blocks",
+            client.get("/sites/planckly", params={"cli": "blocks"})), \
+            "?cli=blocks must open the dialog server-side"
+        assert 'title="' in hand, "labels must explain themselves on hover"
         print("    hand-written site: file-name identity, cards, no edit actions")
         assert 'data-dialog="add-names-1"' in detail, "no add-names trigger"
         assert 'data-dialog="add-block-dialog"' in detail, "no add-block trigger"

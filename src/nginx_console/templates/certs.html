@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "_labels.html" import pill %}
 {% block title %}certificates · nginx-console{% endblock %}
 {% block content %}
 <h1>Certificates</h1>
@@ -12,7 +13,7 @@
     <td>{{ row.cert.not_after }}</td>
     <td class="{% if row.cert.days_left is not none and row.cert.days_left < 0 %}bad{% elif row.cert.days_left is not none and row.cert.days_left < 30 %}warn{% endif %}">{{ row.cert.days_left }}</td>
     <td class="wrap">{{ row.cert.used_by|join(', ') or '—' }}</td>
-    <td>{% for flag in row.flags %}<span class="pill warn">{{ flag }}</span> {% endfor %}</td>
+    <td>{% for item in row.flags %}{{ pill(item, 'warn') }} {% endfor %}</td>
   </tr>
   {% endfor %}
 </table>

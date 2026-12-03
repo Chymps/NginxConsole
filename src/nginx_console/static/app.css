@@ -329,3 +329,5 @@ dialog pre { margin: 0 0 10px; }
 pre.cmd { background: #0d0d0f; margin: 0 0 8px; max-height: 220px; }
 .step .facts { grid-template-columns: 190px 1fr; margin-bottom: 8px; }
 @media (max-width: 900px) { .step { grid-template-columns: 1fr; } }
+.handwritten-note { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12px; }
+.handwritten-note .help { font-size: 12px; }

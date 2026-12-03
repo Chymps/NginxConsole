@@ -88,6 +88,7 @@ async def render_site(request: Request, site_key: str, *, open_add: str | bool |
         "block_form": block_form or {}, "upstreams": request.app.state.config.upstream_hosts,
         "open_issue": request.query_params.get("issue"),
         "open_rename": request.query_params.get("rename"),
+        "open_cli": request.query_params.get("cli"),
     }, status_code=status_code)
 
 
