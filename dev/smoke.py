@@ -86,6 +86,14 @@ def main() -> int:
         assert detail.index("Blocks") < detail.index("Configuration"), \
             "Configuration must come after the blocks"
         assert 'class="crumbs"' in detail and 'href="/"' in detail, "no breadcrumb trail"
+        assert 'class="blockcard sitecard"' in home, "the overview lost its site grid"
+        assert 'href="/sites/planckly"' in home, "a hand-written site must be reachable"
+        hand = show("GET /sites/planckly", client.get("/sites/planckly"))
+        assert "hand-written" in hand and 'class="blockcard"' in hand, \
+            "a hand-written site needs its block cards"
+        assert 'data-dialog="add-names-1"' not in hand, \
+            "a hand-written file must not offer edits"
+        print("    hand-written site: file-name identity, cards, no edit actions")
         assert 'data-dialog="add-names-1"' in detail, "no add-names trigger"
         assert 'data-dialog="add-block-dialog"' in detail, "no add-block trigger"
         assert 'id="add-names-1"' in detail, "no add-names dialog"

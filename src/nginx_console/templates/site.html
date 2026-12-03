@@ -40,7 +40,6 @@
   {% endif %}
 </section>
 
-{% if site.managed %}
 <div class="panel-head blocks-head">
   <h2>Blocks</h2>
   <a class="button" href="/sites/{{ site.key }}?addblock=1" data-dialog="add-block-dialog">add a server block</a>
@@ -76,7 +75,7 @@
       {% else %}
         <p class="bad small">no certificate set on this block</p>
       {% endif %}
-      {% if block.uncovered %}
+      {% if block.uncovered and site.managed %}
       <p>
         <a class="button primary" href="/sites/{{ site.key }}?issue={{ block.block|urlencode }}"
            data-dialog="issue-{{ block.block|replace('.', '-') }}">issue a certificate</a>
@@ -104,13 +103,16 @@
     </section>
 
     <footer>
+      {% if site.managed %}
       <a class="button ghost" href="/sites/{{ site.key }}?add={{ block.block|urlencode }}"
          data-dialog="add-names-{{ loop.index }}">add names</a>
+      {% else %}
+      <span class="muted small">hand-written file — add names with the CLI</span>
+      {% endif %}
     </footer>
   </article>
   {% endfor %}
 </div>
-{% endif %}
 
 <section class="panel">
   <div class="panel-head"><h2>Configuration</h2><span class="muted small">from the file header</span></div>

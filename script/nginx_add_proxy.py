@@ -1453,6 +1453,7 @@ def _site_payload(site: Site) -> dict:
             "cert_path_exists": server["cert_path_exists"],
             "locations": server["locations"],
             "location_list": server.get("location_list", []),
+            "max_body": server.get("client_max_body_size") or None,
         })
     return payload
 

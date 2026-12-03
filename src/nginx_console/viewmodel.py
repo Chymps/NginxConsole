@@ -20,6 +20,16 @@ class Block:
     cert: str | None
     cert_exists: bool
     locations: int
+    routes: list[dict] = field(default_factory=list)
+    max_body: str | None = None
+
+    @property
+    def cert_name(self) -> str:
+        path = (self.cert or "").replace("\\", "/")
+        parts = path.split("/")
+        if "live" in parts and parts.index("live") + 1 < len(parts):
+            return parts[parts.index("live") + 1]
+        return ""
 
     @property
     def is_https(self) -> bool:
@@ -126,16 +136,13 @@ class Model:
                  "managed": site.managed, "domains": len(site.names)} for site in self.sites]
 
 
-def _site_key(file: str, servers: list[dict], managed_info: dict | None) -> str:
-    if managed_info and managed_info.get("site"):
-        return managed_info["site"]
-    for server in servers:
-        if "443" in " ".join(server.get("listen", [])) and server.get("names"):
-            return server["names"][0]
-    for server in servers:
-        if server.get("names"):
-            return server["names"][0]
-    return file.rsplit(".", 1)[0]
+def _site_key(file: str) -> str:
+    """A site is its file: `planckly` is the site `planckly`, not one of its server_names.
+
+    The file name is the only name that exists on disk, so it is the only one that can be
+    the identity — every server_name in it is a *domain of* the site, not the site.
+    """
+    return file
 
 
 def build(snapshots: dict[str, dict], config: Config, cards: list[dict],
@@ -151,7 +158,7 @@ def build(snapshots: dict[str, dict], config: Config, cards: list[dict],
         certs[host] = data.get("certs", [])
         for row in data.get("sites", []):
             info = row.get("managed_info") or None
-            key = _site_key(row["file"], row.get("servers", []), info)
+            key = _site_key(row["file"])
             site = sites.get(key)
             if site is None:
                 site = SiteView(key=key, label=key, file=row["file"],
@@ -170,7 +177,9 @@ def build(snapshots: dict[str, dict], config: Config, cards: list[dict],
                       proxy_pass=server.get("proxy_pass"),
                       cert=server.get("ssl_certificate"),
                       cert_exists=bool(server.get("cert_path_exists")),
-                      locations=int(server.get("locations") or 0))
+                      locations=int(server.get("locations") or 0),
+                      routes=list(server.get("location_list") or []),
+                      max_body=server.get("max_body"))
                 for server in row.get("servers", [])
             ]
             if info:
@@ -222,6 +231,26 @@ def build(snapshots: dict[str, dict], config: Config, cards: list[dict],
                         if "live" in parts and parts.index("live") + 1 < len(parts):
                             site.cert_name = parts[parts.index("live") + 1]
         site.flags = _site_flags(site)
+    # hand-written files get the same cards, from their own server blocks; the console
+    # shows them read-only because the helper will not edit a file it did not write
+    for site in sites.values():
+        if site.managed_blocks:
+            continue
+        for host in site.hosts:
+            for block in site.blocks.get(host, []):
+                if not block.names or not block.is_https:
+                    continue
+                site.managed_blocks.append({
+                    "block": block.names[0], "names": list(block.names),
+                    "upstream_host": (block.proxy_pass or "").replace("http://", "").rsplit(":", 1)[0]
+                    or "—",
+                    "upstream_port": (block.proxy_pass or "").rsplit(":", 1)[-1] or None,
+                    "max_body": block.max_body,
+                    "cert_name": block.cert_name, "cert_owned": False,
+                    "missing_in_cert": [], "uncovered": [], "routes": block.routes,
+                    "seen_on": [host], "read_only": True,
+                })
+
     ordered = sorted(sites.values(), key=lambda s: (not s.managed, s.label))
     # names with no lineage covering them on any host the block lives on
     for site in ordered:

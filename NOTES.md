@@ -251,3 +251,18 @@ The site detail page keeps working (`/sites/{key}`), and its breadcrumb is now `
 instead of `Overview / Sites / <site>`. Sidebar navigation lost the two entries; the switcher and the
 top-bar search are unchanged. Smoke asserts `/domains` returns 404 so the removal cannot quietly come
 back.
+## A site is its file; block cards everywhere (2026-12-03)
+
+- **Identity is the file name.** `_site_key` used to prefer `managed_info.site` and otherwise the
+  first HTTPS `server_name`, which named the hand-written file `planckly` after
+  `loyalty.game.planckly.com`. It is now the file's basename, full stop: `planckly`, `app.planckly.com`,
+  `promocue.planckly.com.conf` (that fixture kept the old suffix on purpose). Every `server_name` is a
+  *domain of* the site, never the site. The switcher, the overview grid, `/sites/{key}` and the helper
+  lookup all agree because they all key on the same thing.
+- **Block cards render for hand-written files too.** They are synthesized from the file's own HTTPS
+  server blocks (names, upstream from `proxy_pass`, certificate from the `ssl_certificate` path, and
+  the routes from `location_list`). Actions stay absent on those cards with an explicit
+  `hand-written file — add names with the CLI`, because the helper refuses to edit a file it did not
+  write; managed blocks keep `add names`, `issue a certificate` and `add a server block`.
+- The overview keeps its site grid, and the smoke now asserts it, asserts `planckly` is reachable by
+  its file name, and asserts that its page offers no edit dialogs.
