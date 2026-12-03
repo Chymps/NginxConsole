@@ -581,3 +581,31 @@ checks, red against `preview.js` absent), smoke asserts the confirm text, that t
 queues nothing, the six-step timeline, the highlighted manual step for an unregistered name, the
 new dropdown labels and that only one `hand-written` tag renders. 250 tests, `ruff` clean, smoke
 green.
+## Labels explain themselves, and hand-written files stop pretending (2026-12-03)
+
+- **`shared certificate` was a lie on hand-written files.** The template rendered it whenever
+  `block.cert_owned` was false, and the viewmodel sets that for every block it *synthesises* from a
+  file the helper never wrote — so the planckly page tagged both its blocks "shared certificate"
+  while each showed its own lineage. The tag is now gated on `site.managed`: only a managed block
+  whose lineage really is shared (another vhost references it, so expanding it would rewrite that
+  site's certificate) gets it.
+- **Every label carries a one-line explanation on hover.** `templates/_labels.html` holds one HELP
+  dictionary and three macros (`tag`, `pill`, `flag`), so the wording lives in one file instead of
+  ten templates: `managed`, `hand-written`, `shared certificate`, `covers every name`, `stale`,
+  `config drift`, `never checked in`, `queued`/`running`/`succeeded`/`failed`/`cancelled`, the
+  timeline's `manual`/`pending`/`skipped`, `expiring`/`orphan`/`no renew hook`, and the dynamic site
+  flags (matched by prefix, since they carry a host name or a count). It is a plain `title`, so it
+  works with no JS and no extra request.
+- **Add Server Block no longer appears where it cannot work.** The button was rendered for every
+  site while its dialog was only rendered for managed ones — so on planckly (hand-written, two
+  blocks) the click did nothing and, with no dialog to find, became a navigation to `?addblock=1`.
+  A hand-written site now shows `hand-written file — add blocks with the CLI` plus a **?** that opens
+  a dialog with what actually works, because the honest answer is not "run add-block": the helper
+  refuses a file it did not render. The dialog shows the command that fails (`not_managed`), then
+  the two real options — give the names their own managed site, or edit the file and
+  `nginx -t && systemctl reload nginx` — and says the console picks the new block up at the next
+  inventory. `?cli=blocks` renders the dialog open, like `?rename=`.
+
+Evidence: smoke asserts no `shared certificate` and no add-block button on the hand-written site,
+the CLI note and its dialog, the server-side `?cli=blocks` open, and tooltips present on the
+overview. 250 tests, `ruff` clean, smoke green.
