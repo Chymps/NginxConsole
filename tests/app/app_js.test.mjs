@@ -277,12 +277,25 @@ function visibleRows() {
 const timeline = new El("ol", { class: "timeline" });
 const timelineSteps = [];
 for (let i = 0; i < 3; i += 1) {
-  const step = new El("li", { class: "step ok" + (i === 1 ? " manual" : "") });
+  const step = new El("li", { class: "step " + (i === 1 ? "user waiting" : "auto done") });
   const head = new El("button", { class: "step-head", type: "button" });
   const body = new El("div", { class: "step-body" });
   step.append(head, body);
   timeline.append(step);
   timelineSteps.push({ step: step, head: head, body: body });
+}
+
+/* ---------- a second timeline: nothing waits on the user, one step left to run ---------- */
+
+const timeline2 = new El("ol", { class: "timeline" });
+const timeline2Steps = [];
+for (const cls of ["step auto done", "step auto pending"]) {
+  const step = new El("li", { class: cls });
+  const head = new El("button", { class: "step-head", type: "button" });
+  const body = new El("div", { class: "step-body" });
+  step.append(head, body);
+  timeline2.append(step);
+  timeline2Steps.push({ step: step, head: head, body: body });
 }
 
 /* ---------- a form that asks for a one-time code ---------- */
@@ -433,6 +446,10 @@ check("clicking a step opens its details",
   timelineSteps[2].body.hidden !== true && timelineSteps[1].body.hidden === true);
 check("…and the list records that it is scripted",
   timeline.getAttribute("data-js") === "1");
+
+check("with nothing waiting, the first unfinished step is the one opened",
+  timeline2Steps[1].body.hidden !== true && timeline2Steps[0].body.hidden === true,
+  JSON.stringify([timeline2Steps[0].body.hidden, timeline2Steps[1].body.hidden]));
 
 /* ---------- the one-time code gate ---------- */
 

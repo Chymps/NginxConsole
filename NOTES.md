@@ -816,3 +816,33 @@ with its Copy button. 282 tests, `ruff` clean, smoke green.
 Honest limit: the two-host path is covered by the helper tests and the job wiring, not end to end —
 the dev cluster is one host, so no `adopt` job is queued there. The first real two-host change
 should be watched on the jobs page (one `adopt` job per other host, before that host's dry run).
+
+## The running step stays open, and the page says when it is working (2026-12-03)
+
+- **The current step is chosen by state, not by position**: waiting on the operator first, then the
+  first step that has not run, and only for a finished chain the first one. Because the run page
+  refreshes itself every 3 s, that selection has to be derived from the DOM each time — which is
+  also why the old code was wrong: it tested for a `manual` class that had been renamed to `user`, so
+  every page opened step 0. Two harness fixtures now pin both branches (one with a waiting step, one
+  without).
+- **A spinner next to the host heading** while any of that host's jobs is queued or running — the DNS
+  check, a real run, an adopt job. It is a CSS-only spinner, static under
+  `prefers-reduced-motion`, and it comes with the 3 s refresh that was already there.
+
+## A way to issue a real certificate without touching production (2026-12-03)
+
+The registration target in the dev harness is fabricated (`name.replace(".", "-")` + the acme-dns
+suffix), so a CNAME created against it can never validate — the harness answers the check from a
+file, not from DNS. That is by design, and it is worth being explicit about, so `TESTING.md` now
+describes three levels: the stub harness (proves the code), a **staging** issuance on a test host
+(proves the certificate: real acme-dns, real DNS, real certbot, Let's Encrypt staging), and Pebble
+(offline, for CI later).
+
+For level 2 the helper needed a seam, which is the only code change: `NAP_CERTBOT_SERVER`, either
+`staging` (becomes `--staging`) or a URL (becomes `--server URL`), applied to both `issue` and
+`expand`. sudo's `env_reset` keeps it out of production unless a host deliberately keeps it, which
+`deploy/README-host.md` and the sudoers comment now say.
+
+Evidence: three helper tests (no flag by default, `staging` → `--staging`, a URL → `--server URL` in
+the right position in the argv), two harness checks for the step selection, and smoke asserting that
+a host with a job in flight renders the spinner. 285 tests, `ruff` clean, smoke green.

@@ -193,3 +193,32 @@ def test_max_body_and_host_are_rendered(env):
     assert "proxy_pass http://192.168.1.5:9000;" in text
     assert "# upstream: 192.168.1.5:9000" in text
     assert "# max-body: 10m" in text
+
+# ------------------------------------------------- the ACME server seam (test hosts only)
+
+def test_no_server_flag_by_default(env):
+    env.register("seam.planckly.com")
+    result = env.run("add", "seam.planckly.com", "8080", "--json")
+    assert result.rc == 0, result
+    calls = env.calls("certbot")
+    assert calls, "certbot was not called"
+    assert "--staging" not in calls[0]["argv"]
+    assert "--server" not in calls[0]["argv"]
+
+
+def test_staging_points_certbot_at_the_staging_server(env):
+    env.register("stagingtest.planckly.com")
+    env.extra_env = {"NAP_CERTBOT_SERVER": "staging"}
+    result = env.run("add", "stagingtest.planckly.com", "8080", "--json")
+    assert result.rc == 0, result
+    assert "--staging" in env.calls("certbot")[0]["argv"]
+
+
+def test_a_url_goes_through_as_a_server(env):
+    env.register("pebbletest.planckly.com")
+    env.extra_env = {"NAP_CERTBOT_SERVER": "https://localhost:14000/dir"}
+    result = env.run("add", "pebbletest.planckly.com", "8080", "--json")
+    assert result.rc == 0, result
+    argv = env.calls("certbot")[0]["argv"]
+    assert "--server" in argv
+    assert argv[argv.index("--server") + 1] == "https://localhost:14000/dir"

@@ -13,7 +13,7 @@
 {% for card in cards %}
 <section class="card hostcard">
   <div class="hostcard-head">
-    <h2>Running on host: <span class="mono">{{ card.host }}</span></h2>
+    <h2>Running on host: <span class="mono">{{ card.host }}</span>{% if card.busy %}<span class="spinner" role="status" title="The helper is working on this host — the page refreshes itself"></span>{% endif %}</h2>
     {% if card.row %}
     <a class="joblog" href="/jobs/{{ card.row.id }}"
        title="The helper's full output, exit code and JSON result for this step of the chain">{{ ico('arrow') }}Job log {{ card.row.id[:8] }}</a>

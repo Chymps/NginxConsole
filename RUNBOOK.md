@@ -65,6 +65,8 @@ Roles: `operator` does everything the product does; `admin` also sees Users and 
 
 ---
 
+Testing a real issuance off production: see [TESTING.md](TESTING.md).
+
 ## 2. Add a site
 
 1. **+ Add a site** in the sidebar. Names: one per line or comma separated, **the first line is

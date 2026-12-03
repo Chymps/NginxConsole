@@ -261,6 +261,10 @@ def _cards(rows: list[dict], change: ChangeRequest, config: Config) -> list[dict
             "adopt": card["adopt"], "row": effective,
             "state": _adopt_state(card["adopt"]) or _run_state(card["preview"], card["apply"]),
             "steps": steps_for(effective, change, config) if effective else [],
+            # Something is in flight on this host: the page spins a spinner next to the heading and
+            # keeps refreshing, so "it is doing something" never has to be guessed.
+            "busy": any(row and row["status"] in ("queued", "running")
+                        for row in (card["preview"], card["apply"], card["adopt"])),
         })
     return cards
 

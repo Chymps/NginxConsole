@@ -267,6 +267,11 @@ def main() -> int:
             "the code field needs its explanation for a value that is not a code"
         print("    review: the file text, six pending steps, Begin Process with a code")
 
+        # a host with a job in flight says so: the heading carries a spinner
+        first_look = client.get("/changes/%s" % group).text
+        assert 'class="spinner"' in first_look or "followed automatically" in first_look, \
+            "a host whose job is running must show that something is happening"
+
         run_page = wait_for_run(group)
         assert "followed automatically" in run_page, "the real run did not follow the dry run"
         assert 'class="step-mark done"' in run_page, "finished steps must show the tick"

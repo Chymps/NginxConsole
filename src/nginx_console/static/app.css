@@ -365,3 +365,14 @@ pre.cmd { background: #0d0d0f; margin: 0 0 8px; max-height: 220px; }
 .step-table th { font-size: 11px; text-transform: uppercase; letter-spacing: .04em; }
 .step-table td.ok { color: var(--ok); }
 .step-table td.bad { color: var(--warn); }
+
+/* A spinner for work that is in flight: next to a host heading while its job runs. */
+.spinner {
+  display: inline-block; width: 12px; height: 12px; margin-left: 9px; vertical-align: -1px;
+  border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%;
+  opacity: .75; animation: spin .7s linear infinite;
+}
+@keyframes spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) {
+  .spinner { animation: none; border-right-color: currentColor; opacity: .5; }
+}

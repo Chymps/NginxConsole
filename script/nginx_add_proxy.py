@@ -156,6 +156,11 @@ class Context:
         self.acme_register_file = env.get("NAP_ACME_REGISTER_FILE", "")
         self.legacy = tool("NAP_LEGACY", "/usr/local/sbin/nginx-add-proxy-legacy")
         self.certbot = tool("NAP_CERTBOT", "certbot")
+        # Seam: point certbot at another ACME server — "staging" (Let's Encrypt staging) or a URL
+        # such as https://localhost:14000/dir for Pebble. It exists so a test host can issue a
+        # *real* certificate without touching production rate limits; sudo's env_reset keeps it
+        # unreachable in production.
+        self.certbot_server = env.get("NAP_CERTBOT_SERVER", "").strip()
         self.nginx = tool("NAP_NGINX", "/usr/sbin/nginx")
         self.systemctl = tool("NAP_SYSTEMCTL", "systemctl")
         self.openssl = tool("NAP_OPENSSL", "openssl")
@@ -1120,6 +1125,15 @@ def check_map(ctx: Context) -> None:
                % ctx.nginx_dir)
 
 
+def server_args(ctx: Context) -> list[str]:
+    """`--staging`, or `--server URL`, when a test host asked for a different ACME server."""
+    if not ctx.certbot_server:
+        return []
+    if ctx.certbot_server == "staging":
+        return ["--staging"]
+    return ["--server", ctx.certbot_server]
+
+
 def issue(ctx: Context, names: list[str], cert_name: str, log: Log) -> tuple[str, str]:
     primary = names[0]
     argv = ctx.certbot + [
@@ -1128,7 +1142,7 @@ def issue(ctx: Context, names: list[str], cert_name: str, log: Log) -> tuple[str
         "--deploy-hook", "systemctl reload nginx",
         "--non-interactive",
         "--cert-name", cert_name,
-    ]
+    ] + server_args(ctx)
     for name in names:
         argv.extend(["-d", name])
     log("issuing a certificate for %s (%s)" % (primary, ", ".join(names)))
@@ -1155,7 +1169,7 @@ def expand(ctx: Context, names: list[str], cert_name: str, log: Log) -> tuple[st
         "--deploy-hook", "systemctl reload nginx",
         "--non-interactive", "--expand",
         "--cert-name", cert_name,
-    ]
+    ] + server_args(ctx)
     for name in ordered:
         argv.extend(["-d", name])
     log("expanding the certificate for %s with %s" % (cert_name, ", ".join(names)))
