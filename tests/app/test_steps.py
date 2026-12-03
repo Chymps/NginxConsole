@@ -1,8 +1,9 @@
-"""The two pure pieces behind the confirm page and the preview timeline.
+"""The pure pieces behind the confirm page and the run timeline.
 
 `vhostrender` renders the text a change will write by calling the *helper's own* renderer, so the
-confirm page cannot drift from the tool. `steps` turns a job row into the timeline the preview
-page shows: which step, in what order, what command runs, and which step needs the user.
+confirm page cannot drift from the tool. `steps` turns a job row into the timeline: which step, in
+what order, what command it runs, whether it needs the operator (`kind`) and whether it is done
+(`state`/`mark`).
 """
 from __future__ import annotations
 
@@ -14,6 +15,7 @@ sys.path.insert(0, os.path.join(ROOT, "src"))
 
 from nginx_console import steps, vhostrender  # noqa: E402
 from nginx_console.config import Config, Upstream  # noqa: E402
+from nginx_console.routes.changes import _run_state  # noqa: E402
 from nginx_console.validate import (  # noqa: E402
     build_add,
     build_add_block,
@@ -68,8 +70,8 @@ def result(**overrides) -> dict:
     return base
 
 
-def row(res: dict | None, status: str = "succeeded") -> dict:
-    return {"host": "api01", "kind": "preview", "status": status, "result": res,
+def row(res: dict | None, status: str = "succeeded", kind: str = "preview") -> dict:
+    return {"host": "api01", "kind": kind, "status": status, "result": res,
             "output": "", "id": "x"}
 
 
@@ -135,7 +137,9 @@ def keys(steps_list: list[dict]) -> list[str]:
 def test_the_timeline_is_the_helper_s_sequence_in_order():
     steps_list = steps.steps_for(row(result()), ADD, config())
     assert keys(steps_list) == ["prereqs", "cert", "vhost", "test", "reload", "probe"]
-    assert all(step["state"] == "ok" for step in steps_list), [s["state"] for s in steps_list]
+    assert [step["state"] for step in steps_list] == ["done"] * 6
+    assert all(step["kind"] == "auto" for step in steps_list)
+    assert [step["mark"] for step in steps_list] == ["done"] * 6
 
 
 def test_a_missing_dns_record_is_a_step_the_user_must_take():
@@ -143,13 +147,37 @@ def test_a_missing_dns_record_is_a_step_the_user_must_take():
         {"name": "app.planckly.com", "required": True, "registered": True, "cname_ok": True,
          "cname_target": "app.auth.acme-dns.io"},
         {"name": "demo.planckly.com", "required": True, "registered": False, "cname_ok": False,
-         "cname_target": "demo.auth.acme-dns.io"},
+         "cname_target": ""},
     ])
     step = steps.steps_for(row(missing), ADD, config())[0]
     assert step["key"] == "prereqs"
-    assert step["manual"] is True and step["state"] == "manual"
-    assert any("_acme-challenge.demo.planckly.com" in line for line in step["body"].splitlines())
-    assert any("prepare demo.planckly.com" in line for line in step["lines"])
+    assert step["kind"] == "user" and step["state"] == "waiting" and step["mark"] == "user"
+    assert step["mark_title"] == "Your step: the console cannot do this one"
+    assert "_acme-challenge.demo.planckly.com" in step["body"]
+    assert step["register"] == ["demo.planckly.com"]
+    assert step["lines"] == [], "the page must not hand out CLI commands any more"
+
+
+def test_a_step_that_cannot_be_done_yet_is_pending_with_its_number():
+    steps_list = steps.steps_for(row(None, "queued"), ADD, config())
+    assert keys(steps_list) == ["prereqs", "cert", "vhost", "test", "reload", "probe"]
+    assert {step["state"] for step in steps_list} == {"pending"}
+    assert {step["mark"] for step in steps_list} == {"number"}
+
+
+def test_the_marks_are_done_tick_user_or_robot():
+    """The badge is a fact, not decoration: done beats skipped beats kind, else a number."""
+    cases = [({"kind": "auto", "state": "pending"}, "number"),
+             ({"kind": "auto", "state": "done"}, "done"),
+             ({"kind": "auto", "state": "skipped"}, "skipped"),
+             ({"kind": "auto", "state": "failed"}, "robot"),
+             ({"kind": "user", "state": "pending"}, "user"),
+             ({"kind": "user", "state": "waiting"}, "user")]
+    for step, expected in cases:
+        decorated = steps.decorate([dict(step)])
+        assert decorated[0]["mark"] == expected, decorated[0]
+        assert decorated[0]["mark_title"] == steps.MARK_TITLES[expected]
+        assert decorated[0]["mark_title"], "every mark needs a tooltip"
 
 
 def test_an_expand_shows_the_expand_flag_and_every_name():
@@ -180,16 +208,13 @@ def test_a_failure_marks_its_step_and_skips_the_rest():
         nginx_test=None, reload=None, probes=[])
     steps_list = steps.steps_for(row(failed), ADD, config())
     states = {step["key"]: step["state"] for step in steps_list}
-    assert states["prereqs"] == "ok"
-    assert states["cert"] == "fail"
+    assert states["prereqs"] == "done"
+    assert states["cert"] == "failed"
     assert states["vhost"] == "skipped"
     assert states["probe"] == "skipped"
-
-
-def test_a_job_that_has_not_run_is_all_pending():
-    steps_list = steps.steps_for(row(None, "queued"), ADD, config())
-    assert keys(steps_list) == ["prereqs", "cert", "vhost", "test", "reload", "probe"]
-    assert {step["state"] for step in steps_list} == {"pending"}
+    marks = {step["key"]: step["mark"] for step in steps_list}
+    assert marks["cert"] == "robot", "an automated step keeps its robot even when it failed"
+    assert marks["vhost"] == "skipped"
 
 
 def test_issue_cert_has_no_vhost_step():
@@ -221,34 +246,33 @@ def register_result(target: str = "", already: bool = False) -> dict:
 REGISTER = build_register(["demo.planckly.com"], config())
 
 
-def test_a_registration_has_its_own_three_step_timeline():
+def test_a_registration_has_two_steps_the_second_one_yours():
     steps_list = steps.steps_for(row(register_result()), REGISTER, config())
-    assert keys(steps_list) == ["check", "register", "cname"]
-    assert steps_list[0]["state"] == "ok"
-    assert steps_list[1]["state"] == "manual", "a name to register is a step the operator starts"
-    assert steps_list[2]["manual"] is True and "_acme-challenge.demo.planckly.com" in \
-        steps_list[2]["body"]
-    assert "registrations.json" in steps_list[1]["note"]
+    assert keys(steps_list) == ["register", "cname"]
+    assert steps_list[0]["kind"] == "auto" and steps_list[0]["state"] == "pending"
+    assert steps_list[0]["mark"] == "number", "not started yet, so it shows its number"
+    assert steps_list[1]["kind"] == "user" and steps_list[1]["mark"] == "user"
+    assert "_acme-challenge.demo.planckly.com" in steps_list[1]["body"]
 
 
 def test_an_already_registered_name_needs_no_call():
     steps_list = steps.steps_for(row(register_result(target="demo.auth.acme-dns.io", already=True)),
                                  REGISTER, config())
-    assert steps_list[1]["state"] == "ok"
-    assert "already registered" in steps_list[1]["summary"]
+    assert steps_list[0]["state"] == "done"
+    assert "already registered" in steps_list[0]["summary"]
+    assert steps_list[1]["state"] == "waiting", "the record is still yours to create"
 
 
 def test_a_failed_registration_marks_the_call_and_skips_the_record():
     failed = register_result()
     failed.update({"ok": False, "error": {"code": "acme_dns_failed", "message": "boom"}})
-    states = {step["key"]: step["state"] for step in
-              steps.steps_for(row(failed), REGISTER, config())}
-    assert states == {"check": "ok", "register": "fail", "cname": "skipped"}
+    steps_list = steps.steps_for(row(failed), REGISTER, config())
+    assert [step["state"] for step in steps_list] == ["failed", "skipped"]
 
 
 def test_a_register_preview_is_pending_until_it_runs():
     steps_list = steps.steps_for(row(None, "queued"), REGISTER, config())
-    assert keys(steps_list) == ["check", "register", "cname"]
+    assert keys(steps_list) == ["register", "cname"]
     assert {step["state"] for step in steps_list} == {"pending"}
 
 
@@ -261,4 +285,16 @@ def test_an_unregistered_name_offers_the_register_button_data():
     ])
     step = steps.steps_for(row(missing), ADD, config())[0]
     assert step["register"] == ["demo.planckly.com"], step["register"]
-    assert step["manual"] is True
+    assert step["kind"] == "user"
+
+
+# ------------------------------------------------------------------ run state
+
+def test_the_run_state_says_which_kind_of_run_this_is():
+    assert "Dry run finished" in _run_state(row(result()))
+    assert "Finished" in _run_state(row(result(), kind="apply"))
+    assert "Queued" in _run_state(row(None, "queued"))
+    assert "Running now" in _run_state(row(None, "running"))
+    assert "Stopped" in _run_state(row(result(ok=False, error={"code": "certbot_failed"}),
+                                      "failed"))
+    assert "Never ran" in _run_state(row(None, "cancelled"))

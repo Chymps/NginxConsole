@@ -1,32 +1,71 @@
 {% extends "base.html" %}
-{% block title %}change preview · nginx-console{% endblock %}
+{% block title %}run · nginx-console{% endblock %}
 {% from "_icons.html" import ico %}
-{% from "_labels.html" import tag, pill %}
 {% block content %}
 {% if pending %}<meta http-equiv="refresh" content="3">{% endif %}
 <div class="page-head">
-  <h1>Preview</h1>
-  <p class="sub mono">{{ group }}</p>
+  <h1>{{ 'Register names' if apply_title == 'Register' else 'Run' }}</h1>
+  <p class="sub">What each step will run, and what it ran. The raw output of every step is in the
+    host's job log, linked on the right of each card.</p>
 </div>
+
+{% if ready %}
+<div class="begin">
+  <a class="button primary" href="?begin=1" data-dialog="begin-process">{{ ico('play') }}Begin Process</a>
+  <span class="muted small">Runs for real on {{ rows|length }} host{{ '' if rows|length == 1 else 's' }}. Nothing has been written yet.</span>
+</div>
+<dialog id="begin-process"{{ ' open' if open_begin else '' }}>
+  <form method="post" action="/changes/{{ group }}/apply">
+    <div class="dialog-head">
+      <h2>Begin Process</h2>
+      <button type="button" class="dialog-x" data-close aria-label="close">×</button>
+    </div>
+    <div class="dialog-body">
+      <p>This runs for real, one host at a time: it registers any name that still needs it, issues
+        the certificate, writes the vhost, tests the configuration and reloads nginx.</p>
+      <p class="muted small">A rejected <span class="mono">nginx -t</span> puts the previous file
+        back and does not reload. Nothing is deleted, ever.</p>
+      {% if stepped_up %}
+      <p class="muted small">Inside the 20-minute window — no code needed.</p>
+      {% else %}
+      <label>one-time code
+        <input name="totp" inputmode="numeric" autocomplete="one-time-code" maxlength="6">
+      </label>
+      {% endif %}
+    </div>
+    <div class="dialog-foot">
+      <button type="button" class="button ghost" data-close>{{ ico('x') }}Cancel</button>
+      <button class="button primary">{{ ico('play') }}Begin</button>
+    </div>
+  </form>
+</dialog>
+{% elif applied %}
+<p class="ok">Already started — this plan has been applied. Open <a href="/jobs">Jobs</a> for the run.</p>
+{% elif not pending %}
+<p class="bad">{{ blocked_reason }}</p>
+{% endif %}
 
 {% for row in rows %}
 <section class="card hostcard">
   <div class="hostcard-head">
-    <h2>{{ row.host }}</h2>
-    {{ pill(row.kind) }}
-    {{ pill(row.status, 'ok' if row.status=='succeeded' else ('warn' if row.status in ('queued','running') else 'bad')) }}
-    <a class="muted small" href="/jobs/{{ row.id }}">{{ ico('arrow') }}Open Job {{ row.id[:8] }}</a>
+    <h2>Running on host: <span class="mono">{{ row.host }}</span></h2>
+    <a class="joblog" href="/jobs/{{ row.id }}"
+       title="The helper's full output, exit code and JSON result for this host">{{ ico('arrow') }}Job log {{ row.id[:8] }}</a>
   </div>
-  {% if row.result and row.result.error %}<p class="error">{{ row.result.error.message }}</p>{% endif %}
+  <p class="run-state">{{ run_state[row.host] }}</p>
 
   <ol class="timeline">
     {% for step in steps[row.host] %}
-    <li class="step {{ step.state }}{{ ' manual' if step.manual else '' }}" data-step="{{ step.key }}">
+    <li class="step {{ step.kind }} {{ step.state }}" data-step="{{ step.key }}">
       <button type="button" class="step-head" aria-expanded="{{ 'true' if loop.first else 'false' }}">
-        <span class="step-index">{{ loop.index }}</span>
+        <span class="step-mark {{ step.mark }}" title="{{ step.mark_title }}">
+          {%- if step.mark == 'number' -%}{{ loop.index }}
+          {%- elif step.mark == 'done' -%}{{ ico('check') }}
+          {%- elif step.mark == 'skipped' -%}{{ ico('ff') }}
+          {%- elif step.mark == 'user' -%}{{ ico('user') }}
+          {%- else -%}{{ ico('robot') }}{%- endif -%}
+        </span>
         <span class="step-title">{{ step.title }}</span>
-        {{ pill(step.state, 'ok' if step.state == 'ok' else ('bad' if step.state == 'fail' else ('warn' if step.state in ('manual', 'pending') else ''))) }}
-        {% if step.manual %}{{ tag('your action') }}{% endif %}
       </button>
       <div class="step-body">
         {% if step.summary %}<p class="step-summary">{{ step.summary }}</p>{% endif %}
@@ -42,7 +81,12 @@
         {% if step.register %}
         <form method="get" action="/register" class="inline">
           <input type="hidden" name="names" value="{{ step.register|join(', ') }}">
-          <button class="button primary">{{ ico('check') }}Register {{ step.register|length }} Name{{ '' if step.register|length == 1 else 's' }}</button>
+          <button class="button primary">{{ ico('check') }}Register {{ step.register|length }} name{{ '' if step.register|length == 1 else 's' }} for me</button>
+        </form>
+        {% endif %}
+        {% if step.kind == 'user' and step.state != 'pending' %}
+        <form method="post" action="/changes/{{ group }}/recheck" class="inline">
+          <button class="button primary" title="I have created the record — check it again">{{ ico('check') }}Done</button>
         </form>
         {% endif %}
         {% if step.note %}<p class="muted small">{{ step.note }}</p>{% endif %}
@@ -51,28 +95,9 @@
     {% endfor %}
   </ol>
 
-  {% if row.output %}<details><summary>helper output</summary><pre>{{ row.output }}</pre></details>{% endif %}
+  {% if row.output %}<details><summary>Helper output for {{ row.host }}</summary><pre>{{ row.output }}</pre></details>{% endif %}
 </section>
 {% endfor %}
-
-{% if applied %}
-  <p class="ok">Applied — {{ applied }} job(s) queued. Watch them on <a href="/jobs">Jobs</a>.</p>
-{% elif ready %}
-  <section class="card">
-    <h2>{{ apply_title }}</h2>
-    {% if stepped_up %}
-      <p class="muted">Inside the 20-minute window — no code needed.</p>
-    {% else %}
-      <p class="muted">A TOTP code is needed for the first change in each 20-minute window.</p>
-    {% endif %}
-    <form method="post" action="/changes/{{ group }}/apply" class="row">
-      {% if not stepped_up %}<label>code <input name="totp" inputmode="numeric" autocomplete="one-time-code" maxlength="6"></label>{% endif %}
-      <button class="button primary">{{ ico('play') }}{{ apply_label }}</button>
-    </form>
-  </section>
-{% elif not pending %}
-  <p class="bad">Not ready to apply: {{ 'the preview is older than 15 minutes' if not fresh else 'not every host succeeded' }}.</p>
-{% endif %}
 {% endblock %}
 
 {% block scripts %}<script src="/static/js/preview.js"></script>{% endblock %}

@@ -205,6 +205,24 @@ async def _group_jobs(pool, group: str) -> list[dict]:
              "output": r[9] or "", "args": r[10] or {}} for r in rows]
 
 
+def _run_state(row: dict) -> str:
+    """One sentence per host: is this a dry run, is it running, or did it stop?"""
+    status = row["status"]
+    if status == "queued":
+        return "Queued — waiting for this host's console to pick it up."
+    if status == "running":
+        return "Running now. The steps below fill in as the helper reports."
+    if status == "cancelled":
+        return "Never ran: an earlier host failed first."
+    if status == "failed":
+        return ("Stopped at the step marked red — its details carry the reason, and nothing after "
+                "it ran.")
+    if row["kind"] == "preview":
+        return ("Dry run finished. Nothing was written: no certificate issued, no file changed, "
+                "nginx not reloaded. Begin Process runs it for real.")
+    return "Finished. These are the commands that ran on this host."
+
+
 @router.get("/changes/{group}", response_class=HTMLResponse)
 async def change_page(request: Request, group: str):
     principal = auth.require_user(request)
@@ -227,12 +245,27 @@ async def change_page(request: Request, group: str):
     change = ChangeRequest.from_args(rows[0]["args"]) if rows else None
     steps = {row["host"]: steps_for(row, change, config) for row in rows} if change else {}
     registering = bool(change and change.action == "register")
+    # Only a group of *dry runs* can be started; this page is also where a run is shown.
+    is_plan = all(row["kind"] == "preview" for row in rows)
+    if not is_plan:
+        blocked_reason = "This is the run itself — the plan was already started on this page."
+    elif applied:
+        blocked_reason = "This plan has already been applied."
+    elif not fresh:
+        blocked_reason = ("This plan is older than 15 minutes — start the change again so every "
+                          "host checks the current state.")
+    elif not ready:
+        blocked_reason = "Not every host finished its dry run, so this cannot be started yet."
+    else:
+        blocked_reason = ""
     return _render(request, "change.html", {
-        "group": group, "rows": rows, "steps": steps, "ready": ready and fresh and not applied,
-        "applied": applied, "fresh": fresh,
+        "group": group, "rows": rows, "steps": steps,
+        "ready": ready and fresh and not applied and is_plan,
+        "applied": applied, "fresh": fresh, "blocked_reason": blocked_reason,
+        "run_state": {row["host"]: _run_state(row) for row in rows},
+        "open_begin": request.query_params.get("begin") == "1",
         "apply_title": "Register" if registering else "Apply",
-        "apply_label": "Register on Every Host" if registering else "Apply on Every Host",
-        "crumbs_here": "preview", "stepped_up": principal.stepped_up if principal else False,
+        "crumbs_here": "run", "stepped_up": principal.stepped_up if principal else False,
         "pending": any(row["status"] in ("queued", "running") for row in rows),
     })
 
@@ -247,6 +280,9 @@ async def change_apply(request: Request, group: str):
     rows = await _group_jobs(pool, group)
     if not rows:
         raise HTTPException(status_code=404, detail="no such change group")
+    if any(row["kind"] != "preview" for row in rows):
+        raise HTTPException(status_code=409,
+                            detail="this plan has already been started; this group is the run")
     if any(row["status"] != "succeeded" for row in rows):
         raise HTTPException(status_code=409, detail="every host preview must succeed first")
 
@@ -278,7 +314,28 @@ async def change_apply(request: Request, group: str):
                      detail={"preview_group": group, "group": apply_group,
                              "action": request_obj.action, "names": request_obj.names,
                              "hosts": [row["host"] for row in rows]})
-    return RedirectResponse("/changes/%s" % group, status_code=303)
+    # Land on the run itself: the same page, now showing what each step actually ran.
+    return RedirectResponse("/changes/%s" % apply_group, status_code=303)
+
+
+@router.post("/changes/{group}/recheck")
+async def change_recheck(request: Request, group: str):
+    """'Done' on a step that needs the operator: check the same change again, from scratch.
+
+    A dry run is the only thing queued here, so this is free of side effects — it exists because
+    the record a user had to create is not something a helper can verify after the fact.
+    """
+    auth.require_user(request)
+    pool = request.app.state.pool
+    rows = await _group_jobs(pool, group)
+    if not rows:
+        raise HTTPException(status_code=404, detail="no such change group")
+    request_obj = ChangeRequest.from_args(rows[0]["args"])
+    hosts = [row["host"] for row in rows]
+    await auth.audit(request, "change.recheck",
+                     detail={"group": group, "action": request_obj.action,
+                             "names": request_obj.names, "hosts": hosts})
+    return await _start_preview(request, request_obj, hosts)
 
 
 @router.get("/jobs", response_class=HTMLResponse)

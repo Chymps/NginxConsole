@@ -26,7 +26,7 @@ BLOCK_SITE = "shop.app.planckly.com"
 FAKE = pathlib.Path(__file__).resolve().parent / "fake-root"
 # The apply button's label, in one place: it is title case now, and the smoke used to grep for
 # the lower-case string in four separate spots.
-APPLY_LABEL = "Apply on Every Host"
+BEGIN_LABEL = "Begin Process"
 
 
 def code() -> str:
@@ -252,17 +252,19 @@ def main() -> int:
         for _ in range(30):
             time.sleep(1)
             blocked_page = client.get("/changes/%s" % blocked_group).text
-            if "Not ready" in blocked_page:
+            if "cannot be started" in blocked_page or "Stopped at the step" in blocked_page:
                 break
-        assert 'class="step manual' in blocked_page, \
-            "the prerequisite step must be highlighted when it needs the operator"
-        assert "your action" in blocked_page and "needs you" in blocked_page
+        assert 'class="step user' in blocked_page, \
+            "the DNS step must be marked with the user icon, not a label"
+        assert 'title="Your step: the console cannot do this one"' in blocked_page
         assert "_acme-challenge.demo.planckly.com" in blocked_page, \
             "the record to create must be spelled out"
-        print("    an unregistered name is a highlighted step: prepare + the CNAME to create")
+        assert "nginx-add-proxy prepare" not in blocked_page, \
+            "the page must not hand out CLI commands any more"
+        print("    an unregistered name is a user step: the record, and a Register button")
 
         # …and the browser can do the registration itself, without the CLI
-        assert 'action="/register"' in blocked_page and "Register 1 Name" in blocked_page, \
+        assert 'action="/register"' in blocked_page and "Register 1 name for me" in blocked_page, \
             "an unregistered name must offer the register flow"
         register_page = show("GET /register?names=demo.planckly.com",
                              client.get("/register", params={"names": "demo.planckly.com"}))
@@ -270,14 +272,14 @@ def main() -> int:
         started = client.post("/register", data={"names": "demo.planckly.com", "totp": code()})
         show("POST /register (preview)", started, expect=303)
         register_group = started.headers["location"].rsplit("/", 1)[-1]
+        register_preview = ""
         for _ in range(30):
             time.sleep(1)
             register_preview = client.get("/changes/%s" % register_group).text
-            if APPLY_LABEL in register_preview or "Register on Every Host" in register_preview \
-                    or "Not ready" in register_preview:
+            if BEGIN_LABEL in register_preview or "Stopped at the step" in register_preview:
                 break
-        assert "Register on Every Host" in register_preview, \
-            "the register preview is not ready to apply"
+        assert BEGIN_LABEL in register_preview, "the register plan is not ready to start"
+        assert "Register names" in register_preview
         assert 'data-step="register"' in register_preview and 'data-step="cname"' in \
             register_preview, "the register timeline is missing its steps"
         show("POST register apply",
@@ -302,25 +304,37 @@ def main() -> int:
         for _ in range(30):
             time.sleep(1)
             preview = client.get("/changes/%s" % group).text
-            if "Apply" in preview or "Not ready" in preview:
+            if BEGIN_LABEL in preview or "cannot be started" in preview:
                 break
-        ready = APPLY_LABEL in preview
-        print("    preview rendered, %s" % ("ready to apply" if ready else "NOT ready"))
+        ready = BEGIN_LABEL in preview
+        print("    plan rendered, %s" % ("ready to begin" if ready else "NOT ready"))
         if not ready:
             print(preview[:1500].encode("ascii", "replace").decode())
             return 1
-        assert "Open Job" in preview, "the job link is not title case"
-        assert 'class="timeline"' in preview, "the preview has no timeline"
+        # the page says what it is, and what each badge means
+        assert "Running on host:" in preview, "the host heading is missing"
+        assert "Dry run finished" in preview, "the page must say this was a dry run"
+        assert "Job log" in preview, "the job log link must say what it is"
+        assert 'class="timeline"' in preview, "the plan has no timeline"
         assert preview.count('class="step ') == 6, \
             "expected six steps for one host, found %d" % preview.count('class="step ')
         for key in ("prereqs", "cert", "vhost", "test", "reload", "probe"):
             assert 'data-step="%s"' % key in preview, "the timeline lost the %s step" % key
-        assert "Check the DNS prerequisites" in preview and "Reload nginx" in preview
+        assert 'data-step="prereqs"' in preview, "the DNS step is missing"
+        assert 'title="Done"' in preview and 'class="step-mark done"' in preview, \
+            "a finished step must carry the tick and its tooltip"
+        assert "Add the DNS record" in preview and "Reload nginx" in preview
+        assert 'id="begin-process"' in preview, "no Begin Process dialog"
+        assert 'id="begin-process" open' in show(
+            "GET /changes/%s?begin=1" % group, client.get("/changes/%s" % group,
+                                                         params={"begin": "1"})), \
+            "?begin=1 must open the dialog server-side"
         show("GET /static/js/preview.js", client.get("/static/js/preview.js"))
-        print("    preview timeline: six steps, each with its own pane, opened by preview.js")
+        print("    plan: host heading, six marked steps, Begin Process dialog, job log link")
 
         response = client.post("/changes/%s/apply" % group, data={"totp": code()})
         show("POST apply (with TOTP)", response, expect=303)
+        run_group = response.headers["location"].rsplit("/", 1)[-1]
 
         for _ in range(40):
             time.sleep(1)
@@ -329,6 +343,12 @@ def main() -> int:
                 break
         print("    jobs page after apply: %s" %
               ("contains succeeded" if "succeeded" in jobs else "no success yet"))
+        run_page = show("GET /changes/%s" % run_group, client.get("/changes/%s" % run_group))
+        assert "Finished. These are the commands that ran" in run_page, \
+            "the run page must say that this was the real run"
+        assert 'class="step-mark done"' in run_page, "finished steps must show the tick"
+        assert 'data-step="test"' in run_page
+        print("    the run page shows what each step ran, with ticks")
 
         sites = ""
         for _ in range(30):
@@ -352,9 +372,9 @@ def main() -> int:
         for _ in range(30):
             time.sleep(1)
             page = client.get("/changes/%s" % group_block).text
-            if APPLY_LABEL in page or "Not ready" in page:
+            if BEGIN_LABEL in page or "cannot be started" in page:
                 break
-        print("    add-block preview: %s" % ("ready" if APPLY_LABEL in page else "blocked"))
+        print("    add-block preview: %s" % ("ready" if BEGIN_LABEL in page else "blocked"))
         response = client.post("/changes/%s/apply" % group_block, data={"totp": code()})
         show("POST add-block apply", response, expect=303)
         for _ in range(40):
@@ -376,9 +396,9 @@ def main() -> int:
         for _ in range(30):
             time.sleep(1)
             page = client.get("/changes/%s" % group2).text
-            if APPLY_LABEL in page or "Not ready" in page:
+            if BEGIN_LABEL in page or "cannot be started" in page:
                 break
-        print("    add-names preview: %s" % ("ready" if APPLY_LABEL in page else "blocked"))
+        print("    add-names preview: %s" % ("ready" if BEGIN_LABEL in page else "blocked"))
         response = client.post("/changes/%s/apply" % group2, data={"totp": code()})
         show("POST add-names apply", response, expect=303)
         for _ in range(40):

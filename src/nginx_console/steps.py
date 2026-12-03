@@ -1,9 +1,14 @@
-"""The preview timeline: one host's sequence, step by step, with the commands that run.
+"""The run timeline: one host's steps, what each one runs, and whether it needs you.
 
-Built from the job row (status, output, result) and the stored change request, so the same page
-works before a job has run — every step pending — and after it, when each step carries what
-happened. The command lines are reconstructed from the **helper's own** `Context`, so the page
-shows the binaries and the hook the helper will really use rather than a copy of the defaults.
+Two independent facts per step, because the page used to conflate them and ended up with labels
+nobody could read:
+
+- **kind** — `auto` (the helper runs it) or `user` (only the operator can: a DNS record).
+- **state** — `pending` (not started), `done`, `failed`, `skipped` (an earlier step failed), or
+  `waiting` (a user step that is blocking the run).
+
+`mark` is what the page draws: a number while it has not started, the kind's icon while it is
+active or waiting, a green tick when done, a fast-forward when skipped.
 """
 from __future__ import annotations
 
@@ -34,7 +39,7 @@ FAILURE_STEP = {
 }
 
 TITLES = {
-    "prereqs": "Check the DNS prerequisites",
+    "prereqs": "Add the DNS record",
     "cert": "Issue or reuse the certificate",
     "vhost": "Write the vhost",
     "test": "Test the configuration",
@@ -42,7 +47,15 @@ TITLES = {
     "probe": "Probe every name on this host",
     "check": "Check what is already registered",
     "register": "Register with acme-dns",
-    "cname": "Create the CNAME at the DNS provider",
+    "cname": "Add the DNS record",
+}
+
+MARK_TITLES = {
+    "done": "Done",
+    "skipped": "Skipped — an earlier step failed",
+    "user": "Your step: the console cannot do this one",
+    "robot": "The console runs this step",
+    "number": "Not started yet",
 }
 
 
@@ -52,12 +65,33 @@ def _context(config: Config):
     return module.Context(dict(os.environ))
 
 
-def _step(key: str, *, title: str = "", state: str = "pending", manual: bool = False,
+def _step(key: str, *, title: str = "", kind: str = "auto", state: str = "pending",
           summary: str = "", rows: list | None = None, lines: list | None = None,
           body: str = "", note: str = "", register: list | None = None) -> dict:
-    return {"key": key, "title": title or TITLES.get(key, key), "state": state,
-            "manual": manual, "summary": summary, "rows": rows or [], "lines": lines or [],
-            "body": body, "note": note, "register": register or []}
+    return {"key": key, "title": title or TITLES.get(key, key), "kind": kind, "state": state,
+            "summary": summary, "rows": rows or [], "lines": lines or [], "body": body,
+            "note": note, "register": register or []}
+
+
+def _mark(step: dict) -> None:
+    """Fill in what the badge shows: done and skipped trump the kind; pending is a number."""
+    if step["state"] == "done":
+        step["mark"] = "done"
+    elif step["state"] == "skipped":
+        step["mark"] = "skipped"
+    elif step["kind"] == "user":
+        step["mark"] = "user"
+    elif step["state"] == "pending":
+        step["mark"] = "number"
+    else:
+        step["mark"] = "robot"
+    step["mark_title"] = MARK_TITLES[step["mark"]]
+
+
+def decorate(steps: list[dict]) -> list[dict]:
+    for step in steps:
+        _mark(step)
+    return steps
 
 
 def _prereqs(context, result: dict, request: ChangeRequest) -> dict:
@@ -67,32 +101,27 @@ def _prereqs(context, result: dict, request: ChangeRequest) -> dict:
     rows = []
     for p in needed:
         rows.append(("%s — registered" % p.get("name", "?"),
-                     "yes" if p.get("registered") else "NO"))
+                     "yes" if p.get("registered") else "no"))
         rows.append(("%s — CNAME" % p.get("name", "?"),
-                     ("ok → %s" % p.get("cname_target")) if p.get("cname_ok")
-                     else "missing → %s" % (p.get("cname_target") or "?")))
-    lines = []
-    for p in blocked:
-        if not p.get("registered"):
-            lines.append("sudo nginx-add-proxy prepare %s" % p.get("name"))
-    records = [{"name": "_acme-challenge.%s" % p.get("name"),
-                "target": p.get("cname_target") or "<the acme-dns fulldomain>"}
-               for p in blocked]
+                     ("resolves to %s" % p.get("cname_target")) if p.get("cname_ok")
+                     else "not found (%s)" % (p.get("cname_target") or "no registration")))
     if not prereqs:
-        return _step("prereqs", summary="No name on this change needs a new DNS record "
-                                       "(every name is registered and its CNAME resolves).")
+        return _step("prereqs", kind="auto", state="done" if result else "pending",
+                     summary="Every name already has a registration and a resolving CNAME.")
     if blocked:
-        return _step("prereqs", state="manual", manual=True,
-                     summary="%d of %d names are not ready. This needs you, before Apply."
-                             % (len(blocked), len(needed)),
-                     rows=rows, lines=lines,
-                     note="Create the CNAME at the DNS provider, then wait for it to resolve "
-                          "on both hosts before applying. A name with no registration at all "
-                          "can be registered from here.",
-                     body="\n".join("%s  CNAME  %s" % (r["name"], r["target"]) for r in records),
+        records = [{"name": "_acme-challenge.%s" % p.get("name"),
+                    "target": p.get("cname_target") or ""} for p in blocked]
+        return _step("prereqs", kind="user", state="waiting",
+                     summary="%d of %d names are not ready yet." % (len(blocked), len(needed)),
+                     rows=rows,
+                     body="\n".join("%s  CNAME  %s" % (r["name"], r["target"] or "<target>")
+                                    for r in records),
+                     note="Create that record at the DNS provider, then press Done to check it "
+                          "again. A name with no acme-dns registration can be registered from "
+                          "here first.",
                      register=[p.get("name") for p in blocked if not p.get("registered")])
-    return _step("prereqs", state="ok", summary="Every name is registered and its CNAME resolves.",
-                 rows=rows)
+    return _step("prereqs", kind="auto", state="done",
+                 summary="Every name is registered and its CNAME resolves.", rows=rows)
 
 
 def _cert(context, config: Config, result: dict, request: ChangeRequest) -> dict:
@@ -102,7 +131,7 @@ def _cert(context, config: Config, result: dict, request: ChangeRequest) -> dict
     names = (result.get("names") or {}).get("after") or list(request.names)
     rows = [("mode", mode), ("lineage", cert_name), ("covers", ", ".join(names))]
     if mode in ("reuse", "covered"):
-        return _step("cert", state="ok", manual=False,
+        return _step("cert", state="done" if result else "pending",
                      summary="No certificate call: an existing lineage already covers these names.",
                      rows=rows)
     argv = list(getattr(context, "certbot", ["certbot"])) + [
@@ -114,10 +143,10 @@ def _cert(context, config: Config, result: dict, request: ChangeRequest) -> dict
     argv += ["--cert-name", cert_name]
     for name in names:
         argv += ["-d", name]
-    return _step("cert", state="ok", summary="%s the lineage %s so it covers every name."
-                 % ("Expand" if mode == "expand" else "Issue", cert_name),
-                 rows=rows, lines=[" ".join(argv)],
-                 note="Run by the helper; the deploy hook reloads nginx from inside certbot.")
+    return _step("cert", state="done" if result else "pending",
+                 summary="%s the lineage %s so it covers every name."
+                         % ("Expand" if mode == "expand" else "Issue", cert_name),
+                 rows=rows, lines=[" ".join(argv)])
 
 
 def _vhost(result: dict, request: ChangeRequest) -> dict:
@@ -125,10 +154,7 @@ def _vhost(result: dict, request: ChangeRequest) -> dict:
     path = vhost.get("path") or ""
     diff = vhost.get("diff") or ""
     action = vhost.get("action") or "create"
-    if request.action == "issue-cert" and not path:
-        return _step("vhost", state="skipped",
-                     summary="No file changes: this only issues a certificate.")
-    return _step("vhost", state="ok",
+    return _step("vhost", state="done" if result else "pending",
                  summary="%s %s" % ("Create" if action == "create" else "Update", path),
                  rows=[("path", path), ("action", action)], body=diff)
 
@@ -138,13 +164,14 @@ def _after(result: dict, context) -> list[dict]:
     reload = result.get("reload") or {}
     probes = result.get("probes") or []
     archived = result.get("archived") or ""
+    ran = bool(result)
     out = [
-        _step("test", state="ok" if test.get("ok") else ("fail" if test else "pending"),
-              summary="The gate: a rejected config is rolled back and nginx is not reloaded.",
+        _step("test", state="done" if (ran and test.get("ok")) else "pending",
+              summary="A rejected config is rolled back and nginx is not reloaded.",
               lines=[" ".join(list(getattr(context, "nginx", ["nginx"])) + ["-t"])],
               body=(test.get("output") or "").strip(),
               note=("The previous file is archived at %s" % archived) if archived else ""),
-        _step("reload", state="ok" if reload.get("ok") else ("fail" if reload else "pending"),
+        _step("reload", state="done" if (ran and reload.get("ok")) else "pending",
               summary="A reload, never a restart: other sites keep serving.",
               lines=["systemctl reload nginx"],
               body=(reload.get("output") or "").strip()),
@@ -155,7 +182,7 @@ def _after(result: dict, context) -> list[dict]:
             "-sk", "-o", "/dev/null", "-w", "'%{http_code}'", "--max-time", "8",
             "--resolve", "%s:443:127.0.0.1" % p.get("name"), "https://%s/" % p.get("name")])
             for p in probes]
-        out.append(_step("probe", state="ok", summary="Fetched from this host's own nginx "
+        out.append(_step("probe", state="done", summary="Fetched from this host's own nginx "
                           "through 127.0.0.1, so a DNS mistake cannot hide a broken vhost.",
                          rows=rows, lines=lines))
     else:
@@ -165,31 +192,27 @@ def _after(result: dict, context) -> list[dict]:
 
 
 def _register_steps(result: dict, request: ChangeRequest, context) -> list[dict]:
-    """The timeline for a registration: check, call acme-dns, then the record you create."""
+    """A registration is two steps of its own: the call, then the record you add."""
     rows = result.get("names") or []
     names = rows or [{"name": n, "cname": "_acme-challenge." + n, "target": ""}
                      for n in request.names]
     pending = [row for row in names if not row.get("already_registered") and not row.get("target")]
-    steps = [_step("check", state="ok",
-                   summary="A registered name already has its CNAME target; nothing is called "
-                           "for it again.",
-                   rows=[(row.get("name", "?"),
-                          ("registered → %s" % row["target"]) if row.get("target")
-                          else "not registered") for row in names])]
+    done = bool(result) and not pending
+    steps = [_step("register", kind="auto", state="done" if done else "pending",
+                   summary=("Every name is already registered." if not pending else
+                            "%d name(s) to register with acme-dns." % len(pending)),
+                   lines=["POST %s   (once per new name)"
+                          % getattr(context, "acme_register_url",
+                                    "https://auth.acme-dns.io/register")],
+                   note="Writes only registrations.json on that host — atomically, 0600, with "
+                        "one backup. No nginx change, no certificate, no reload.")]
     steps.append(_step(
-        "register", state="manual" if pending else "ok", manual=False,
-        summary=("%d name(s) would be registered" % len(pending)) if pending
-                else "Every name is already registered.",
-        lines=["POST %s   (once per new name)"
-               % getattr(context, "acme_register_url", "https://auth.acme-dns.io/register")],
-        note="Writes only registrations.json on that host — atomically, 0600, with one backup. "
-             "No nginx change, no certificate, no reload."))
-    steps.append(_step(
-        "cname", state="manual", manual=True,
-        summary="Create one record per name at the DNS provider; that is the only step the "
-                "console cannot do.",
+        "cname", kind="user", state="waiting" if done else "pending",
+        summary="One record per name, at the DNS provider. That is the only step the console "
+                "cannot do.",
         body="\n".join("%s  CNAME  %s" % (row.get("cname"), row.get("target") or "<target>")
-                       for row in names)))
+                       for row in names),
+        rows=[(row.get("name", "?"), row.get("target") or "not registered") for row in names]))
     return steps
 
 
@@ -198,31 +221,34 @@ def steps_for(row: dict, request: ChangeRequest, config: Config) -> list[dict]:
     if not isinstance(result, dict):
         result = {}
     context = _context(config)
+    running = not row.get("result") and row.get("status") in ("queued", "running")
+    error = (result.get("error") or {})
+    code = (error or {}).get("code") or ""
+
     if request.action == "register":
         steps = _register_steps(result, request, context)
-        error = result.get("error") or {}
-        if (error or {}).get("code") in ("acme_dns_failed", "registrations_missing"):
-            steps[1]["state"] = "fail"
-            steps[2]["state"] = "skipped"
-        if not row.get("result") and row.get("status") in ("queued", "running"):
+        if code in ("acme_dns_failed", "registrations_missing"):
+            steps[0]["state"] = "failed"
+            steps[1]["state"] = "skipped"
+        if running:
             for step in steps:
                 step["state"] = "pending"
-        return steps
-    error = result.get("error") or {}
-    failed_step = FAILURE_STEP.get((error or {}).get("code") or "")
+        return decorate(steps)
+
     steps = [_prereqs(context, result, request), _cert(context, config, result, request)]
     if request.action != "issue-cert":
         steps.append(_vhost(result, request))
     steps += _after(result, context)
-    if failed_step:
+    failed = FAILURE_STEP.get(code)
+    if failed:
         seen = False
         for step in steps:
-            if step["key"] == failed_step:
-                step["state"] = "fail"
+            if step["key"] == failed:
+                step["state"] = "failed"
                 seen = True
             elif seen:
                 step["state"] = "skipped"
-    if not row.get("result") and row.get("status") in ("queued", "running"):
+    if running:
         for step in steps:
             step["state"] = "pending"
-    return steps
+    return decorate(steps)

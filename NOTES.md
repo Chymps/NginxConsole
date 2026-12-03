@@ -638,3 +638,43 @@ privilege model grew by exactly one narrow verb rather than by the script that u
 Evidence: 9 helper tests — all nine fail against `git show HEAD`'s helper and pass against this one
 (the file was restored and hash-checked afterwards) — plus the argv round-trip, four timeline tests
 and the six-pattern replay test. 265 tests, `ruff` clean, smoke green.
+## The change page is a run you start, not a form you fill in (2026-12-03)
+
+The page confused the only person who reads it, so it was rebuilt around what actually happens.
+
+- **It says what it is.** The host card heading is `Running on host: dev`, and one sentence under
+  it states which of the two phases you are looking at: `Dry run finished. Nothing was written: no
+  certificate issued, no file changed, nginx not reloaded. Begin Process runs it for real.` After
+  starting, the same page says `Finished. These are the commands that ran on this host.` That
+  sentence is the answer to "is this a dry run?" — the two phases share one page, so the page has to
+  say which one it is.
+- **`preview` and `succeeded` pills are gone**, along with `manual` / `your action`. A step now
+  carries two facts that cannot be read off each other: `kind` (`auto` = the helper runs it,
+  `user` = only you can) and `state` (`pending`, `done`, `failed`, `skipped`, `waiting`). The badge
+  draws that: a number while it has not started, the **user icon in amber** or the **robot in blue**
+  for a started step, a **green tick** when done, a **blue fast-forward** when skipped — each with a
+  `title` saying which it is.
+- **`Begin Process` sits at the top**, behind a dialog that asks for the one-time code when the
+  20-minute window has lapsed (`?begin=1` opens it server-side, so it works without JS). It replaces
+  the `Apply on every host` button that sat at the bottom and made the page look like a form.
+- **No more CLI homework.** The DNS step shows the `_acme-challenge` record, offers **Register N
+  names for me** for a name with no acme-dns registration, and has a **Done** button that re-queues
+  the same dry run (`POST /changes/{group}/recheck`) so a record you just created is checked again.
+  `sudo nginx-add-proxy prepare …` is gone from the page; the helper does the registration now.
+- **The job link says what it is**: `Job log 38cc7f98`, aligned with `display: inline-flex`, with a
+  `title` explaining that it holds the helper's full output, exit code and JSON result.
+
+A real bug fell out of this: `POST /changes/{group}/apply` redirected to the *preview* group, so
+after starting a run you were sent back to the plan and never saw what ran. It now redirects to the
+apply group, which is the same page showing the run. That exposed a second one — the apply group
+still offered `Begin Process`, and `POST …/apply` on an apply group would have queued the change
+again (the DB's unique index would have refused the insert with a 500). Both are closed: only a
+group whose jobs are all `kind = 'preview'` renders the button, and the route rejects anything else
+with a 409.
+
+Evidence: the step model's `kind`/`state`/`mark` table is unit-tested case by case (including that
+every mark has a tooltip), `_run_state` is tested for queued/running/preview/apply/failed/cancelled,
+and smoke asserts the host heading, the dry-run sentence, the tick and its tooltip, the `Job log`
+text, the `?begin=1` dialog, the Register button on a user step, the absence of
+`nginx-add-proxy prepare`, and — after starting — the run page saying `Finished` with done marks.
+270 tests, `ruff` clean, smoke green.
