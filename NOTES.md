@@ -289,3 +289,33 @@ Eight tests cover the script on a fake root: dry run changes nothing, apply rena
 contents stay byte-identical, plain names are untouched, a rejected `nginx -t` rolls both back, a
 conflict blocks only that file, reload happens only when something changed, and `--site` narrows the
 work.
+## Dialogs that would not close (2026-12-03)
+
+Reported: in the rename popup neither the × nor the `close` button did anything, and Esc did nothing
+either. Three separate mistakes, two of them mine and the third introduced while fixing the second:
+
+- **A `return` inside the script's only IIFE.** `app.js` looked for the job log and, finding none,
+  left the whole file. Only the job page has a `#log`, so on every other page — the overview, the
+  site page, anywhere a dialog exists — the dialog wiring further down never ran. The buttons were
+  dead because no handler had ever been attached to them.
+- **A dialog the server renders `open` is not a modal.** `?rename=` has to render `open` so the link
+  still works with JS off, but such a dialog has no backdrop, ignores Esc, and leaves the page behind
+  clickable. The script now promotes it on load with `removeAttribute("open")` + `showModal()`, so the
+  no-JS path is unchanged and the JS path is a real modal.
+- **Two copies of app.js on the job page.** `job.html` included the script while `base.html` already
+  did, so every handler was registered twice and the second `showModal()` throws `InvalidStateError`.
+
+`app.js` is now three init functions called unconditionally at the bottom (`initSwitcher`,
+`initJobLog`, `initDialogs`), so an early return can only leave the widget it belongs to. Closing a
+dialog also drops `?rename=`/`?add=`/`?issue=`/`?addblock=` from the URL, so a refresh does not reopen
+it while a `?site=`/`?domain=` filter survives; a backdrop click closes it; and focus lands on the
+first field when the dialog has one.
+
+No HTTP test can reach any of this, so `tests/app/dialogs.test.mjs` runs the **real** `app.js` against
+a small DOM shim in Node and `tests/app/test_dialogs_js.py` calls it from pytest (node must be on
+PATH; it is not skipped on this machine). The fixture has no `#log` — the page shape that caused the
+bug — and 14 checks cover promotion to modal, ×/cancel/footer-close, the trigger opening instead of
+navigating, a backdrop click closing while an inside click does not, and the URL being cleaned while
+other parameters survive. Against the previous `app.js` 11 of them fail; against this one all pass.
+Smoke adds the HTTP half: the asset is served, every page includes it exactly once, and every dialog
+carries a close button.

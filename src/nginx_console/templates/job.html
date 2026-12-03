@@ -13,5 +13,4 @@
 {% if job.result %}<details open><summary>result</summary><pre>{{ job.result }}</pre></details>{% endif %}
 <h2>output</h2>
 <pre id="log" data-job="{{ job.id }}" data-status="{{ job.status }}">{{ job.output or '(no output yet)' }}</pre>
-<script src="/static/app.js"></script>
 {% endblock %}

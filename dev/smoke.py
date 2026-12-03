@@ -101,6 +101,14 @@ def main() -> int:
         assert 'id="add-names-1"' in detail, "no add-names dialog"
         print("    site page: breadcrumbs, %d domains, add-names dialog" % detail.count('class="chip"'))
 
+        asset = show("GET /static/app.js", client.get("/static/app.js"))
+        assert "initDialogs()" in asset and "data-close" in asset, \
+            "app.js no longer wires the dialog close buttons"
+        assert "data-close" in home and "data-close" in detail, "a dialog has no close button"
+        for name, page in (("overview", home), ("site page", detail)):
+            assert page.count("/static/app.js") == 1, "%s includes app.js twice" % name
+        print("    dialogs are wired: app.js served once per page, every dialog has a close button")
+
         legacy = client.get("/sites/%s/add-names" % keys[0])
         assert legacy.status_code == 303 and "add=1" in legacy.headers["location"], legacy
         bad = client.post("/sites/%s/add-names" % keys[0], data={"names": "not a name!"})
@@ -118,7 +126,13 @@ def main() -> int:
         found = show("GET /search?q=planckly", client.get("/search", params={"q": "planckly"}))
         assert "Sites" in found or "Domains" in found
         print("    domains table and global search both render")
-        show("GET /jobs", client.get("/jobs"))
+        jobs_page = show("GET /jobs", client.get("/jobs"))
+        job_ids = _re.findall(r'href="(/jobs/[^"/]+)"', jobs_page)
+        if job_ids:
+            job_page = show("GET %s" % job_ids[0], client.get(job_ids[0]))
+            assert job_page.count("/static/app.js") == 1, \
+                "the job page includes app.js twice (two copies double every handler)"
+            assert 'id="log"' in job_page, "the job page lost its live log"
         show("GET /users", client.get("/users"))
         show("GET /audit", client.get("/audit"))
         show("GET /sites/new", client.get("/sites/new"))
