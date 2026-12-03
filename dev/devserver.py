@@ -226,6 +226,10 @@ def export_env() -> None:
         "NAP_DIG": "%s dig" % stub,
         "NAP_LEGACY": "%s legacy" % stub,
         "NAP_STUB_CNAME": str(FAKE / "cname.json"),
+        # Dev DNS: a name with no explicit record above answers from the registrations the helper
+        # wrote, so Register then Done actually gets you through. Real DNS is the only authority
+        # anywhere else; here there is no resolver to ask.
+        "NAP_STUB_REGISTRATIONS": str(FAKE / "letsencrypt" / "acme-dns" / "registrations.json"),
         "NAP_STUB_LOG": str(FAKE / "stub-log.jsonl"),
         # acme-dns registrations are answered from this directory instead of the real service;
         # a directory means "<name>.json" per name, with a synthesised fallback (dev only).

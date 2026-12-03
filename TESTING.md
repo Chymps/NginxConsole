@@ -10,6 +10,20 @@ with `certbot`, `nginx`, `systemctl`, `openssl`, `curl` and `dig` replaced by `d
 leaves the machine, nothing outside `dev/fake-root` is touched, and a "certificate" is a placeholder
 file that appears in the right place.
 
+The DNS answer is part of the harness: the `dig` stub first reads `dev/fake-root/cname.json` (an
+explicit record, which always wins) and otherwise answers from `dev/fake-root/letsencrypt/acme-dns/
+registrations.json`. So once you press **Register**, the CNAME resolves, **Done** passes and the
+change continues on its own — the site file appears under `dev/fake-root/nginx/sites-available/`
+(named without the `.conf` suffix, the Debian convention this helper follows).
+
+To watch a *blocked* record instead, put a wrong target in `cname.json`:
+
+    # dev only: make the record point elsewhere, then run the change
+    python -c "import json,pathlib; p=pathlib.Path('dev/fake-root/cname.json'); d=json.loads(p.read_text()); d['shop.planckly.com']='wrong.auth.acme-dns.io'; p.write_text(json.dumps(d))"
+
+The step then says `no DNS entry found`, offers the correct record with its Copy button and **Done**;
+fix the entry and press Done to carry on. Delete the key to hand the check back to the registration.
+
 That means the registration targets it prints are **synthesised**:
 
 ```

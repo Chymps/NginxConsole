@@ -137,6 +137,20 @@ def dig(argv):
     target = mapping.get(name)
     if target:
         print(target)
+        return 0
+    # No explicit record for this name: the dev harness answers from the registrations the helper
+    # has actually written, so clicking Register makes the record resolve and the change can carry
+    # on. An explicit entry above always wins, which is how a mismatch stays testable.
+    registrations = os.environ.get("NAP_STUB_REGISTRATIONS")
+    if registrations and os.path.isfile(registrations):
+        with open(registrations, "r", encoding="utf-8") as handle:
+            try:
+                registered = json.load(handle)
+            except ValueError:
+                registered = {}
+        entry = registered.get(name) or {}
+        if entry.get("fulldomain"):
+            print(entry["fulldomain"])
     return 0
 
 

@@ -53,20 +53,25 @@ def reset_demo_site() -> None:
     fake = pathlib.Path(__file__).resolve().parent / "fake-root"
     if not fake.exists():
         return
-    for name in (NEW_SITE, EXTRA_NAME):
+    for name in (NEW_SITE, EXTRA_NAME, "demo.planckly.com", "fixme.planckly.com"):
         for suffix in ("", ".conf"):
             for folder in ("sites-available", "sites-enabled"):
                 path = fake / "nginx" / folder / (name + suffix)
                 if path.exists() or path.is_symlink():
                     path.unlink()
-    shutil.rmtree(fake / "letsencrypt" / "live" / NEW_SITE, ignore_errors=True)
-    shutil.rmtree(fake / "letsencrypt" / "renewal" / NEW_SITE, ignore_errors=True)
-    # the walk registers this name through the console; put it back to "not registered" so the
+    for gone in (NEW_SITE, "demo.planckly.com", "fixme.planckly.com"):
+        shutil.rmtree(fake / "letsencrypt" / "renewal" / gone, ignore_errors=True)
+        shutil.rmtree(fake / "letsencrypt" / "live" / gone, ignore_errors=True)
+    # the walk registers these names through the console; put them back to "not registered" so the
     # Register button has something to do on the next run
     reg = fake / "letsencrypt" / "acme-dns" / "registrations.json"
     if reg.is_file():
         data = json.loads(reg.read_text(encoding="utf-8") or "{}")
-        if data.pop("demo.planckly.com", None) is not None:
+        changed = False
+        for name in ("demo.planckly.com", "fixme.planckly.com"):
+            if data.pop(name, None) is not None:
+                changed = True
+        if changed:
             reg.write_text(json.dumps(data, indent=2), encoding="utf-8")
 
 
@@ -310,25 +315,66 @@ def main() -> int:
         assert "Register 1 name for me" in blocked_page
         print("    a failed dry run cancels the run and hands the DNS step to the operator")
 
-        # Register inline: it calls acme-dns now, shows the record, and only then offers Done
+        # Register inline. The dev harness answers the CNAME from the registration the helper just
+        # wrote, so the chain now carries on by itself — all the way to the vhost on disk.
         started = client.post("/changes/%s/register" % blocked_group, data={"totp": code()})
         show("POST register (inline)", started, expect=303)
         after_group = started.headers["location"].rsplit("/", 1)[-1]
-        after = wait_for_run(after_group, want="was cancelled", tries=40)
-        assert "demo-planckly-com.auth.acme-dns.io" in after, \
-            "the step must show the target acme-dns returned"
-        assert "data-copy" in after, "the record needs its copy button"
-        assert 'action="/changes/%s/recheck"' % after_group in after, \
-            "Done must appear once the name is registered"
-        assert 'action="/changes/%s/register"' % after_group not in after, \
-            "Register must be gone once the name is registered"
+        after = wait_for_run(after_group, want="followed automatically", tries=60)
+        assert "followed automatically" in after, "Register must be enough to get the change through"
         registrations = (FAKE / "letsencrypt" / "acme-dns" / "registrations.json").read_text(
             encoding="utf-8")
         assert "demo.planckly.com" in registrations, \
             "the registration was not written by the helper"
-        done = client.post("/changes/%s/recheck" % after_group, data={"totp": code()})
+        # named without .conf: the Debian convention this helper follows
+        site_file = FAKE / "nginx" / "sites-available" / "demo.planckly.com"
+        for _ in range(20):
+            if site_file.exists():
+                break
+            time.sleep(1)
+        assert site_file.exists(), "the vhost the run should have written is not there"
+        assert "server_name demo.planckly.com;" in site_file.read_text(encoding="utf-8")
+        assert 'class="step-mark done"' in after
+        print("    registered demo.planckly.com: the chain ran and wrote the vhost")
+
+        # A record pointing somewhere else still stops it, and Done is the way through: this is the
+        # operator loop, exercised end to end in the harness.
+        fixme = "fixme.planckly.com"
+        target = "fixme-planckly-com.auth.acme-dns.io"
+        registered_path = FAKE / "letsencrypt" / "acme-dns" / "registrations.json"
+        data = json.loads(registered_path.read_text(encoding="utf-8"))
+        data[fixme] = {"fulldomain": target, "username": "dev", "password": "dev",
+                       "subdomain": "fixme"}
+        registered_path.write_text(json.dumps(data, indent=2), encoding="utf-8")
+        cname_path = FAKE / "cname.json"
+        cnames = json.loads(cname_path.read_text(encoding="utf-8"))
+        cnames[fixme] = "wrong.auth.acme-dns.io"
+        cname_path.write_text(json.dumps(cnames), encoding="utf-8")
+
+        _, stuck_group = begin("/sites/new", {"names": fixme, "upstream_host": "localhost",
+                                             "port": "8080", "max_body": "64m"})
+        stuck = wait_for_run(stuck_group, want="was cancelled", tries=40)
+        assert "no DNS entry found" in stuck, "a wrong record must show as a missing entry"
+        assert "data-copy" in stuck, "the record to create must be offered, with its Copy button"
+        assert 'action="/changes/%s/recheck"' % stuck_group in stuck, \
+            "Done must be offered once the registration exists"
+        assert 'action="/changes/%s/register"' % stuck_group not in stuck, \
+            "Register must not be offered for an already registered name"
+
+        cnames[fixme] = target      # "create the record"
+        cname_path.write_text(json.dumps(cnames), encoding="utf-8")
+        done = client.post("/changes/%s/recheck" % stuck_group, data={"totp": code()})
         show("POST done (recheck)", done, expect=303)
-        print("    registered upload: the record and Copy appeared, then Done")
+        fixed_group = done.headers["location"].rsplit("/", 1)[-1]
+        fixed = wait_for_run(fixed_group, want="followed automatically", tries=60)
+        assert "followed automatically" in fixed, "Done did not get the change through"
+        fixme_file = FAKE / "nginx" / "sites-available" / fixme
+        for _ in range(20):
+            if fixme_file.exists():
+                break
+            time.sleep(1)
+        assert fixme_file.exists(), "Done did not write the vhost"
+        print("    a wrong record blocks, Done after fixing it carries the change through")
 
         sites = ""
         for _ in range(30):

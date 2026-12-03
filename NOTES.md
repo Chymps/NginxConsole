@@ -846,3 +846,27 @@ For level 2 the helper needed a seam, which is the only code change: `NAP_CERTBO
 Evidence: three helper tests (no flag by default, `staging` → `--staging`, a URL → `--server URL` in
 the right position in the argv), two harness checks for the step selection, and smoke asserting that
 a host with a job in flight renders the spinner. 285 tests, `ruff` clean, smoke green.
+
+## Dev DNS follows the registration, so Done gets you through (2026-12-03)
+
+Reported: at level 1 (stubs), after **Register** the record was shown, but **Done** kept returning
+`no DNS entry found` — stuck, and the vhost never written.
+
+The cause was the harness, not the console: the `dig` stub answered only from
+`dev/fake-root/cname.json`, and nothing ever writes to that file when the console registers a name
+(the helper writes `registrations.json`). So the check could never pass, in any dev session, for any
+name registered through the UI.
+
+- The stub now answers from `cname.json` first — an explicit record always wins, which is how a
+  *wrong* record stays testable — and otherwise from `registrations.json`. Pressing Register
+  therefore makes the record resolve and the chain continues on its own: dry run passes, real run
+  runs, `sites-available/<name>` appears (no `.conf`, the Debian convention the helper follows).
+- The smoke now walks both halves: register → chain completes → vhost asserted on disk; and a
+  deliberately wrong record → `no DNS entry found` + Copy + **Done** → fix the record → Done →
+  chain completes → second vhost on disk. `reset_demo_site` clears both names' files, live dirs and
+  registrations so a second run against the same server does not collide on `site_exists`.
+- `tests/helper/test_stub.py` pins the fallback and its precedence (3 tests), because the whole
+  level-1 walkthrough now depends on it.
+
+`TESTING.md` level 1 says all of this, including the one-liner to make a record wrong on purpose.
+287 tests, `ruff` clean, smoke green.
