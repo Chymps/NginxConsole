@@ -326,6 +326,26 @@ def directive(block: str, name: str) -> list[str]:
     return values
 
 
+def _parse_locations(server_body: str) -> list[dict]:
+    """Every `location` with the path it matches and where it sends the request."""
+    out: list[dict] = []
+    for start, end in blocks(server_body, "location", gap=r"[^{};]*"):
+        chunk = server_body[start:end]
+        header = re.match(r"\s*location\s+([^{]*)\{", chunk)
+        spec = " ".join((header.group(1) if header else "").split())
+        modifier, _, path = spec.partition(" ")
+        if not path:
+            modifier, path = "", spec
+        inner = chunk[chunk.index("{"):]
+        target = (directive(inner, "proxy_pass") or directive(inner, "return")
+                  or directive(inner, "root") or directive(inner, "alias")
+                  or directive(inner, "try_files") or [""])[0]
+        kind = next((name for name in ("proxy_pass", "return", "root", "alias", "try_files")
+                     if directive(inner, name)), "")
+        out.append({"modifier": modifier, "path": path, "target": target, "kind": kind})
+    return out
+
+
 class Site:
     """One parsed vhost file."""
 
@@ -401,6 +421,7 @@ class Site:
                 "cert_path_exists": bool(cert) and os.path.exists(cert),
                 "client_max_body_size": (directive(body, "client_max_body_size") or [""])[0],
                 "locations": len(blocks(body, "location", gap=r"[^{};]*")),
+                "location_list": _parse_locations(body),
                 "root": (directive(body, "root") or [""])[0] or None,
                 "return": (directive(body, "return") or [""])[0] or None,
             })
@@ -1414,7 +1435,9 @@ def _site_payload(site: Site) -> dict:
                  "max_body": block["max_body"], "cert_name": block["cert_name"],
                  "cert_owned": block["cert_name"] == block["block"],
                  "missing_in_cert": [name for name in block["names"]
-                                     if not covers(names_for_block(site, block), name)]}
+                                     if not covers(names_for_block(site, block), name)],
+                 "routes": (site.servers[block["index"]]["location_list"]
+                            if block["index"] < len(site.servers) else [])}
                 for block in meta
             ],
         }
@@ -1429,6 +1452,7 @@ def _site_payload(site: Site) -> dict:
             "ssl_certificate": server["ssl_certificate"] or None,
             "cert_path_exists": server["cert_path_exists"],
             "locations": server["locations"],
+            "location_list": server.get("location_list", []),
         })
     return payload
 

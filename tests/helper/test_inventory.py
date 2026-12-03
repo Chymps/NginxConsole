@@ -119,3 +119,22 @@ def test_the_file_text_is_capped(env):
     site = sites_by_file(env)["huge.planckly.com"]
     assert site["raw_truncated"] is True
     assert len(site["raw"]) == 64 * 1024
+
+def test_every_location_is_reported_with_its_target(env):
+    """Routes are what actually answers a request; the counts alone say nothing."""
+    sites = sites_by_file(env)
+    servers = sites["planckly"]["servers"]
+    https = [s for s in servers if "443" in " ".join(s["listen"])][0]
+    routes = {(r["modifier"], r["path"]): (r["kind"], r["target"]) for r in https["location_list"]}
+    # quoted arguments are blanked before parsing, so a `return` shows its status code\n    assert routes[("=", "/healthz")] == ("return", "200")
+    assert routes[("", "/")] == ("proxy_pass", "http://127.0.0.1:9000")
+
+
+def test_a_managed_block_carries_its_routes(env):
+    env.write_site("plain", env.managed_text("plain.planckly.com",
+                                             names=["plain.planckly.com"]), filename="plain")
+    env.add_cert("plain.planckly.com", ["plain.planckly.com"])
+    sites = sites_by_file(env)
+    block = sites["plain"]["managed_info"]["blocks"][0]
+    assert block["routes"] == [{"modifier": "", "path": "/", "kind": "proxy_pass",
+                                "target": "http://127.0.0.1:8080"}]

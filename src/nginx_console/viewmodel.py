@@ -181,7 +181,15 @@ def build(snapshots: dict[str, dict], config: Config, cards: list[dict],
                 site.cert_owned = bool(info.get("cert_owned"))
                 site.missing_in_cert = list(info.get("missing_in_cert") or [])
                 if info.get("blocks"):
-                    site.managed_blocks = list(info["blocks"])
+                    by_name = {b["block"]: b for b in site.managed_blocks}
+                    for block in info["blocks"]:
+                        known = by_name.get(block["block"])
+                        if known is None:
+                            block["seen_on"] = [host]
+                            site.managed_blocks.append(block)
+                            by_name[block["block"]] = block
+                        else:
+                            known.setdefault("seen_on", []).append(host)
                 elif not site.managed_blocks:
                     site.managed_blocks = [{
                         "block": info.get("site") or key,

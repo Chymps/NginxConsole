@@ -219,3 +219,19 @@ the existing convention on these hosts.
   expands one that exists but is short, or issues a fresh one, then rewrites that block only.
 - UI tests live in `tests/helper/test_blocks.py` (missing lineage, reuse, `--block` required) and the
   browser path is driven end to end by removing a lineage and issuing it back through the dialog.
+## Site page: block cards, routes, Configuration last (2026-12-03)
+
+Each managed block is now its own card showing, in order:
+
+- **Domains covered** — the block's `server_name`s as chips.
+- **SSL certificate** — the lineage name plus `covers every name` or `N name(s) not covered`, and an
+  `issue a certificate` button whenever a name has no covering lineage.
+- **Routes** — every `location` with its modifier and path, where it points (`proxy_pass`, `return`,
+  `root`, `alias`, `try_files`) and which directive it is. A block with no location says so.
+  `inventory --json` gained `location_list` per server block; the parser reads it from the
+  comment-stripped body, so a `return 200 "ok\n"` reports its status code, not the quoted text.
+- Footer: `add names`.
+
+Configuration moved below the cards, and the Domains table stays at the top (it is the per-name view;
+the cards are the per-block view). Blocks are merged by name across hosts and remember where they were
+seen (`on api01, api02`), so a file that differs between hosts shows one card per block, not two.

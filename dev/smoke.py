@@ -80,6 +80,9 @@ def main() -> int:
         assert "File contents" in detail, "site page has no read-only file view"
         assert "# managed-by: nginx-add-proxy" in detail, "the file text is not in the page"
         assert "Blocks" in detail, "site page does not list the managed blocks"
+        assert "Domains covered" in detail and "Routes" in detail, "block cards are incomplete"
+        assert detail.index("Blocks") < detail.index("Configuration"), \
+            "Configuration must come after the blocks"
         assert 'class="crumbs"' in detail and 'href="/sites"' in detail, "no breadcrumb trail"
         assert 'data-dialog="add-names-1"' in detail, "no add-names trigger"
         assert 'data-dialog="add-block-dialog"' in detail, "no add-block trigger"

@@ -240,3 +240,22 @@ dialog[open] {
   margin: 10px 0 4px; max-height: 380px; background: #0b0b0d; border-color: var(--line);
   font-size: 12px; line-height: 1.45;
 }
+/* ---------- block cards (site page) */
+.blocks-head { display: flex; align-items: baseline; justify-content: space-between; margin: 4px 0 10px; }
+.cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 14px; margin-bottom: 16px; }
+.blockcard {
+  background: var(--panel); border: 1px solid var(--line); border-radius: 12px;
+  padding: 14px 16px; display: flex; flex-direction: column; gap: 12px;
+}
+.blockcard header { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap;
+  padding-bottom: 8px; border-bottom: 1px solid var(--line); }
+.blockname { font-size: 13.5px; color: var(--ink); font-weight: 600; }
+.blockpart h3 {
+  margin: 0 0 6px; font-size: 11px; font-weight: 600; letter-spacing: .05em;
+  text-transform: uppercase; color: var(--muted);
+}
+.blockpart p { margin: 0 0 6px; }
+.blockcard table.routes { margin: 0 0 6px; }
+.blockcard table.routes th { font-size: 10px; }
+.blockcard table.routes td { padding: 4px 6px; font-size: 12px; }
+.blockcard footer { margin-top: auto; padding-top: 10px; border-top: 1px solid var(--line); }

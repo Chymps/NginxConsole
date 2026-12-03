@@ -9,81 +9,121 @@
   <p class="sub mono">{{ site.file }}{% if site.on_both_hosts %} · on {{ site.hosts|join(' and ') }}{% endif %}</p>
 </div>
 
-<div class="cols">
-  <section class="panel">
-    <div class="panel-head">
-      <h2>Domains</h2><span class="muted small">{{ domains|length }} server names</span>
-    </div>
-    <table class="tight">
-      <tr><th>domain</th><th>block</th><th>host</th><th>SSL certificate</th><th>expires</th><th></th></tr>
-      {% for row in domains %}
-      <tr>
-        <td class="mono">{{ row.domain }}</td>
-        <td class="muted mono">{{ row.block or '—' }}</td>
-        <td class="muted">{{ row.host }}</td>
-        <td class="mono">
-          {% if row.covered_by %}<span class="ok">{{ row.covered_by }}</span>
-          {% else %}<span class="bad">not covered</span>{% endif %}
-        </td>
-        <td class="{{ 'bad' if row.days_left is not none and row.days_left < 0 else '' }}">{{ row.days_left if row.days_left is not none else '—' }}d</td>
-        <td>
-          {% if not row.covered_by and site.managed and row.block %}
-          <a class="button ghost" href="/sites/{{ site.key }}?issue={{ row.block|urlencode }}"
-             data-dialog="issue-{{ row.block|replace('.', '-') }}">issue certificate</a>
-          {% endif %}
-        </td>
-      </tr>
-      {% endfor %}
-    </table>
-    {% if site.missing_in_cert %}
-    <p class="warn small">In the vhost but not in the certificate:
-      {% for name in site.missing_in_cert %}<span class="chip">{{ name }}</span>{% endfor %}</p>
-    {% endif %}
-  </section>
-
-  <section class="panel">
-    <div class="panel-head"><h2>Configuration</h2><span class="muted small">from the header</span></div>
-    <dl class="facts">
-      <dt>upstream</dt><dd class="mono">{{ site.upstream or '—' }}</dd>
-      <dt>max body</dt><dd class="mono">{{ site.max_body or '—' }}</dd>
-      <dt>certificate</dt><dd class="mono">{{ site.cert_name or '—' }}
-        {% if not site.cert_owned %}<span class="tag warn">not owned</span>{% endif %}</dd>
-      <dt>blocks</dt><dd>{{ site.managed_blocks|length if site.managed else '—' }}</dd>
-      <dt>file</dt><dd class="mono wrap">{{ site.file }}</dd>
-    </dl>
-  </section>
-</div>
-
-{% if site.managed %}
 <section class="panel">
   <div class="panel-head">
-    <h2>Blocks</h2>
-    <span class="muted small">{{ site.managed_blocks|length }} server block{{ '' if site.managed_blocks|length == 1 else 's' }}</span>
+    <h2>Domains</h2><span class="muted small">{{ domains|length }} server names</span>
   </div>
-  {% for block in site.managed_blocks %}
-  <div class="block">
-    <div class="block-head">
-      <span class="mono">{{ block.block }}</span>
-      <span class="muted small">{{ block.upstream_host }}:{{ block.upstream_port }} · max {{ block.max_body }}</span>
-      <span class="tag mono">cert {{ block.cert_name }}</span>
-      {% if not block.cert_owned %}<span class="tag warn">shared cert</span>{% endif %}
-      {% if block.missing_in_cert %}<span class="tag bad">{{ block.missing_in_cert|length }} not in cert</span>{% endif %}
-    </div>
-    <div class="domains">
-      {% for name in block.names %}<span class="chip">{{ name }}</span>{% endfor %}
-    </div>
-    <p>
-      <a class="button ghost" href="/sites/{{ site.key }}?add={{ block.block|urlencode }}"
-         data-dialog="add-names-{{ loop.index }}">add names to this block</a>
-    </p>
-  </div>
-  {% endfor %}
-  <p>
-    <a class="button primary" href="/sites/{{ site.key }}?addblock=1"
-       data-dialog="add-block-dialog">add a server block</a>
-  </p>
+  <table class="tight">
+    <tr><th>domain</th><th>block</th><th>host</th><th>SSL certificate</th><th>expires</th><th></th></tr>
+    {% for row in domains %}
+    <tr>
+      <td class="mono">{{ row.domain }}</td>
+      <td class="muted mono">{{ row.block or '—' }}</td>
+      <td class="muted">{{ row.host }}</td>
+      <td class="mono">
+        {% if row.covered_by %}<span class="ok">{{ row.covered_by }}</span>
+        {% else %}<span class="bad">not covered</span>{% endif %}
+      </td>
+      <td class="{{ 'bad' if row.days_left is not none and row.days_left < 0 else '' }}">{{ row.days_left if row.days_left is not none else '—' }}d</td>
+      <td>
+        {% if not row.covered_by and site.managed and row.block %}
+        <a class="button ghost" href="/sites/{{ site.key }}?issue={{ row.block|urlencode }}"
+           data-dialog="issue-{{ row.block|replace('.', '-') }}">issue certificate</a>
+        {% endif %}
+      </td>
+    </tr>
+    {% endfor %}
+  </table>
+  {% if site.missing_in_cert %}
+  <p class="warn small">In the vhost but not in the certificate:
+    {% for name in site.missing_in_cert %}<span class="chip">{{ name }}</span>{% endfor %}</p>
+  {% endif %}
 </section>
+
+{% if site.managed %}
+<div class="panel-head blocks-head">
+  <h2>Blocks</h2>
+  <a class="button" href="/sites/{{ site.key }}?addblock=1" data-dialog="add-block-dialog">add a server block</a>
+</div>
+<div class="cards">
+  {% for block in site.managed_blocks %}
+  <article class="blockcard">
+    <header>
+      <span class="mono blockname">{{ block.block }}</span>
+      {% if block.seen_on %}<span class="muted small">on {{ block.seen_on|join(', ') }}</span>{% endif %}
+      {% if not block.cert_owned %}<span class="tag warn">shared certificate</span>{% endif %}
+    </header>
+
+    <section class="blockpart">
+      <h3>Domains covered</h3>
+      <div class="domains">
+        {% for name in block.names %}<span class="chip">{{ name }}</span>{% endfor %}
+        {% if not block.names %}<span class="muted small">no server_name</span>{% endif %}
+      </div>
+    </section>
+
+    <section class="blockpart">
+      <h3>SSL certificate</h3>
+      {% if block.cert_name %}
+        <p class="mono">
+          {{ block.cert_name }}
+          {% if block.missing_in_cert %}
+            <span class="tag bad">{{ block.missing_in_cert|length }} name(s) not covered</span>
+          {% else %}
+            <span class="tag ok">covers every name</span>
+          {% endif %}
+        </p>
+      {% else %}
+        <p class="bad small">no certificate set on this block</p>
+      {% endif %}
+      {% if block.uncovered %}
+      <p>
+        <a class="button primary" href="/sites/{{ site.key }}?issue={{ block.block|urlencode }}"
+           data-dialog="issue-{{ block.block|replace('.', '-') }}">issue a certificate</a>
+      </p>
+      {% endif %}
+    </section>
+
+    <section class="blockpart">
+      <h3>Routes</h3>
+      {% if block.routes %}
+      <table class="tight routes">
+        <tr><th>location</th><th>→</th><th>kind</th></tr>
+        {% for route in block.routes %}
+        <tr>
+          <td class="mono">{% if route.modifier %}<span class="muted">{{ route.modifier }}</span> {% endif %}{{ route.path }}</td>
+          <td class="mono wrap">{{ route.target or '—' }}</td>
+          <td class="muted small">{{ route.kind or '—' }}</td>
+        </tr>
+        {% endfor %}
+      </table>
+      {% else %}
+      <p class="muted small">no location block — nothing is routed from this server block</p>
+      {% endif %}
+      <p class="muted small">upstream {{ block.upstream_host }}:{{ block.upstream_port }} · max body {{ block.max_body }}</p>
+    </section>
+
+    <footer>
+      <a class="button ghost" href="/sites/{{ site.key }}?add={{ block.block|urlencode }}"
+         data-dialog="add-names-{{ loop.index }}">add names</a>
+    </footer>
+  </article>
+  {% endfor %}
+</div>
 {% endif %}
+
+<section class="panel">
+  <div class="panel-head"><h2>Configuration</h2><span class="muted small">from the file header</span></div>
+  <dl class="facts">
+    <dt>site</dt><dd class="mono">{{ site.label }}</dd>
+    <dt>upstream</dt><dd class="mono">{{ site.upstream or '—' }}</dd>
+    <dt>max body</dt><dd class="mono">{{ site.max_body or '—' }}</dd>
+    <dt>certificate</dt><dd class="mono">{{ site.cert_name or '—' }}
+      {% if not site.cert_owned %}<span class="tag warn">not owned</span>{% endif %}</dd>
+    <dt>blocks</dt><dd>{{ site.managed_blocks|length if site.managed else '—' }}</dd>
+    <dt>file</dt><dd class="mono wrap">{{ site.file }}</dd>
+  </dl>
+</section>
 
 <section class="panel">
   <div class="panel-head">
