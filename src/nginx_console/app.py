@@ -93,6 +93,13 @@ def create_app(config: Config) -> FastAPI:
         request.state.principal = principal
         request.state.config = config
         request.state.tz_mode = principal.tz_mode if principal else "local"
+        request.state.nav_sites = []
+        request.state.nav_counts = {}
+        if principal and not request.url.path.startswith("/static"):
+            from . import viewmodel
+            model = await viewmodel.load(app)
+            request.state.nav_sites = model.nav_sites()
+            request.state.nav_counts = model.counts
         response = await call_next(request)
         for key, value in SECURITY_HEADERS.items():
             response.headers.setdefault(key, value)
@@ -113,9 +120,11 @@ def create_app(config: Config) -> FastAPI:
              "tz_mode": getattr(request.state, "tz_mode", "utc")},
             status_code=exc.status_code)
 
-    from .routes import auth_routes, changes, pages
+    from .routes import auth_routes, browse, changes, pages
     app.include_router(auth_routes.router)
+    # pages before browse: /sites/new must win over /sites/{site_key}
     app.include_router(pages.router)
+    app.include_router(browse.router)
     app.include_router(changes.router)
 
     @app.get("/favicon.ico")

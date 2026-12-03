@@ -9,8 +9,13 @@ ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 sys.path.insert(0, os.path.join(ROOT, "src"))
 
 from nginx_console.config import Config, Upstream  # noqa: E402
-from nginx_console.validate import (Invalid, build_add, build_add_names, helper_argv,  # noqa: E402
-                                    normalise_names)
+from nginx_console.validate import (  # noqa: E402
+    Invalid,
+    build_add,
+    build_add_names,
+    helper_argv,
+    normalise_names,
+)
 
 VECTORS = os.path.join(ROOT, "tests", "vectors", "names.json")
 with open(VECTORS, encoding="utf-8") as handle:

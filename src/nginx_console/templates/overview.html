@@ -1,28 +1,76 @@
 {% extends "base.html" %}
 {% block title %}overview · nginx-console{% endblock %}
 {% block content %}
-<h1>Overview</h1>
-{% if alerts %}
-<ul class="alerts">{% for a in alerts %}<li>{{ a }}</li>{% endfor %}</ul>
-{% endif %}
-<div class="grid">
-{% for card in cards %}
-  <section class="card">
-    <h2>{{ card.host }}{% if card.seen and card.stale %} <span class="pill warn">stale</span>{% endif %}</h2>
-    {% if not card.seen %}
-      <p class="muted">no inventory yet</p>
-    {% else %}
-      <dl>
-        <dt>nginx</dt><dd>{{ card.nginx.version or '?' }} · {% if card.nginx.active %}active{% else %}down{% endif %}
-          {% if card.nginx.test_ok %}<span class="ok">-t ok</span>{% else %}<span class="bad">-t failing</span>{% endif %}</dd>
-        <dt>seen</dt><dd>{{ card.age_s|age }}</dd>
-        <dt>certs</dt><dd>{{ card.certs }}{% if card.soonest_days is not none %} · soonest {{ card.soonest_days }}d{% endif %}</dd>
-        <dt>sites</dt><dd>{{ card.sites }}</dd>
-        <dt>build</dt><dd class="mono">{{ card.version or '?' }} · cfg {{ card.config_hash or '?' }}{% if card.drift %} <span class="pill warn">drift</span>{% endif %}</dd>
-      </dl>
-    {% endif %}
-  </section>
-{% endfor %}
+<div class="page-head">
+  <h1>Overview</h1>
+  <p class="sub">Both API hosts, every site and every certificate they serve.</p>
 </div>
-<p class="muted">config hash {{ config_hash }}</p>
+
+<div class="stat-row">
+  <a class="stat" href="/sites"><b>{{ counts.sites }}</b><span>sites</span></a>
+  <a class="stat" href="/domains"><b>{{ counts.domains }}</b><span>domains</span></a>
+  <a class="stat" href="/certs"><b>{{ counts.certs }}</b><span>certificates</span></a>
+  <a class="stat {{ 'warn' if counts.expiring else '' }}" href="/certs"><b>{{ counts.expiring }}</b><span>expiring &lt;30d</span></a>
+  <a class="stat {{ 'bad' if counts.expired or counts.orphans else '' }}" href="/certs"><b>{{ counts.expired }}</b><span>expired</span></a>
+</div>
+
+{% if alerts %}
+<div class="banner">{{ alerts|join(' · ') }}</div>
+{% endif %}
+
+<div class="cols">
+  <section class="panel">
+    <div class="panel-head"><h2>Sites</h2><a href="/sites">all sites</a></div>
+    <table class="tight">
+      <tr><th>site</th><th>domains</th><th>hosts</th><th>certificate</th></tr>
+      {% for site in sites %}
+      <tr>
+        <td><a href="/sites/{{ site.key }}">{{ site.label }}</a>
+          {% if site.managed %}<span class="tag">managed</span>{% endif %}</td>
+        <td>{{ site.names|length }}</td>
+        <td class="muted">{{ site.hosts|join(', ') }}</td>
+        <td class="mono">{{ site.cert_name or '—' }}</td>
+      </tr>
+      {% endfor %}
+    </table>
+  </section>
+
+  <section class="panel">
+    <div class="panel-head"><h2>Hosts</h2></div>
+    {% for card in model.cards %}
+    <div class="host-row">
+      <div>
+        <b>{{ card.host }}</b>
+        {% if card.seen %}
+          <span class="tag {{ 'bad' if not card.nginx.test_ok else '' }}">nginx {{ card.nginx.version or '?' }}</span>
+          {% if card.stale %}<span class="tag warn">stale</span>{% endif %}
+          {% if card.drift %}<span class="tag warn">config drift</span>{% endif %}
+        {% else %}
+          <span class="tag bad">no inventory</span>
+        {% endif %}
+      </div>
+      {% if card.seen %}
+      <div class="muted small">{{ card.sites }} sites · {{ card.certs }} certs · seen {{ card.age_s|age }}</div>
+      {% endif %}
+    </div>
+    {% endfor %}
+  </section>
+</div>
+
+<section class="panel">
+  <div class="panel-head"><h2>Domains</h2><a href="/domains">all domains</a></div>
+  <table class="tight">
+    <tr><th>domain</th><th>site</th><th>host</th><th>in certificate</th><th>expires</th></tr>
+    {% for row in recent %}
+    <tr>
+      <td class="mono">{{ row.domain }}</td>
+      <td><a href="/sites/{{ row.site_key }}">{{ row.site_label }}</a></td>
+      <td class="muted">{{ row.host }}</td>
+      <td>{% if row.in_cert %}<span class="ok">yes</span>{% else %}<span class="bad">no</span>{% endif %}</td>
+      <td class="{{ 'bad' if row.days_left is not none and row.days_left < 0 else ('warn' if row.days_left is not none and row.days_left < 30 else '') }}">
+        {{ row.days_left if row.days_left is not none else '—' }}d</td>
+    </tr>
+    {% endfor %}
+  </table>
+</section>
 {% endblock %}

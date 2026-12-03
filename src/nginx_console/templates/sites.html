@@ -1,27 +1,33 @@
 {% extends "base.html" %}
 {% block title %}sites · nginx-console{% endblock %}
 {% block content %}
-<h1>Sites <a class="button primary" href="/sites/new">add a site</a></h1>
+<div class="page-head">
+  <h1>Sites</h1>
+  <p class="sub">{{ sites|length }} vhost{{ '' if sites|length == 1 else 's' }} across {{ counts.sites }} sites.
+    Managed files can be extended from here; hand-written ones are read-only.</p>
+</div>
+
+<form class="filter" method="get" action="/sites">
+  <input name="q" value="{{ query }}" placeholder="Filter by site or domain…">
+  <button>filter</button>
+  {% if query %}<a class="button ghost" href="/sites">clear</a>{% endif %}
+</form>
+
 <table>
-  <tr><th>host</th><th>file</th><th>names</th><th>upstream</th><th>cert</th><th></th></tr>
-  {% for row in rows %}
+  <tr><th>site</th><th>domains</th><th>blocks</th><th>upstream</th><th>certificate</th><th>hosts</th><th></th></tr>
+  {% for site in sites %}
   <tr>
-    <td>{{ row.host }}</td>
-    <td class="mono">{{ row.site.file }}{% if row.site.managed %} <span class="pill">managed</span>{% endif %}</td>
-    <td class="wrap">
-      {% if row.site.managed_info %}
-        {% for name in row.site.managed_info.names %}<span class="chip">{{ name }}</span>{% endfor %}
-      {% else %}
-        {% for server in row.site.servers %}{% for name in server.names %}<span class="chip dim">{{ name }}</span>{% endfor %}{% endfor %}
-      {% endif %}
-      {% for flag in row.flags %}<span class="pill warn">{{ flag }}</span>{% endfor %}
+    <td>
+      <a href="/sites/{{ site.key }}">{{ site.label }}</a>
+      {% if site.managed %}<span class="tag">managed</span>{% else %}<span class="tag dim">hand-written</span>{% endif %}
+      {% for flag in site.flags %}<span class="tag warn">{{ flag }}</span>{% endfor %}
     </td>
-    <td class="mono">
-      {% if row.site.managed_info %}{{ row.site.managed_info.upstream_host }}:{{ row.site.managed_info.upstream_port }}
-      {% else %}{% for server in row.site.servers %}{% if server.proxy_pass %}{{ server.proxy_pass }} {% endif %}{% endfor %}{% endif %}
-    </td>
-    <td class="mono">{{ row.site.managed_info.cert_name if row.site.managed_info else '—' }}</td>
-    <td>{% if row.site.managed %}<a class="button" href="/sites/{{ row.site.managed_info.site }}/add-names">add names</a>{% endif %}</td>
+    <td>{{ site.names|length }}</td>
+    <td class="muted">{{ site.blocks.values()|map('length')|sum }}</td>
+    <td class="mono">{{ site.upstream or '—' }}</td>
+    <td class="mono">{{ site.cert_name or '—' }}</td>
+    <td class="muted">{{ site.hosts|join(', ') }}</td>
+    <td>{% if site.managed %}<a class="button ghost" href="/sites/{{ site.key }}/add-names">add names</a>{% endif %}</td>
   </tr>
   {% endfor %}
 </table>

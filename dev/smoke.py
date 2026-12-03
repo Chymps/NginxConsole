@@ -35,7 +35,29 @@ def show(label: str, response: httpx.Response, expect: int = 200) -> str:
     return response.text
 
 
+def reset_demo_site() -> None:
+    """Delete what a previous run created, so the walkthrough starts from a clean tree.
+
+    The server rebuilds dev/fake-root on start, but two runs against one server would
+    otherwise collide on `site_exists`.
+    """
+    import pathlib
+    import shutil
+
+    fake = pathlib.Path(__file__).resolve().parent / "fake-root"
+    if not fake.exists():
+        return
+    for name in (NEW_SITE, EXTRA_NAME):
+        for path in (fake / "nginx" / "sites-available" / (name + ".conf"),
+                     fake / "nginx" / "sites-enabled" / (name + ".conf")):
+            if path.exists() or path.is_symlink():
+                path.unlink()
+    shutil.rmtree(fake / "letsencrypt" / "live" / NEW_SITE, ignore_errors=True)
+    shutil.rmtree(fake / "letsencrypt" / "renewal" / NEW_SITE, ignore_errors=True)
+
+
 def main() -> int:
+    reset_demo_site()
     with httpx.Client(base_url=BASE, headers={"Origin": BASE}, follow_redirects=False) as client:
         show("GET /login", client.get("/login"))
         response = client.post("/login", data={"username": "admin", "password": PASSWORD})
@@ -48,6 +70,18 @@ def main() -> int:
         assert "Overview" in overview
         show("GET /certs", client.get("/certs"))
         sites = show("GET /sites", client.get("/sites"))
+
+        import re as _re
+        keys = _re.findall(r'href="/sites/([^"/]+)"', sites)
+        assert keys, "the sites page links to no site"
+        detail = show("GET /sites/%s" % keys[0], client.get("/sites/%s" % keys[0]))
+        assert "Server blocks on" in detail, "site page does not list server blocks"
+        print("    site page lists server blocks and %d domains" % detail.count('class="chip"'))
+        domain_page = show("GET /domains", client.get("/domains"))
+        assert "planckly.com" in domain_page
+        found = show("GET /search?q=planckly", client.get("/search", params={"q": "planckly"}))
+        assert "Sites" in found or "Domains" in found
+        print("    domains table and global search both render")
         show("GET /jobs", client.get("/jobs"))
         show("GET /users", client.get("/users"))
         show("GET /audit", client.get("/audit"))
@@ -72,7 +106,7 @@ def main() -> int:
         ready = "apply on every host" in preview
         print("    preview rendered, %s" % ("ready to apply" if ready else "NOT ready"))
         if not ready:
-            print(preview[:1500])
+            print(preview[:1500].encode("ascii", "replace").decode())
             return 1
 
         response = client.post("/changes/%s/apply" % group, data={"totp": code()})

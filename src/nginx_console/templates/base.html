@@ -1,4 +1,6 @@
 {% set tz = tz_mode %}
+{% set nav_sites = request.state.nav_sites if request.state.nav_sites is defined else [] %}
+{% set counts = request.state.nav_counts if request.state.nav_counts is defined else {} %}
 <!doctype html>
 <html lang="en">
 <head>
@@ -8,30 +10,72 @@
   <link rel="stylesheet" href="/static/app.css">
 </head>
 <body>
-<header class="top">
-  <div class="brand"><a href="/">nginx<span>console</span></a></div>
-  {% if principal %}
-  <nav>
-    <a href="/">overview</a>
-    <a href="/certs">certificates</a>
-    <a href="/sites">sites</a>
-    <a href="/jobs">jobs</a>
-    {% if principal.role == 'admin' %}<a href="/users">users</a><a href="/audit">audit</a>{% endif %}
-  </nav>
-  <div class="who">
-    <span class="pill">{{ principal.username }} · {{ principal.role }}</span>
-    <form method="post" action="/logout" class="inline">
-      <button class="link">sign out</button>
-    </form>
+<div class="shell">
+  <aside class="side">
+    <a class="logo" href="/">nginx<span>console</span></a>
+
+    {% if principal %}
+    <div class="scope" id="scope">
+      <button class="switcher" id="switcher-toggle" aria-expanded="false" aria-controls="switcher">
+        <span class="dot"></span>
+        <span id="switcher-label">All sites</span>
+        <span class="caret">▾</span>
+      </button>
+      <div class="switcher-panel" id="switcher" hidden>
+        <input id="switcher-filter" type="search" placeholder="Find a site…" autocomplete="off">
+        <div class="switcher-list" id="switcher-list">
+          <a class="sw-item" href="/" data-search="all sites overview">
+            <span class="sw-name">All sites</span>
+            <span class="sw-meta">{{ counts.get('sites', nav_sites|length) }} sites</span>
+          </a>
+          {% for item in nav_sites %}
+          <a class="sw-item" href="/sites/{{ item.key }}"
+             data-search="{{ item.label }} {{ item.hosts|join(' ') }}">
+            <span class="sw-name">{{ item.label }}</span>
+            <span class="sw-meta">{{ item.domains }} name{{ '' if item.domains == 1 else 's' }} · {{ item.hosts|join(', ') }}</span>
+          </a>
+          {% endfor %}
+        </div>
+      </div>
+    </div>
+
+    <nav class="side-nav">
+      <a href="/" class="{{ 'on' if request.url.path == '/' else '' }}">Overview</a>
+      <a href="/sites" class="{{ 'on' if request.url.path.startswith('/sites') and request.url.path != '/sites/new' else '' }}">Sites</a>
+      <a href="/domains" class="{{ 'on' if request.url.path == '/domains' else '' }}">Domains</a>
+      <a href="/certs" class="{{ 'on' if request.url.path == '/certs' else '' }}">Certificates</a>
+      <a href="/jobs" class="{{ 'on' if request.url.path.startswith('/jobs') else '' }}">Jobs</a>
+      {% if principal.role == 'admin' %}
+      <a href="/users" class="{{ 'on' if request.url.path.startswith('/users') else '' }}">Users</a>
+      <a href="/audit" class="{{ 'on' if request.url.path == '/audit' else '' }}">Audit</a>
+      {% endif %}
+    </nav>
+
+    <div class="side-foot">
+      <a class="button ghost" href="/sites/new">+ Add a site</a>
+    </div>
+    {% endif %}
+  </aside>
+
+  <div class="main">
+    <header class="topbar">
+      {% if principal %}
+      <form class="search" action="/search" method="get">
+        <input name="q" id="global-search" placeholder="Search domains, sites, certificates…"
+               value="{{ q or '' }}" autocomplete="off">
+      </form>
+      <div class="who">
+        <span class="pill">{{ principal.username }} · {{ principal.role }}</span>
+        <a class="tz" href="/tz/{{ 'utc' if tz == 'local' else 'local' }}">{{ 'local' if tz == 'local' else 'UTC' }}</a>
+        <form method="post" action="/logout" class="inline"><button class="link">sign out</button></form>
+      </div>
+      {% endif %}
+    </header>
+    <div class="content">
+      {% block content %}{% endblock %}
+    </div>
   </div>
-  {% endif %}
-</header>
-<main>
-  {% block content %}{% endblock %}
-</main>
-<footer class="foot">
-  <span>{{ principal.username if principal else 'signed out' }}</span>
-  <span>times in {{ 'local' if tz == 'local' else 'UTC' }}{% if principal %} · <a href="/tz/{{ 'utc' if tz == 'local' else 'local' }}">switch</a>{% endif %}</span>
-</footer>
+</div>
+<script src="/static/app.js"></script>
 </body>
 </html>

@@ -1,0 +1,71 @@
+{% extends "base.html" %}
+{% block title %}{{ site.label }} · nginx-console{% endblock %}
+{% block content %}
+<div class="page-head">
+  <p class="crumbs"><a href="/sites">Sites</a> / {{ site.label }}</p>
+  <h1>{{ site.label }}
+    {% if site.managed %}<span class="tag">managed</span>{% else %}<span class="tag dim">hand-written</span>{% endif %}
+    {% for flag in site.flags %}<span class="tag warn">{{ flag }}</span>{% endfor %}
+  </h1>
+  <p class="sub mono">{{ site.file }}{% if site.on_both_hosts %} · on {{ site.hosts|join(' and ') }}{% endif %}</p>
+</div>
+
+<div class="cols">
+  <section class="panel">
+    <div class="panel-head"><h2>Domains</h2><span class="muted small">{{ domains|length }} server names</span></div>
+    <table class="tight">
+      <tr><th>domain</th><th>host</th><th>listen</th><th>in certificate</th><th>expires</th></tr>
+      {% for row in domains %}
+      <tr>
+        <td class="mono">{{ row.domain }}</td>
+        <td class="muted">{{ row.host }}</td>
+        <td class="mono">{{ row.listen }}</td>
+        <td>{% if row.in_cert %}<span class="ok">yes</span>{% else %}<span class="bad">no</span>{% endif %}</td>
+        <td class="{{ 'bad' if row.days_left is not none and row.days_left < 0 else '' }}">{{ row.days_left if row.days_left is not none else '—' }}d</td>
+      </tr>
+      {% endfor %}
+    </table>
+    {% if site.missing_in_cert %}
+    <p class="warn small">In the vhost but not in the certificate:
+      {% for name in site.missing_in_cert %}<span class="chip">{{ name }}</span>{% endfor %}</p>
+    {% endif %}
+    {% if site.managed %}
+    <p><a class="button primary" href="/sites/{{ site.key }}/add-names">add names to this site</a></p>
+    {% endif %}
+  </section>
+
+  <section class="panel">
+    <div class="panel-head"><h2>Configuration</h2><span class="muted small">from the header</span></div>
+    <dl class="facts">
+      <dt>upstream</dt><dd class="mono">{{ site.upstream or '—' }}</dd>
+      <dt>max body</dt><dd class="mono">{{ site.max_body or '—' }}</dd>
+      <dt>certificate</dt><dd class="mono">{{ site.cert_name or '—' }}
+        {% if not site.cert_owned %}<span class="tag warn">not owned</span>{% endif %}</dd>
+      <dt>file</dt><dd class="mono wrap">{{ site.file }}</dd>
+    </dl>
+  </section>
+</div>
+
+{% for host in site.hosts %}
+<section class="panel">
+  <div class="panel-head">
+    <h2>Server blocks on {{ host }}</h2>
+    <span class="muted small">{{ site.block_count(host) }} block{{ '' if site.block_count(host) == 1 else 's' }}</span>
+  </div>
+  {% for block in site.blocks[host] %}
+  <div class="block">
+    <div class="block-head">
+      <span class="tag {{ 'ok' if block.is_https else 'dim' }}">listen {{ block.listen }}</span>
+      <span class="muted small">{{ block.locations }} location{{ '' if block.locations == 1 else 's' }}</span>
+      {% if block.proxy_pass %}<span class="mono small">{{ block.proxy_pass }}</span>{% endif %}
+      {% if block.cert and not block.cert_exists %}<span class="tag bad">cert file missing</span>{% endif %}
+    </div>
+    <div class="domains">
+      {% for name in block.names %}<span class="chip">{{ name }}</span>{% endfor %}
+      {% if not block.names %}<span class="muted small">no server_name</span>{% endif %}
+    </div>
+  </div>
+  {% endfor %}
+</section>
+{% endfor %}
+{% endblock %}

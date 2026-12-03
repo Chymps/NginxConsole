@@ -1,0 +1,265 @@
+"""View models: turn two hosts' inventory snapshots into sites, server blocks and domains.
+
+The inventory is per host and per file. A person looking at this console thinks in
+projects ("the loyalty site"), blocks ("its 443 block") and domains. This module does
+that translation once, so every page agrees on what a site is.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+from .config import Config
+
+
+@dataclass
+class Block:
+    host: str
+    listen: str
+    names: list[str]
+    proxy_pass: str | None
+    cert: str | None
+    cert_exists: bool
+    locations: int
+
+    @property
+    def is_https(self) -> bool:
+        return "ssl" in self.listen or self.listen.endswith("443") or "443" in self.listen
+
+    @property
+    def kind(self) -> str:
+        if self.is_https:
+            return "https"
+        if self.listen in ("80", "80 default_server"):
+            return "http"
+        return "other"
+
+
+@dataclass
+class SiteView:
+    key: str
+    label: str
+    file: str
+    managed: bool
+    hosts: list[str] = field(default_factory=list)
+    blocks: dict[str, list[Block]] = field(default_factory=dict)
+    names: list[str] = field(default_factory=list)
+    upstream: str | None = None
+    max_body: str | None = None
+    cert_name: str | None = None
+    cert_owned: bool = True
+    missing_in_cert: list[str] = field(default_factory=list)
+    flags: list[str] = field(default_factory=list)
+
+    @property
+    def domains(self) -> list[str]:
+        return self.names
+
+    @property
+    def https_names(self) -> list[str]:
+        out: list[str] = []
+        for host in self.hosts:
+            for block in self.blocks.get(host, []):
+                if block.is_https:
+                    out.extend(n for n in block.names if n not in out)
+        return out
+
+    @property
+    def on_both_hosts(self) -> bool:
+        return len(self.hosts) > 1
+
+    def block_count(self, host: str) -> int:
+        return len(self.blocks.get(host, []))
+
+
+@dataclass
+class DomainRow:
+    domain: str
+    host: str
+    site_key: str
+    site_label: str
+    listen: str
+    in_cert: bool
+    cert_name: str | None
+    days_left: int | None
+    managed: bool
+    file: str
+
+
+@dataclass
+class Model:
+    sites: list[SiteView]
+    domains: list[DomainRow]
+    certs: dict[str, list[dict]]          # host -> certs
+    cards: list[dict]                     # host health cards
+    counts: dict[str, int]
+    alerts: list[str]
+
+    def site(self, key: str) -> SiteView | None:
+        for site in self.sites:
+            if site.key == key:
+                return site
+        return None
+
+    def search(self, query: str) -> dict:
+        q = (query or "").strip().lower()
+        if not q:
+            return {"sites": [], "domains": [], "certs": []}
+        sites = [site for site in self.sites
+                 if q in site.key.lower() or q in site.label.lower() or q in site.file.lower()]
+        domains = [row for row in self.domains if q in row.domain.lower()]
+        certs = [(host, cert) for host, rows in self.certs.items() for cert in rows
+                 if q in cert["name"].lower() or any(q in n.lower() for n in cert.get("names", []))]
+        return {"sites": sites, "domains": domains, "certs": certs}
+
+    def nav_sites(self) -> list[dict]:
+        return [{"key": site.key, "label": site.label, "hosts": site.hosts,
+                 "managed": site.managed, "domains": len(site.names)} for site in self.sites]
+
+
+def _site_key(file: str, servers: list[dict], managed_info: dict | None) -> str:
+    if managed_info and managed_info.get("site"):
+        return managed_info["site"]
+    for server in servers:
+        if "443" in " ".join(server.get("listen", [])) and server.get("names"):
+            return server["names"][0]
+    for server in servers:
+        if server.get("names"):
+            return server["names"][0]
+    return file.rsplit(".", 1)[0]
+
+
+def build(snapshots: dict[str, dict], config: Config, cards: list[dict],
+          alerts: list[str]) -> Model:
+    sites: dict[str, SiteView] = {}
+    certs: dict[str, list[dict]] = {}
+
+    for host in config.hosts:
+        snap = snapshots.get(host)
+        if not snap:
+            continue
+        data = snap["data"] or {}
+        certs[host] = data.get("certs", [])
+        for row in data.get("sites", []):
+            info = row.get("managed_info") or None
+            key = _site_key(row["file"], row.get("servers", []), info)
+            site = sites.get(key)
+            if site is None:
+                site = SiteView(key=key, label=key, file=row["file"],
+                                managed=bool(row.get("managed")))
+                sites[key] = site
+            site.managed = site.managed or bool(row.get("managed"))
+            if host not in site.hosts:
+                site.hosts.append(host)
+            site.blocks[host] = [
+                Block(host=host, listen=" ".join(server.get("listen") or []) or "?",
+                      names=list(server.get("names") or []),
+                      proxy_pass=server.get("proxy_pass"),
+                      cert=server.get("ssl_certificate"),
+                      cert_exists=bool(server.get("cert_path_exists")),
+                      locations=int(server.get("locations") or 0))
+                for server in row.get("servers", [])
+            ]
+            if info:
+                site.upstream = ("%s:%s" % (info.get("upstream_host"), info.get("upstream_port"))
+                                 if info.get("upstream_port") else site.upstream)
+                site.max_body = info.get("max_body") or site.max_body
+                site.cert_name = info.get("cert_name") or site.cert_name
+                site.cert_owned = bool(info.get("cert_owned"))
+                site.missing_in_cert = list(info.get("missing_in_cert") or [])
+
+
+    # names, upstream and certificate for files the bash tool wrote (no header)
+    for site in sites.values():
+        seen: list[str] = []
+        for host in site.hosts:
+            for block in site.blocks.get(host, []):
+                for name in block.names:
+                    if name not in seen:
+                        seen.append(name)
+        site.names = seen
+        if not site.upstream or not site.cert_name:
+            for host in site.hosts:
+                for block in site.blocks.get(host, []):
+                    if block.proxy_pass and not site.upstream:
+                        site.upstream = block.proxy_pass.replace("http://", "")
+                    if block.cert and not site.cert_name:
+                        parts = block.cert.replace("\\", "/").split("/")
+                        if "live" in parts and parts.index("live") + 1 < len(parts):
+                            site.cert_name = parts[parts.index("live") + 1]
+        site.flags = _site_flags(site)
+    ordered = sorted(sites.values(), key=lambda s: (not s.managed, s.label))
+
+    domains = _domains(ordered, certs)
+    counts = {
+        "sites": len(ordered),
+        "managed": sum(1 for s in ordered if s.managed),
+        "domains": len({row.domain for row in domains}),
+        "certs": sum(len(rows) for rows in certs.values()),
+        "expiring": sum(1 for rows in certs.values() for c in rows
+                        if isinstance(c.get("days_left"), int) and 0 <= c["days_left"] < 30),
+        "expired": sum(1 for rows in certs.values() for c in rows
+                       if isinstance(c.get("days_left"), int) and c["days_left"] < 0),
+        "orphans": sum(1 for rows in certs.values() for c in rows if not c.get("used_by")),
+    }
+    return Model(sites=ordered, domains=domains, certs=certs, cards=cards, counts=counts,
+                 alerts=alerts)
+
+
+def _site_flags(site: SiteView) -> list[str]:
+    flags = []
+    if not site.managed:
+        flags.append("hand-written")
+    if not site.on_both_hosts:
+        flags.append("one host only")
+    if site.missing_in_cert:
+        flags.append("%d name(s) not in cert" % len(site.missing_in_cert))
+    for host in site.hosts:
+        for block in site.blocks.get(host, []):
+            if block.cert and not block.cert_exists:
+                flags.append("cert file missing")
+                break
+    return flags
+
+
+def _domains(sites: list[SiteView], certs: dict[str, list[dict]]) -> list[DomainRow]:
+    rows: list[DomainRow] = []
+    seen: set[tuple[str, str]] = set()
+    for site in sites:
+        for host in site.hosts:
+            san_names: list[str] = []
+            days: int | None = None
+            for cert in certs.get(host, []):
+                if site.cert_name and cert["name"] == site.cert_name:
+                    san_names = cert.get("names", [])
+                    days = cert.get("days_left")
+            # an https block wins over the redirect block that mentions the same name
+            for block in sorted(site.blocks.get(host, []), key=lambda b: 0 if b.is_https else 1):
+                for name in block.names:
+                    key = (name, host)
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                    rows.append(DomainRow(
+                        domain=name, host=host, site_key=site.key, site_label=site.label,
+                        listen=block.listen, in_cert=name in san_names,
+                        cert_name=site.cert_name, days_left=days, managed=site.managed,
+                        file=site.file))
+    return sorted(rows, key=lambda r: (r.domain, r.host))
+
+async def load(app) -> "Model":
+    """The single entry point: snapshots -> sites, domains, counts, alerts."""
+    from . import inventory
+
+    config = app.state.config
+    snapshots = await inventory.load_snapshots(app)
+    cards = inventory.host_cards(snapshots, config)
+    alerts = []
+    for card in cards:
+        if not card.get("seen"):
+            alerts.append("%s has never published an inventory" % card["host"])
+            continue
+        if card.get("stale"):
+            alerts.append("%s last published %d seconds ago" % (card["host"], card["age_s"]))
+        if card.get("drift"):
+            alerts.append("%s has a different config.json" % card["host"])
+    return build(snapshots, config, cards, alerts)

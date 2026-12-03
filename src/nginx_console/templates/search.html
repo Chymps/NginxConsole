@@ -1,0 +1,49 @@
+{% extends "base.html" %}
+{% block title %}search · nginx-console{% endblock %}
+{% block content %}
+<div class="page-head">
+  <h1>Search</h1>
+  <p class="sub">{% if q %}“{{ q }}” — {{ results.sites|length }} sites, {{ results.domains|length }} domains,
+    {{ results.certs|length }} certificates{% else %}Type a domain, a site or a certificate name.{% endif %}</p>
+</div>
+
+{% if results.sites %}
+<section class="panel">
+  <div class="panel-head"><h2>Sites</h2></div>
+  {% for site in results.sites %}
+  <a class="hit" href="/sites/{{ site.key }}">
+    <span class="mono">{{ site.label }}</span>
+    <span class="muted small">{{ site.names|length }} names · {{ site.hosts|join(', ') }}</span>
+  </a>
+  {% endfor %}
+</section>
+{% endif %}
+
+{% if results.domains %}
+<section class="panel">
+  <div class="panel-head"><h2>Domains</h2></div>
+  {% for row in results.domains %}
+  <a class="hit" href="/sites/{{ row.site_key }}">
+    <span class="mono">{{ row.domain }}</span>
+    <span class="muted small">{{ row.site_label }} · {{ row.host }} · listen {{ row.listen }}</span>
+  </a>
+  {% endfor %}
+</section>
+{% endif %}
+
+{% if results.certs %}
+<section class="panel">
+  <div class="panel-head"><h2>Certificates</h2></div>
+  {% for host, cert in results.certs %}
+  <div class="hit">
+    <span class="mono">{{ cert.name }}</span>
+    <span class="muted small">{{ host }} · {{ cert.days_left }}d · {{ cert.names|join(', ') }}</span>
+  </div>
+  {% endfor %}
+</section>
+{% endif %}
+
+{% if q and not results.sites and not results.domains and not results.certs %}
+<p class="muted">Nothing matched. The search looks at site names, server names, certificate names and SANs.</p>
+{% endif %}
+{% endblock %}

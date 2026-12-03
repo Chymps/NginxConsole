@@ -20,30 +20,6 @@ def _render(request: Request, name: str, context: dict, status_code: int = 200):
                                                        status_code=status_code)
 
 
-@router.get("/", response_class=HTMLResponse)
-async def overview(request: Request):
-    auth.require_user(request)
-    config: Config = request.app.state.config
-    snapshots = await inventory.load_snapshots(request.app)
-    cards = inventory.host_cards(snapshots, config)
-    alerts = []
-    for card in cards:
-        if not card.get("seen"):
-            alerts.append("%s has never published an inventory" % card["host"])
-            continue
-        if card["stale"]:
-            alerts.append("%s last published %ds ago" % (card["host"], card["age_s"]))
-        if card.get("drift"):
-            alerts.append("%s has a different config.json (hash %s)"
-                          % (card["host"], card["config_hash"]))
-        if card.get("soonest_days") is not None and card["soonest_days"] < 30:
-            alerts.append("%s has a certificate expiring in %d days"
-                          % (card["host"], card["soonest_days"]))
-    return _render(request, "overview.html", {"cards": cards, "alerts": alerts,
-                                              "hosts": config.hosts,
-                                              "config_hash": inventory.config_hash(config)})
-
-
 @router.get("/certs", response_class=HTMLResponse)
 async def certs(request: Request):
     auth.require_user(request)
@@ -59,21 +35,6 @@ async def certs(request: Request):
                          "stale": inventory.stale(snap, config)})
     return _render(request, "certs.html", {"rows": rows,
                                            "hosts": [h for h in config.hosts]})
-
-
-@router.get("/sites", response_class=HTMLResponse)
-async def sites(request: Request):
-    auth.require_user(request)
-    config: Config = request.app.state.config
-    snapshots = await inventory.load_snapshots(request.app)
-    rows = []
-    for host in config.hosts:
-        snap = snapshots.get(host)
-        if not snap:
-            continue
-        for site in (snap["data"] or {}).get("sites", []):
-            rows.append({"host": host, "site": site, "flags": inventory.site_flags(site)})
-    return _render(request, "sites.html", {"rows": rows, "upstreams": config.upstream_hosts})
 
 
 @router.get("/sites/new", response_class=HTMLResponse)

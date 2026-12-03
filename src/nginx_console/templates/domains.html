@@ -1,0 +1,34 @@
+{% extends "base.html" %}
+{% block title %}domains · nginx-console{% endblock %}
+{% block content %}
+<div class="page-head">
+  <h1>Domains</h1>
+  <p class="sub">{{ rows|length }} rows · every server name on both hosts, with the block that serves it.</p>
+</div>
+
+<form class="filter" method="get" action="/domains">
+  <input name="q" value="{{ query }}" placeholder="Filter domains…">
+  <select name="host">
+    <option value="">both hosts</option>
+    {% for h in hosts %}<option value="{{ h }}" {{ 'selected' if host == h else '' }}>{{ h }}</option>{% endfor %}
+  </select>
+  <button>filter</button>
+  {% if query or host %}<a class="button ghost" href="/domains">clear</a>{% endif %}
+</form>
+
+<table>
+  <tr><th>domain</th><th>site</th><th>host</th><th>listen</th><th>certificate</th><th>expires</th><th></th></tr>
+  {% for row in rows %}
+  <tr>
+    <td class="mono">{{ row.domain }}</td>
+    <td><a href="/sites/{{ row.site_key }}">{{ row.site_label }}</a></td>
+    <td class="muted">{{ row.host }}</td>
+    <td class="mono">{{ row.listen }}</td>
+    <td>{% if row.in_cert %}<span class="ok mono">{{ row.cert_name }}</span>{% else %}<span class="bad">not covered</span>{% endif %}</td>
+    <td class="{{ 'bad' if row.days_left is not none and row.days_left < 0 else ('warn' if row.days_left is not none and row.days_left < 30 else '') }}">
+      {{ row.days_left if row.days_left is not none else '—' }}d</td>
+    <td><a class="button ghost" href="/sites/{{ row.site_key }}">open site</a></td>
+  </tr>
+  {% endfor %}
+</table>
+{% endblock %}
