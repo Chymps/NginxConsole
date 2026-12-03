@@ -235,3 +235,19 @@ Each managed block is now its own card showing, in order:
 Configuration moved below the cards, and the Domains table stays at the top (it is the per-name view;
 the cards are the per-block view). Blocks are merged by name across hosts and remember where they were
 seen (`on api01, api02`), so a file that differs between hosts shows one card per block, not two.
+## One page instead of two listings (2026-12-03)
+
+`/sites` and `/domains` are gone. The overview now carries both sections with their own filters
+(`/?site=…`, `/?domain=…`), because the two lists were only ever a click away from the page that
+already summarized them:
+
+- **Sites** as cards: names, certificate, block count, hosts, flags, and an `open` link to the detail
+  page. The filter matches a site name, a file name or any of its domains.
+- **Domains** as a table capped at 60 rows with a `showing X of Y` note, the `SSL certificate` column,
+  and a **site column that links to the detail page**.
+- The stat tiles are no longer links to the removed pages.
+
+The site detail page keeps working (`/sites/{key}`), and its breadcrumb is now `Overview / <site>`
+instead of `Overview / Sites / <site>`. Sidebar navigation lost the two entries; the switcher and the
+top-bar search are unchanged. Smoke asserts `/domains` returns 404 so the removal cannot quietly come
+back.

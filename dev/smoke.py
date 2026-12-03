@@ -71,10 +71,12 @@ def main() -> int:
         overview = show("GET /", client.get("/"))
         assert "Overview" in overview
         show("GET /certs", client.get("/certs"))
-        sites = show("GET /sites", client.get("/sites"))
+        home = show("GET /", client.get("/"))
+        assert "Sites" in home and "Domains" in home, "the overview must carry both sections"
+        assert "filter sites" in home and "filter domains" in home, "the overview needs both filters"
 
         import re as _re
-        keys = _re.findall(r'href="/sites/([^"/]+)"', sites)
+        keys = _re.findall(r'href="/sites/([^"/]+)"', home)
         assert keys, "the sites page links to no site"
         detail = show("GET /sites/%s" % keys[0], client.get("/sites/%s" % keys[0]))
         assert "File contents" in detail, "site page has no read-only file view"
@@ -83,7 +85,7 @@ def main() -> int:
         assert "Domains covered" in detail and "Routes" in detail, "block cards are incomplete"
         assert detail.index("Blocks") < detail.index("Configuration"), \
             "Configuration must come after the blocks"
-        assert 'class="crumbs"' in detail and 'href="/sites"' in detail, "no breadcrumb trail"
+        assert 'class="crumbs"' in detail and 'href="/"' in detail, "no breadcrumb trail"
         assert 'data-dialog="add-names-1"' in detail, "no add-names trigger"
         assert 'data-dialog="add-block-dialog"' in detail, "no add-block trigger"
         assert 'id="add-names-1"' in detail, "no add-names dialog"
@@ -96,8 +98,13 @@ def main() -> int:
         assert "add-names-1" in bad.text and "invalid domain" in bad.text, \
             "a rejected name must come back with the dialog still open"
         print("    old add-names link redirects; a bad name re-opens the dialog with the error")
-        domain_page = show("GET /domains", client.get("/domains"))
-        assert "planckly.com" in domain_page
+        gone = client.get("/domains")
+        assert gone.status_code == 404, "the standalone domains page should be gone"
+        filtered = show("GET /?domain=planckly", client.get("/", params={"domain": "planckly"}))
+        assert "planckly.com" in filtered
+        filtered_sites = show("GET /?site=promocue", client.get("/", params={"site": "promocue"}))
+        assert "promocue" in filtered_sites
+        print("    /domains is gone; both filters work on the overview")
         found = show("GET /search?q=planckly", client.get("/search", params={"q": "planckly"}))
         assert "Sites" in found or "Domains" in found
         print("    domains table and global search both render")
@@ -142,11 +149,11 @@ def main() -> int:
         sites = ""
         for _ in range(30):
             time.sleep(1)
-            sites = client.get("/sites").text
+            sites = client.get("/").text
             if NEW_SITE in sites:
                 break
-        assert NEW_SITE in sites, "the new site never appeared on /sites"
-        print("    new site is listed on /sites (snapshot refreshed after the apply)")
+        assert NEW_SITE in sites, "the new site never appeared on the overview"
+        print("    new site is listed on the overview (snapshot refreshed after the apply)")
 
         # add a second server block to the site we just created, then extend that block
         response = client.post("/sites/%s/blocks" % NEW_SITE, data={

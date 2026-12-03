@@ -13,6 +13,8 @@ from .. import auth, viewmodel
 
 router = APIRouter()
 
+DOMAIN_ROWS = 60  # the overview is a summary; the filter narrows it
+
 
 async def build_model(request: Request) -> viewmodel.Model:
     return await viewmodel.load(request.app)
@@ -32,28 +34,32 @@ def _render(request: Request, name: str, model: viewmodel.Model, context: dict,
 
 @router.get("/", response_class=HTMLResponse)
 async def overview(request: Request):
+    """One page: the numbers, the sites and the domains, each with a filter."""
     auth.require_user(request)
     model = await build_model(request)
+    site_query = (request.query_params.get("site") or "").strip()
+    domain_query = (request.query_params.get("domain") or "").strip()
+
+    sites = model.sites
+    if site_query:
+        needle = site_query.lower()
+        sites = [site for site in sites
+                 if needle in site.label.lower() or needle in site.file.lower()
+                 or any(needle in name for name in site.names)]
+
+    domains = model.domains
+    if domain_query:
+        needle = domain_query.lower()
+        domains = [row for row in domains
+                   if needle in row.domain.lower() or needle in row.site_label.lower()]
+    shown = domains[:DOMAIN_ROWS]
+
     return _render(request, "overview.html", model, {
         "model": model, "alerts": model.alerts,
-        "sites": model.sites[:6],
-        "recent": model.domains[:8],
+        "sites": sites, "domains": shown, "domain_total": len(domains),
+        "site_query": site_query, "domain_query": domain_query,
+        "domain_rows": DOMAIN_ROWS,
     })
-
-
-@router.get("/sites", response_class=HTMLResponse)
-async def sites(request: Request):
-    auth.require_user(request)
-    model = await build_model(request)
-    query = (request.query_params.get("q") or "").strip()
-    rows = model.sites
-    if query:
-        needle = query.lower()
-        rows = [site for site in rows
-                if needle in site.label.lower() or needle in site.file.lower()
-                or any(needle in name for name in site.names)]
-    return _render(request, "sites.html", model, {"model": model, "sites": rows,
-                                                  "query": query})
 
 
 async def render_site(request: Request, site_key: str, *, open_add: str | bool | None = None,
@@ -93,24 +99,6 @@ async def site_detail(request: Request, site_key: str):
     return await render_site(request, site_key,
                              open_add=request.query_params.get("add"),
                              open_block=request.query_params.get("addblock") == "1")
-
-
-@router.get("/domains", response_class=HTMLResponse)
-async def domains(request: Request):
-    auth.require_user(request)
-    model = await build_model(request)
-    query = (request.query_params.get("q") or "").strip()
-    host = request.query_params.get("host") or ""
-    rows = model.domains
-    if query:
-        needle = query.lower()
-        rows = [row for row in rows if needle in row.domain.lower()
-                or needle in row.site_label.lower()]
-    if host:
-        rows = [row for row in rows if row.host == host]
-    return _render(request, "domains.html", model, {"model": model, "rows": rows,
-                                                    "query": query, "host": host,
-                                                    "hosts": request.app.state.config.hosts})
 
 
 @router.get("/search", response_class=HTMLResponse)

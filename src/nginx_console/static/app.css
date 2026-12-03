@@ -259,3 +259,13 @@ dialog[open] {
 .blockcard table.routes th { font-size: 10px; }
 .blockcard table.routes td { padding: 4px 6px; font-size: 12px; }
 .blockcard footer { margin-top: auto; padding-top: 10px; border-top: 1px solid var(--line); }
+/* ---------- overview sections */
+.section-head { display: flex; align-items: baseline; justify-content: space-between;
+  gap: 12px; margin: 22px 0 10px; }
+.section-head:first-of-type { margin-top: 0; }
+.inline-filter { display: flex; gap: 8px; align-items: center; }
+.inline-filter input {
+  width: 260px; margin: 0; padding: 6px 10px; font-size: 12.5px;
+  background: var(--panel); border: 1px solid var(--line2); border-radius: 7px; color: var(--ink);
+}
+.sitecard footer { display: flex; align-items: center; justify-content: space-between; gap: 10px; }

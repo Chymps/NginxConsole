@@ -41,8 +41,7 @@
 
     <nav class="side-nav">
       <a href="/" class="{{ 'on' if request.url.path == '/' else '' }}">Overview</a>
-      <a href="/sites" class="{{ 'on' if request.url.path.startswith('/sites') and request.url.path != '/sites/new' else '' }}">Sites</a>
-      <a href="/domains" class="{{ 'on' if request.url.path == '/domains' else '' }}">Domains</a>
+
       <a href="/certs" class="{{ 'on' if request.url.path == '/certs' else '' }}">Certificates</a>
       <a href="/jobs" class="{{ 'on' if request.url.path.startswith('/jobs') else '' }}">Jobs</a>
       {% if principal.role == 'admin' %}
@@ -73,8 +72,7 @@
     </header>
     <div class="content">
       {% set seg = request.url.path.strip('/').split('/') if request.url.path != '/' else [] %}
-      {% set top = {'sites': ('Sites', '/sites'), 'domains': ('Domains', '/domains'),
-                    'certs': ('Certificates', '/certs'), 'jobs': ('Jobs', '/jobs'),
+      {% set top = {'certs': ('Certificates', '/certs'), 'jobs': ('Jobs', '/jobs'),
                     'users': ('Users', '/users'), 'audit': ('Audit', '/audit'),
                     'search': ('Search', '/search'), 'changes': ('Preview', None)} %}
       <nav class="crumbs">
