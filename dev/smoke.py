@@ -20,6 +20,7 @@ TOTP_SECRET = "JBSWY3DPEHPK3PXP"
 
 NEW_SITE = "app.planckly.com"
 EXTRA_NAME = "www.app.planckly.com"
+BLOCK_SITE = "shop.app.planckly.com"
 
 
 def code() -> str:
@@ -75,17 +76,19 @@ def main() -> int:
         keys = _re.findall(r'href="/sites/([^"/]+)"', sites)
         assert keys, "the sites page links to no site"
         detail = show("GET /sites/%s" % keys[0], client.get("/sites/%s" % keys[0]))
-        assert "Server blocks on" in detail, "site page does not list server blocks"
+        assert "What nginx reads on" in detail, "site page does not list the nginx blocks"
+        assert "Blocks" in detail, "site page does not list the managed blocks"
         assert 'class="crumbs"' in detail and 'href="/sites"' in detail, "no breadcrumb trail"
-        assert 'data-dialog="add-names-dialog"' in detail, "no add-names trigger"
-        assert 'id="add-names-dialog"' in detail, "no add-names dialog"
+        assert 'data-dialog="add-names-1"' in detail, "no add-names trigger"
+        assert 'data-dialog="add-block-dialog"' in detail, "no add-block trigger"
+        assert 'id="add-names-1"' in detail, "no add-names dialog"
         print("    site page: breadcrumbs, %d domains, add-names dialog" % detail.count('class="chip"'))
 
         legacy = client.get("/sites/%s/add-names" % keys[0])
         assert legacy.status_code == 303 and "add=1" in legacy.headers["location"], legacy
         bad = client.post("/sites/%s/add-names" % keys[0], data={"names": "not a name!"})
         assert bad.status_code == 422, bad.status_code
-        assert "add-names-dialog" in bad.text and "invalid domain" in bad.text, \
+        assert "add-names-1" in bad.text and "invalid domain" in bad.text, \
             "a rejected name must come back with the dialog still open"
         print("    old add-names link redirects; a bad name re-opens the dialog with the error")
         domain_page = show("GET /domains", client.get("/domains"))
@@ -140,7 +143,31 @@ def main() -> int:
         assert NEW_SITE in sites, "the new site never appeared on /sites"
         print("    new site is listed on /sites (snapshot refreshed after the apply)")
 
-        response = client.post("/sites/%s/add-names" % NEW_SITE, data={"names": "api.planckly.com"})
+        # add a second server block to the site we just created, then extend that block
+        response = client.post("/sites/%s/blocks" % NEW_SITE, data={
+            "names": BLOCK_SITE, "upstream_host": "localhost", "port": "9090",
+            "max_body": "32m",
+        })
+        show("POST add a server block (preview)", response, expect=303)
+        group_block = response.headers["location"].rsplit("/", 1)[-1]
+        for _ in range(30):
+            time.sleep(1)
+            page = client.get("/changes/%s" % group_block).text
+            if "apply on every host" in page or "Not ready" in page:
+                break
+        print("    add-block preview: %s" % ("ready" if "apply on every host" in page else "blocked"))
+        response = client.post("/changes/%s/apply" % group_block, data={"totp": code()})
+        show("POST add-block apply", response, expect=303)
+        for _ in range(40):
+            time.sleep(1)
+            if "running" not in client.get("/jobs").text:
+                break
+        page = client.get("/sites/%s" % NEW_SITE).text
+        assert BLOCK_SITE in page, "the new block is not on the site page"
+        print("    second block is on the site page")
+
+        response = client.post("/sites/%s/add-names" % NEW_SITE,
+                               data={"names": "api.planckly.com", "block": NEW_SITE})
         show("POST add-names (preview)", response, expect=303)
         group2 = response.headers["location"].rsplit("/", 1)[-1]
         for _ in range(30):

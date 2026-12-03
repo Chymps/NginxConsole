@@ -106,34 +106,31 @@ def check_body(value: str) -> str:
 
 @dataclass(frozen=True)
 class ChangeRequest:
-    action: str                      # add | add-names
+    action: str                      # add | add-block | add-names
     names: list[str]
     upstream_host: str | None = None
     port: int | None = None
     max_body: str | None = None
-    site: str | None = None
+    site: str | None = None          # the managed file to change
+    block: str | None = None         # the server block to change (add-names)
     extra: dict = field(default_factory=dict, compare=False)
 
-    def canonical(self) -> str:
-        payload = {"action": self.action, "names": self.names}
-        if self.action == "add":
+    def as_args(self) -> dict:
+        payload: dict = {"action": self.action, "names": self.names}
+        if self.action in ("add", "add-block"):
             payload.update({"upstream_host": self.upstream_host, "port": self.port,
                             "max_body": self.max_body})
-        else:
-            payload.update({"site": self.site})
-        return json.dumps(payload, sort_keys=True, separators=(",", ":"))
+        if self.action in ("add-block", "add-names"):
+            payload["site"] = self.site
+        if self.action == "add-names" and self.block:
+            payload["block"] = self.block
+        return payload
+
+    def canonical(self) -> str:
+        return json.dumps(self.as_args(), sort_keys=True, separators=(",", ":"))
 
     def args_hash(self) -> str:
         return hashlib.sha256(self.canonical().encode()).hexdigest()
-
-    def as_args(self) -> dict:
-        payload = {"action": self.action, "names": self.names}
-        if self.action == "add":
-            payload.update({"upstream_host": self.upstream_host, "port": self.port,
-                            "max_body": self.max_body})
-        else:
-            payload.update({"site": self.site})
-        return payload
 
 
 def build_add(names: list[str] | str, upstream_host: str, port: str | int,
@@ -147,9 +144,31 @@ def build_add(names: list[str] | str, upstream_host: str, port: str | int,
     )
 
 
-def build_add_names(site: str, names: list[str] | str, config: Config) -> ChangeRequest:
+def build_add_names(site: str, names: list[str] | str, config: Config,
+                    block: str | None = None) -> ChangeRequest:
     primary = check_name(normalise_names([site])[0] if normalise_names([site]) else site, config)
-    return ChangeRequest(action="add-names", names=check_names(names, config), site=primary)
+    which = None
+    if block:
+        normalised = normalise_names([block])
+        which = check_name(normalised[0] if normalised else block, config)
+    return ChangeRequest(action="add-names", names=check_names(names, config), site=primary,
+                         block=which)
+
+
+def build_add_block(site: str, names: list[str] | str, upstream_host: str, port: str | int,
+                    max_body: str, config: Config) -> ChangeRequest:
+    """Another server block inside an existing managed file, with its own certificate."""
+    primary = normalise_names([site])
+    if not primary:
+        raise Invalid("site", "a site is required")
+    return ChangeRequest(
+        action="add-block",
+        names=check_names(names, config),
+        site=check_name(primary[0], config),
+        upstream_host=check_host(upstream_host, config),
+        port=check_port(port, config),
+        max_body=check_body(max_body),
+    )
 
 
 def helper_argv(request: ChangeRequest, helper: str, *, dry_run: bool) -> list[str]:
@@ -157,11 +176,18 @@ def helper_argv(request: ChangeRequest, helper: str, *, dry_run: bool) -> list[s
     cmd = split_command(helper)
     if request.action == "add":
         argv = cmd + ["add", request.names[0], str(request.port),
-                "--host", str(request.upstream_host), "--max-body", str(request.max_body)]
+                      "--host", str(request.upstream_host), "--max-body", str(request.max_body)]
+        for name in request.names[1:]:
+            argv += ["--alias", name]
+    elif request.action == "add-block":
+        argv = cmd + ["add-block", str(request.site), request.names[0], str(request.port),
+                      "--host", str(request.upstream_host), "--max-body", str(request.max_body)]
         for name in request.names[1:]:
             argv += ["--alias", name]
     elif request.action == "add-names":
         argv = cmd + ["add-names", str(request.site)] + list(request.names)
+        if request.block:
+            argv += ["--block", request.block]
     else:
         raise Invalid("action", "unknown action %r" % request.action)
     if dry_run:

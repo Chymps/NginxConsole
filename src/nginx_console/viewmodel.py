@@ -48,6 +48,7 @@ class SiteView:
     cert_name: str | None = None
     cert_owned: bool = True
     missing_in_cert: list[str] = field(default_factory=list)
+    managed_blocks: list[dict] = field(default_factory=list)
     flags: list[str] = field(default_factory=list)
 
     @property
@@ -83,6 +84,7 @@ class DomainRow:
     days_left: int | None
     managed: bool
     file: str
+    block: str = ""
 
 
 @dataclass
@@ -166,6 +168,19 @@ def build(snapshots: dict[str, dict], config: Config, cards: list[dict],
                 site.cert_name = info.get("cert_name") or site.cert_name
                 site.cert_owned = bool(info.get("cert_owned"))
                 site.missing_in_cert = list(info.get("missing_in_cert") or [])
+                if info.get("blocks"):
+                    site.managed_blocks = list(info["blocks"])
+                elif not site.managed_blocks:
+                    site.managed_blocks = [{
+                        "block": info.get("site") or key,
+                        "names": list(info.get("names") or []),
+                        "upstream_host": info.get("upstream_host"),
+                        "upstream_port": info.get("upstream_port"),
+                        "max_body": info.get("max_body"),
+                        "cert_name": info.get("cert_name"),
+                        "cert_owned": bool(info.get("cert_owned")),
+                        "missing_in_cert": list(info.get("missing_in_cert") or []),
+                    }]
 
 
     # names, upstream and certificate for files the bash tool wrote (no header)
@@ -221,6 +236,14 @@ def _site_flags(site: SiteView) -> list[str]:
     return flags
 
 
+def _block_of(site: SiteView, name: str) -> str:
+    """The managed block a name belongs to, for the domains table."""
+    for block in site.managed_blocks:
+        if name in (block.get("names") or []):
+            return str(block.get("block") or "")
+    return ""
+
+
 def _domains(sites: list[SiteView], certs: dict[str, list[dict]]) -> list[DomainRow]:
     rows: list[DomainRow] = []
     seen: set[tuple[str, str]] = set()
@@ -241,9 +264,9 @@ def _domains(sites: list[SiteView], certs: dict[str, list[dict]]) -> list[Domain
                     seen.add(key)
                     rows.append(DomainRow(
                         domain=name, host=host, site_key=site.key, site_label=site.label,
-                        listen=block.listen, in_cert=name in san_names,
-                        cert_name=site.cert_name, days_left=days, managed=site.managed,
-                        file=site.file))
+                        listen=block.listen, block=_block_of(site, name),
+                        in_cert=name in san_names, cert_name=site.cert_name, days_left=days,
+                        managed=site.managed, file=site.file))
     return sorted(rows, key=lambda r: (r.domain, r.host))
 
 async def load(app) -> "Model":

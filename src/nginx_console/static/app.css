@@ -229,3 +229,6 @@ dialog::backdrop { background: rgba(0,0,0,.62); backdrop-filter: blur(2px); }
 }
 .dialog-x { background: none; border: 0; color: var(--muted); font-size: 18px; cursor: pointer; line-height: 1; }
 .dialog-x:hover { color: var(--ink); }
+dialog[open] {
+  position: fixed; inset: 0; margin: auto; height: fit-content; max-height: 86vh; overflow: auto;
+}

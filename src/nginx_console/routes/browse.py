@@ -56,25 +56,42 @@ async def sites(request: Request):
                                                   "query": query})
 
 
-async def render_site(request: Request, site_key: str, *, open_add: bool = False,
+async def render_site(request: Request, site_key: str, *, open_add: str | bool | None = None,
                       add_error: str | None = None, add_form: dict | None = None,
-                      status_code: int = 200):
-    """The site page, also used when the add-names form comes back with an error."""
+                      open_block: bool = False, block_error: str | None = None,
+                      block_form: dict | None = None, status_code: int = 200):
+    """The site page, also used when one of its dialogs comes back with an error."""
     model = await viewmodel.load(request.app)
     site = model.site(site_key)
     if site is None:
         raise HTTPException(status_code=404, detail="no site called %r" % site_key)
     domains = [row for row in model.domains if row.site_key == site_key]
+    open_add = _open_block_name(site, open_add, add_form)
     return _render(request, "site.html", model, {
         "site": site, "domains": domains, "crumbs_here": site.label,
         "open_add": open_add, "add_error": add_error, "add_form": add_form or {},
+        "open_block": open_block, "block_error": block_error,
+        "block_form": block_form or {}, "upstreams": request.app.state.config.upstream_hosts,
     }, status_code=status_code)
+
+
+def _open_block_name(site, wanted, form: dict | None) -> str | None:
+    """Which block's dialog should be open: a block name, or the first one for ?add=1."""
+    if form and form.get("block"):
+        return str(form["block"])
+    if not wanted:
+        return None
+    if wanted is True or str(wanted) == "1":
+        return site.managed_blocks[0]["block"] if site.managed_blocks else None
+    return str(wanted)
 
 
 @router.get("/sites/{site_key}", response_class=HTMLResponse)
 async def site_detail(request: Request, site_key: str):
     auth.require_user(request)
-    return await render_site(request, site_key, open_add=request.query_params.get("add") == "1")
+    return await render_site(request, site_key,
+                             open_add=request.query_params.get("add"),
+                             open_block=request.query_params.get("addblock") == "1")
 
 
 @router.get("/domains", response_class=HTMLResponse)

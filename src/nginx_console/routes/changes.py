@@ -10,7 +10,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse, StreamingResponse
 
 from .. import auth, jobs
 from ..config import Config
-from ..validate import ChangeRequest, Invalid, build_add, build_add_names
+from ..validate import ChangeRequest, Invalid, build_add, build_add_block, build_add_names
 
 router = APIRouter()
 
@@ -74,10 +74,28 @@ async def site_add_names_submit(request: Request, site: str):
     config: Config = request.app.state.config
     form = await request.form()
     try:
-        change = build_add_names(site, form.get("names") or "", config)
+        change = build_add_names(site, form.get("names") or "", config,
+                                 block=form.get("block") or None)
     except Invalid as bad:
         return await render_site(request, site, open_add=True, add_error=bad.message,
                                  add_form=dict(form), status_code=422)
+    return await _start_preview(request, change, _selected_hosts(form, config))
+
+
+@router.post("/sites/{site}/blocks")
+async def site_add_block_submit(request: Request, site: str):
+    """A second (or third) server block in the same file, from the dialog."""
+    auth.require_user(request)
+    from .browse import render_site
+
+    config: Config = request.app.state.config
+    form = await request.form()
+    try:
+        change = build_add_block(site, form.get("names") or "", form.get("upstream_host") or "",
+                                 form.get("port") or "", form.get("max_body") or "64m", config)
+    except Invalid as bad:
+        return await render_site(request, site, open_block=True, block_error=bad.message,
+                                 block_form=dict(form), status_code=422)
     return await _start_preview(request, change, _selected_hosts(form, config))
 
 

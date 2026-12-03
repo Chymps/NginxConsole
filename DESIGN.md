@@ -213,7 +213,8 @@ The helper is the privileged seam, so it is the most carefully specified part.
 | Command | Notes |
 |---|---|
 | `add NAME PORT [--alias NAME]... [--host ADDR] [--max-body SIZE] [--dry-run] [--json]` | `NAME` is the primary. `--alias` repeatable. Backwards compatible with `add DOMAIN PORT`. |
-| `add-names SITE NAME [NAME]... [--dry-run] [--json]` | Adds names to an existing **managed** site and its certificate. |
+| `add-block SITE NAME PORT [--alias NAME]... [--host ADDR] [--max-body SIZE] [--dry-run] [--json]` | Another server block **inside an existing managed file**, with its own certificate lineage. Existing blocks keep their exact text. |
+| `add-names SITE [--block BLOCK] NAME [NAME]... [--dry-run] [--json]` | Adds names to one block and expands **that block's** certificate. `--block` is required once a file holds more than one block. |
 | `inventory --json` | Read-only snapshot of nginx, certs, sites (§5.8). |
 | `test [--json]` | `nginx -t`, for a human; not reachable from the console (§4). |
 | `list` | human text, unchanged. |
@@ -222,25 +223,29 @@ The helper is the privileged seam, so it is the most carefully specified part.
 ### 5.3 Site model
 
 A **site** is one managed vhost file `sites-available/<primary>.conf` (symlinked in `sites-enabled`)
-containing an HTTP→HTTPS server block and an HTTPS server block whose `server_name` lists **all** of
-the site's names, proxying to one upstream. The certificate is one lineage, named after the primary,
-with all names as SANs.
+holding **one or more server blocks**. Every block is an HTTPS server block whose `server_name` lists
+that block's names, proxying to one upstream, and every block owns **its own certificate lineage**,
+named after the block's primary name and covering all of that block's names. A file with one block is
+the common case; `add-block` appends another without touching the existing text.
 
-Header written by the helper (the first line is the existing marker and must not change):
+The header written by the helper, once per block (the first line of the file is still the marker):
 
 ```
 # managed-by: nginx-add-proxy
 # site: app.example.com
-# names: app.example.com www.example.com shop.example.com
+
+# block: app.example.com
+# names: app.example.com www.example.com
 # upstream: 127.0.0.1:8080
 # max-body: 64m
 # cert-name: app.example.com
+server { … }
 ```
 
-The header is the source of truth for re-rendering. Files made by the old script have only the first
-line: derive `names` from `server_name`, upstream from `proxy_pass`, max-body from
-`client_max_body_size`, cert-name from the `ssl_certificate` path; write the full header on the next
-render. The body is the existing template with `server_name` made a list.
+Files written by the old tool, and hand-written files, are read the same way: a block without its own
+`# block:` group is described from its own body (`server_name`, `proxy_pass`, `client_max_body_size`,
+`ssl_certificate`). A name is taken if it appears in any block of any enabled file, so a new block can
+never duplicate a name that another block already serves — including another block of the same file.
 
 ### 5.4 Validation (helper is authoritative; the app validates identically before queuing)
 

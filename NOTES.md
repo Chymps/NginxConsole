@@ -127,3 +127,33 @@ page).
   so nothing that already links to it breaks.
 - `dev/smoke.py` asserts the breadcrumb trail, the dialog markup, the redirect, and the 422-with-dialog
   behaviour.
+## Multi-block sites (2026-12-03, after the review)
+
+A managed file is no longer "one block, one certificate". The helper now models a file as one or more
+server blocks, each with its own header group (`# block:`, `# names:`, `# upstream:`, `# max-body:`,
+`# cert-name:`) and its own lineage, and the console drives all of it:
+
+| You want | Helper | UI |
+|---|---|---|
+| a new file | `add NAME PORT` | Sites → add a site |
+| another block in an existing file | `add-block SITE NAME PORT [--alias]` | site page → *add a server block* |
+| more names in one block | `add-names SITE --block B NAME...` | site page → *add names to this block* |
+| a certificate for a block | happens inside the two commands above | same |
+
+Design notes:
+
+- **`add-block` appends**, it never re-renders the file: existing blocks stay byte-identical, which is
+  asserted in `tests/helper/test_blocks.py`.
+- **`add-names` splices one block** (`_splice`) and leaves every other byte alone, so a hand-edit
+  elsewhere in the file cannot be lost by an unrelated change.
+- **`--block` is required once a file has more than one block** (exit 2 `block_required`); a single-block
+  file still works without it, so every old command line keeps working.
+- **Certificates are per block** (`cert-name` = the block's primary). A block whose lineage is named after
+  something else, or shared with another block, is refused for `add-names` (`cert_not_owned`) — expanding
+  a shared lineage from the UI would silently change another site's certificate.
+- `add` now writes the same per-block header, so a file created from the UI and one created from the CLI
+  look alike. The body is still byte-identical to the bash tool's template (`test_parity.py`).
+- The site page shows, per block: names, upstream, certificate, and whether every name is actually in
+  that certificate; plus a separate "what nginx reads" section with the raw blocks per host.
+
+Still CLI-only, by design: removing a name, deleting a block, deleting a site, deleting a certificate.

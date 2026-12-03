@@ -437,6 +437,62 @@ class Site:
         return match.group(1) if match else ""
 
     @property
+    def blocks_meta(self) -> list[dict]:
+        """Every server block with the header lines that precede it.
+
+        Comment offsets are preserved by strip_comments, so the raw text can be
+        sliced with the same indices. A block without its own `# block:` line (a file
+        the old tool wrote, or a hand-written one) is described by its own body.
+        """
+        out: list[dict] = []
+        previous = 0
+        spans = blocks(self.clean, "server")
+        for index, (start, end) in enumerate(spans):
+            chunk = self.raw[previous:start]
+            meta: dict[str, str] = {}
+            for line in chunk.splitlines():
+                if not line.startswith("#"):
+                    continue
+                body = line[1:].strip()
+                if ":" in body:
+                    key, _, value = body.partition(":")
+                    key = key.strip()
+                    if key in ("block", "site", "names", "upstream", "max-body", "cert-name"):
+                        meta[key] = value.strip()
+                elif "->" in body:
+                    left, _, right = body.partition("->")
+                    meta.setdefault("site", left.strip())
+                    meta.setdefault("upstream", right.strip())
+            server = self.servers[index] if index < len(self.servers) else {"names": []}
+            names = meta.get("names", "").split() or list(server.get("names") or [])
+            upstream = meta.get("upstream", "")
+            if ":" in upstream:
+                host, _, port = upstream.rpartition(":")
+            else:
+                match = re.match(r"https?://([^:/]+):(\d+)", server.get("proxy_pass") or "")
+                host = match.group(1) if match else "127.0.0.1"
+                port = match.group(2) if match else ""
+            cert = meta.get("cert-name", "")
+            if not cert:
+                path = server.get("ssl_certificate") or ""
+                found = re.search(r"live/([^/]+)/", path.replace("\\", "/"))
+                cert = found.group(1) if found else (names[0] if names else "")
+            out.append({
+                "block": meta.get("block") or meta.get("site") or (names[0] if names else ""),
+                "names": names,
+                "upstream_host": host,
+                "upstream_port": int(port) if str(port).isdigit() else 0,
+                "max_body": meta.get("max-body") or server.get("client_max_body_size") or "64m",
+                "cert_name": cert,
+                "index": index,
+                "start": start,
+                "end": end,
+                "header_start": previous,
+            })
+            previous = end
+        return out
+
+    @property
     def max_body(self) -> str:
         if self.header.get("max-body"):
             return self.header["max-body"]
@@ -600,6 +656,43 @@ def render_vhost(*, names: list[str], upstream_host: str, upstream_port: int, ma
             .replace("__CERTNAME__", cert_name)
             .replace("__CERT__", cert)
             .replace("__KEY__", key))
+
+
+def _body_template() -> str:
+    """The `server { ... }` part of VHOST_TEMPLATE, unchanged."""
+    return VHOST_TEMPLATE[VHOST_TEMPLATE.index("server {"):]
+
+
+def render_block(*, names: list[str], upstream_host: str, upstream_port: int, max_body: str,
+                 cert: str, key: str, cert_name: str) -> str:
+    """One server block with the header lines that describe it.
+
+    A file may hold several of these. Each block owns one certificate lineage, named
+    after the block's primary name, covering every name in that block.
+    """
+    header = (
+        "# block: %s\n" % names[0]
+        + "# names: %s\n" % " ".join(names)
+        + "# upstream: %s:%s\n" % (upstream_host, upstream_port)
+        + "# max-body: %s\n" % max_body
+        + "# cert-name: %s\n" % cert_name
+    )
+    body = (_body_template()
+            .replace("__NAMES__", " ".join(names))
+            .replace("__UPHOST__", upstream_host)
+            .replace("__PORT__", str(upstream_port))
+            .replace("__BODY__", max_body)
+            .replace("__CERT__", cert)
+            .replace("__KEY__", key))
+    return header + body
+
+
+def render_file(*, site: str, blocks: list[dict]) -> str:
+    """The whole vhost file: the marker, the site line, then one block per entry."""
+    parts = ["# managed-by: nginx-add-proxy\n", "# site: %s\n" % site]
+    for block in blocks:
+        parts.append("\n" + render_block(**block))
+    return "".join(parts)
 
 
 def unified_diff(old: str, new: str, path: str) -> str:
@@ -883,6 +976,11 @@ def apply_file(ctx: Context, result: dict, *, primary: str, content: str, previo
                "the rejected file is in %s" % archived, data=result)
 
 
+def _block_args(names, host, port, body, cert, key, cert_name) -> dict:
+    return {"names": names, "upstream_host": host, "upstream_port": port, "max_body": body,
+            "cert": cert, "key": key, "cert_name": cert_name}
+
+
 def action_add(ctx: Context, args: argparse.Namespace, log: Log) -> dict:
     names = normalise_names([args.name] + list(args.alias or []))
     for name in names:
@@ -929,8 +1027,8 @@ def action_add(ctx: Context, args: argparse.Namespace, log: Log) -> dict:
         result["prereqs"] = check_prereqs(ctx, names, registrations(ctx))
         cert, key = ctx.live_paths(primary)
 
-    content = render_vhost(names=names, upstream_host=host, upstream_port=port, max_body=body,
-                           cert=cert, key=key, cert_name=result["cert"]["cert_name"])
+    content = render_file(site=primary, blocks=[_block_args(
+        names, host, port, body, cert, key, result["cert"]["cert_name"])])
     result["vhost"]["diff"] = content
 
     if args.dry_run:
@@ -939,8 +1037,8 @@ def action_add(ctx: Context, args: argparse.Namespace, log: Log) -> dict:
     if result["cert"]["mode"] == "issue":
         require_prereqs(result["prereqs"], dict(result, ok=True, error=None))
         cert, key = issue(ctx, names, primary, log)
-        content = render_vhost(names=names, upstream_host=host, upstream_port=port, max_body=body,
-                               cert=cert, key=key, cert_name=primary)
+        content = render_file(site=primary, blocks=[_block_args(
+            names, host, port, body, cert, key, primary)])
         result["vhost"]["diff"] = content
 
     apply_file(ctx, result, primary=primary, content=content, previous=None)
@@ -952,56 +1050,98 @@ def action_add(ctx: Context, args: argparse.Namespace, log: Log) -> dict:
     return result
 
 
+def _target_block(site: "Site", wanted: str | None) -> dict:
+    meta = [block for block in site.blocks_meta if block["names"]]
+    if not meta:
+        raise Fail(EXIT_CONFLICT, "not_managed",
+                   "%s has no server block this tool is allowed to change" % site.path)
+    if wanted:
+        for block in meta:
+            if block["block"] == wanted or wanted in block["names"]:
+                return block
+        raise Fail(EXIT_CONFLICT, "no_such_block", "no block %r in %s" % (wanted, site.path))
+    if len(meta) == 1:
+        return meta[0]
+    raise Fail(EXIT_USAGE, "block_required",
+               "%s holds %d blocks — name the one to extend" % (site.path, len(meta)))
+
+
+def _cert_owned_by_block(ctx: Context, site: "Site", block: dict) -> bool:
+    """True when this block's lineage is named after it and no other block uses it."""
+    name = block["cert_name"]
+    if not name or name != block["block"]:
+        return False
+    for other in sites(ctx):
+        for candidate in other.blocks_meta:
+            same = other.path == site.path and candidate["index"] == block["index"]
+            if candidate["cert_name"] == name and not same:
+                return False
+    return True
+
+
+def _splice(site: "Site", block: dict, text: str) -> str:
+    """Replace one block (its header included) and leave every other byte alone."""
+    head = site.raw[:block["header_start"]].rstrip("\n")
+    tail = site.raw[block["end"]:]
+    return (head + "\n\n" if head else "") + text + tail
+
+
 def action_add_names(ctx: Context, args: argparse.Namespace, log: Log) -> dict:
     site = find_site(ctx, args.site)
+    block = _target_block(site, getattr(args, "block", None))
     requested = normalise_names(list(args.names))
     for name in requested:
         validate_name(name)
-    current = site.names
+    current = list(block["names"])
     added = [name for name in requested if name not in current]
     if not added:
         raise Fail(EXIT_USAGE, "nothing_to_add",
-                   "every requested name is already on %s" % site.primary)
+                   "every requested name is already on block %s" % block["block"])
     if len(current) + len(added) > MAX_NAMES:
-        raise Fail(EXIT_USAGE, "too_many_names", "at most %d names per site" % MAX_NAMES)
+        raise Fail(EXIT_USAGE, "too_many_names", "at most %d names per block" % MAX_NAMES)
     for name in added:
         holder = name_in_use(ctx, name, ignore=site.path)
         if holder:
             raise Fail(EXIT_CONFLICT, "name_in_use", "%s already appears in %s" % (name, holder))
+        for sibling in site.blocks_meta:
+            if sibling["index"] != block["index"] and name in sibling["names"]:
+                raise Fail(EXIT_CONFLICT, "name_in_use",
+                           "%s is already in the block %s of the same file"
+                           % (name, sibling["block"]))
 
     result: dict = {
         "schema": SCHEMA, "ok": True, "error": None,
         "action": "add-names", "dry_run": bool(args.dry_run), "applied": False,
-        "site": site.primary,
+        "site": site.primary, "block": block["block"],
         "names": {"before": current, "after": current + added, "added": added},
-        "upstream": {"host": site.upstream_host, "port": int(site.upstream_port or 0),
-                     "reachable": upstream_reachable(site.upstream_host, int(site.upstream_port or 0))},
-        "cert": {"mode": None, "cert_name": site.cert_name, "foreign": False},
+        "upstream": {"host": block["upstream_host"], "port": int(block["upstream_port"] or 0),
+                     "reachable": upstream_reachable(block["upstream_host"],
+                                                     int(block["upstream_port"] or 0))},
+        "cert": {"mode": None, "cert_name": block["cert_name"], "foreign": False},
         "prereqs": [], "vhost": {"path": site.path, "action": "update", "diff": ""},
         "warnings": [], "nginx_test": None, "reload": None, "probes": [], "archived": None,
     }
 
-    san = cert_names(ctx, ctx.live_paths(site.cert_name)[0]) if site.cert_name else []
-    if all(covers(san, name) for name in added):
-        result["cert"] = {"mode": "covered", "cert_name": site.cert_name, "foreign": False}
-        fullchain, key = ctx.live_paths(site.cert_name)
-    else:
-        owners = [other.path for other in sites(ctx)
-                  if other.cert_name == site.cert_name and other.path != site.path]
-        if site.cert_name != site.primary or owners:
-            raise Fail(EXIT_CONFLICT, "cert_not_owned",
-                       "the certificate %s is not owned by this site (also used by %s) — "
-                       "add the name from the CLI instead"
-                       % (site.cert_name, ", ".join(owners) or "another lineage"))
-        result["cert"] = {"mode": "expand", "cert_name": site.cert_name, "foreign": False}
+    cert_name = block["cert_name"]
+    san = cert_names(ctx, ctx.live_paths(cert_name)[0]) if cert_name else []
+    if san and all(covers(san, name) for name in added):
+        result["cert"] = {"mode": "covered", "cert_name": cert_name, "foreign": False}
+        fullchain, key = ctx.live_paths(cert_name)
+    elif _cert_owned_by_block(ctx, site, block):
+        result["cert"] = {"mode": "expand", "cert_name": cert_name, "foreign": False}
         result["prereqs"] = check_prereqs(ctx, added, registrations(ctx))
-        fullchain, key = ctx.live_paths(site.cert_name)
+        fullchain, key = ctx.live_paths(cert_name)
+    else:
+        raise Fail(EXIT_CONFLICT, "cert_not_owned",
+                   "the certificate %s is not owned by block %s — add the name from the CLI"
+                   % (cert_name or "?", block["block"]))
 
     new_names = current + added
-    content = render_vhost(names=new_names, upstream_host=site.upstream_host,
-                           upstream_port=int(site.upstream_port), max_body=site.max_body,
-                           cert=fullchain, key=key, cert_name=site.cert_name)
-    result["vhost"]["diff"] = unified_diff(site.raw, content, site.path)
+    content = render_block(names=new_names, upstream_host=block["upstream_host"],
+                           upstream_port=int(block["upstream_port"]), max_body=block["max_body"],
+                           cert=fullchain, key=key, cert_name=cert_name)
+    new_raw = _splice(site, block, content)
+    result["vhost"]["diff"] = unified_diff(site.raw, new_raw, site.path)
 
     if args.dry_run:
         return result
@@ -1011,23 +1151,97 @@ def action_add_names(ctx: Context, args: argparse.Namespace, log: Log) -> dict:
         backup_dir = os.path.join(ctx.archive_dir, "%s-%s" % (site.primary, _stamp()))
         os.makedirs(backup_dir, exist_ok=True)
         shutil.copy2(site.path, os.path.join(backup_dir, os.path.basename(site.path)))
-        renewal = os.path.join(ctx.renewal_dir, site.cert_name + ".conf")
+        renewal = os.path.join(ctx.renewal_dir, cert_name + ".conf")
         if os.path.isfile(renewal):
-            # same basename as the vhost, so it needs its own name in the backup dir
             shutil.copy2(renewal, os.path.join(backup_dir, "renewal.conf"))
-        fullchain, key = expand(ctx, added, site.cert_name, log)
-        content = render_vhost(names=new_names, upstream_host=site.upstream_host,
-                               upstream_port=int(site.upstream_port), max_body=site.max_body,
-                               cert=fullchain, key=key, cert_name=site.cert_name)
+        fullchain, key = expand(ctx, added, cert_name, log)
+        content = render_block(names=new_names, upstream_host=block["upstream_host"],
+                               upstream_port=int(block["upstream_port"]),
+                               max_body=block["max_body"], cert=fullchain, key=key,
+                               cert_name=cert_name)
+        new_raw = _splice(site, block, content)
 
-    apply_file(ctx, result, primary=site.primary, content=content, previous=site.raw)
-    log("updated %s with %d new name(s)" % (site.path, len(added)))
+    apply_file(ctx, result, primary=site.primary, content=new_raw, previous=site.raw)
+    log("block %s now covers %s" % (block["block"], ", ".join(new_names)))
     result["probes"] = [probe(ctx, name) for name in new_names]
     for item in result["probes"]:
         if item["status"] == "000":
             result["warnings"].append("no response on loopback for https://%s/" % item["name"])
     return result
 
+
+def action_add_block(ctx: Context, args: argparse.Namespace, log: Log) -> dict:
+    """Add another server block to a managed file, with its own certificate."""
+    site = find_site(ctx, args.site)
+    names = normalise_names([args.name] + list(args.alias or []))
+    for name in names:
+        validate_name(name)
+    if len(names) > MAX_NAMES:
+        raise Fail(EXIT_USAGE, "too_many_names", "at most %d names per block" % MAX_NAMES)
+    primary = names[0]
+    port = validate_port(args.port)
+    host = validate_host(args.host)
+    body = validate_body(args.max_body)
+
+    if any(block["block"] == primary for block in site.blocks_meta):
+        raise Fail(EXIT_CONFLICT, "block_exists",
+                   "%s already has a block called %s — use add-names" % (site.path, primary))
+    for name in names:
+        holder = name_in_use(ctx, name)
+        if holder:
+            raise Fail(EXIT_CONFLICT, "name_in_use", "%s already appears in %s" % (name, holder))
+    check_map(ctx)
+
+    result: dict = {
+        "schema": SCHEMA, "ok": True, "error": None,
+        "action": "add-block", "dry_run": bool(args.dry_run), "applied": False,
+        "site": site.primary, "block": primary,
+        "names": {"before": [], "after": names, "added": names},
+        "upstream": {"host": host, "port": port, "reachable": upstream_reachable(host, port)},
+        "cert": {"mode": None, "cert_name": None, "foreign": False},
+        "prereqs": [], "vhost": {"path": site.path, "action": "update", "diff": ""},
+        "warnings": [], "nginx_test": None, "reload": None, "probes": [], "archived": None,
+    }
+
+    covering = find_covering_cert(ctx, names)
+    if covering:
+        result["cert"] = {"mode": "reuse", "cert_name": covering, "foreign": covering != primary}
+        cert, key = ctx.live_paths(covering)
+        log("reusing the certificate %s for the new block" % covering)
+    else:
+        if os.path.isdir(os.path.join(ctx.live_dir, primary)):
+            raise Fail(EXIT_CONFLICT, "lineage_conflict",
+                       "a lineage called %s already exists and does not cover %s"
+                       % (primary, ", ".join(names)))
+        result["cert"] = {"mode": "issue", "cert_name": primary, "foreign": False}
+        result["prereqs"] = check_prereqs(ctx, names, registrations(ctx))
+        cert, key = ctx.live_paths(primary)
+
+    # append only: the existing blocks keep their exact text
+    head = site.raw.rstrip("\n")
+    block_text = render_block(names=names, upstream_host=host, upstream_port=port,
+                              max_body=body, cert=cert, key=key,
+                              cert_name=result["cert"]["cert_name"])
+    new_raw = head + "\n\n" + block_text
+    result["vhost"]["diff"] = unified_diff(site.raw, new_raw, site.path)
+
+    if args.dry_run:
+        return result
+
+    if result["cert"]["mode"] == "issue":
+        require_prereqs(result["prereqs"], dict(result, ok=True, error=None))
+        cert, key = issue(ctx, names, primary, log)
+        block_text = render_block(names=names, upstream_host=host, upstream_port=port,
+                                  max_body=body, cert=cert, key=key, cert_name=primary)
+        new_raw = head + "\n\n" + block_text
+
+    apply_file(ctx, result, primary=site.primary, content=new_raw, previous=site.raw)
+    log("added block %s to %s" % (primary, site.path))
+    result["probes"] = [probe(ctx, name) for name in names]
+    for item in result["probes"]:
+        if item["status"] == "000":
+            result["warnings"].append("no response on loopback for https://%s/" % item["name"])
+    return result
 
 def action_inventory(ctx: Context) -> dict:
     all_sites = sites(ctx)
@@ -1061,6 +1275,7 @@ def _site_payload(site: Site) -> dict:
     }
     if site.managed:
         cert = cert_names_cache(site)
+        meta = [block for block in site.blocks_meta if block["names"]]
         info = {
             "site": site.primary,
             "names": site.names,
@@ -1070,6 +1285,16 @@ def _site_payload(site: Site) -> dict:
             "cert_name": site.cert_name,
             "cert_owned": site.cert_name == site.primary,
             "missing_in_cert": [name for name in site.names if not covers(cert, name)],
+            "blocks": [
+                {"block": block["block"], "names": block["names"],
+                 "upstream_host": block["upstream_host"],
+                 "upstream_port": block["upstream_port"] or None,
+                 "max_body": block["max_body"], "cert_name": block["cert_name"],
+                 "cert_owned": block["cert_name"] == block["block"],
+                 "missing_in_cert": [name for name in block["names"]
+                                     if not covers(names_for_block(site, block), name)]}
+                for block in meta
+            ],
         }
         payload["managed_info"] = info
     for server in site.servers:
@@ -1084,6 +1309,18 @@ def _site_payload(site: Site) -> dict:
             "locations": server["locations"],
         })
     return payload
+
+
+def names_for_block(site: Site, block: dict) -> list[str]:
+    """SANs of the lineage this block points at, or [] when it cannot be read."""
+    cert = block.get("cert_name") or ""
+    if not cert:
+        return []
+    context = Context.from_env()
+    fullchain = context.live_paths(cert)[0]
+    if not os.path.isfile(fullchain):
+        return []
+    return _san_from_file(fullchain)
 
 
 def cert_names_cache(site: Site) -> list[str]:
@@ -1141,11 +1378,23 @@ def build_parser() -> argparse.ArgumentParser:
     add.add_argument("--dry-run", action="store_true")
     add.add_argument("--json", action="store_true")
 
-    addn = sub.add_parser("add-names", help="add names to an existing managed site")
+    addn = sub.add_parser("add-names", help="add names to one server block of a managed site")
     addn.add_argument("site")
     addn.add_argument("names", nargs="+")
+    addn.add_argument("--block", help="which server block (default: the only one)")
     addn.add_argument("--dry-run", action="store_true")
     addn.add_argument("--json", action="store_true")
+
+    addb = sub.add_parser("add-block", help="add another server block to a managed site")
+    addb.add_argument("site")
+    addb.add_argument("name", help="primary name of the new block")
+    addb.add_argument("port")
+    addb.add_argument("--alias", action="append", default=[], metavar="NAME",
+                      help="another name for the same block (repeatable)")
+    addb.add_argument("--host", default="127.0.0.1")
+    addb.add_argument("--max-body", default="64m")
+    addb.add_argument("--dry-run", action="store_true")
+    addb.add_argument("--json", action="store_true")
 
     inv = sub.add_parser("inventory", help="read-only snapshot of nginx, certificates and sites")
     inv.add_argument("--json", action="store_true")
@@ -1176,7 +1425,7 @@ def print_human(result: dict) -> None:
         print("error: %s" % result["error"]["message"])
         return
     action = result.get("action")
-    if action in ("add", "add-names"):
+    if action in ("add", "add-names", "add-block"):
         names = result["names"]
         print("%s %s  (%s)" % (action, result["site"], "dry-run" if result["dry_run"] else "applied"))
         print("  names:    %s" % " ".join(names["after"]))
@@ -1273,6 +1522,9 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "add-names":
             with Lock(ctx.lock_file):
                 result = action_add_names(ctx, args, log)
+        elif args.command == "add-block":
+            with Lock(ctx.lock_file):
+                result = action_add_block(ctx, args, log)
         else:
             parser.print_help()
             return EXIT_USAGE
