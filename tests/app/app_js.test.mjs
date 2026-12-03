@@ -21,7 +21,8 @@ const here = dirname(fileURLToPath(import.meta.url));
 const JS_DIR = join(here, "..", "..", "src", "nginx_console", "static", "js");
 const MODULES = process.env.APP_JS
   ? [process.env.APP_JS]
-  : ["switcher.js", "joblog.js", "dialogs.js", "domains.js", "preview.js"].map((name) => join(JS_DIR, name));
+  : ["switcher.js", "joblog.js", "dialogs.js", "domains.js", "preview.js", "otp.js"]
+      .map((name) => join(JS_DIR, name));
 
 let failures = 0;
 
@@ -278,6 +279,13 @@ for (let i = 0; i < 3; i += 1) {
   timelineSteps.push({ step: step, head: head, body: body });
 }
 
+/* ---------- a form that asks for a one-time code ---------- */
+
+const otpInput = new El("input", { name: "totp", type: "text" });
+const otpSubmit = new El("button", { class: "button primary", type: "submit" });
+const otpForm = new El("form", { method: "post", action: "/sites/new" })
+  .append(otpInput, otpSubmit);
+
 /* ---------- run the real modules, in the order the pages load them ---------- */
 
 const context = vm.createContext({ window, document, console });
@@ -408,6 +416,27 @@ check("clicking a step opens its details",
   timelineSteps[2].body.hidden !== true && timelineSteps[1].body.hidden === true);
 check("…and the list records that it is scripted",
   timeline.getAttribute("data-js") === "1");
+
+/* ---------- the one-time code gate ---------- */
+
+check("a form that asks for a code starts with its button disabled", otpSubmit.disabled === true);
+
+otpInput.value = "12345";
+fire(otpInput, "input");
+check("…five digits is not enough", otpSubmit.disabled === true);
+
+otpInput.value = "123456";
+fire(otpInput, "input");
+check("…six digits enables the button", otpSubmit.disabled === false);
+
+otpInput.value = "12 34 56";
+fire(otpInput, "input");
+check("…and non-digits are stripped from the field", otpInput.value === "123456",
+  JSON.stringify(otpInput.value));
+
+otpInput.value = "";
+fire(otpInput, "input");
+check("…clearing the field disables the button again", otpSubmit.disabled === true);
 
 if (failures) {
   console.log("\napp.js: " + failures + " check(s) failed");

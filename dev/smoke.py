@@ -261,6 +261,8 @@ def main() -> int:
         assert 'class="step-mark number"' in review, "a step that has not run shows its number"
         assert 'name="totp"' in review or "Inside the 20-minute window" in review, \
             "Begin Process must ask for a code, or say the window is open"
+        assert 'id="begin-submit"' in review and "/static/js/otp.js" in review, \
+            "the Begin button must be gated on the code"
         print("    review: the file text, six pending steps, Begin Process with a code")
 
         run_page = wait_for_run(group)

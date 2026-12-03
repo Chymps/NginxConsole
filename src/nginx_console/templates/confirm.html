@@ -61,10 +61,12 @@
   {% endif %}
   <div class="row">
     <a class="button ghost" href="{{ cancel }}">{{ ico('x') }}Cancel</a>
-    <button class="button primary">{{ ico('play') }}Begin Process</button>
+    <button class="button primary" id="begin-submit">{{ ico('play') }}Begin Process</button>
   </div>
   <p class="hint">This is one authorization for the whole process: on each host the helper checks
     first, and only a passing check is followed by the real change. Nothing is deleted, and a
     rejected <span class="mono">nginx -t</span> puts the previous file back without reloading.</p>
 </form>
 {% endblock %}
+
+{% block scripts %}<script src="/static/js/otp.js"></script>{% endblock %}

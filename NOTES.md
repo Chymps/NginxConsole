@@ -713,3 +713,19 @@ Evidence: the run-state table is unit-tested for every chain phase, smoke walks 
 (new site, unregistered name, register, add-block, add-names) through review → Begin Process →
 chain → finished, asserts that a failed dry run cancels the real run, and asserts both jobs exist in
 the group. 270 tests, `ruff` clean, smoke green.
+## The code gate on Begin Process (2026-12-03)
+
+`Begin Process` sat there looking ready while the one-time code field was empty, and the server was
+the only thing that would have refused. `static/js/otp.js` now gates it: any form containing
+`input[name="totp"]` keeps its submit button disabled until six digits are in the field, strips
+non-digits as you type, and swallows Enter while the code is incomplete.
+
+Deliberately one-way and progressive: the server renders the button **enabled**, so with JavaScript
+off the form still submits and the server validates the code exactly as before — a wrong code is
+refused there, but an empty one never leaves the browser when the script is running. The same file
+covers the register page and the **Done** form on a step that needs the operator, because both ask
+for the same code in the same way.
+
+Evidence: five harness checks (disabled at load, five digits not enough, six enough, non-digits
+stripped, clearing it disables again), all of which fail with only `domains.js` loaded; smoke asserts
+the review page carries `id="begin-submit"` and loads `otp.js`. 274 tests, `ruff` clean, smoke green.
