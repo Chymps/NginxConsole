@@ -748,3 +748,37 @@ Evidence: ten harness checks — five digits not enough, pasted-with-space enoug
 space, the secret refused *and explained*, typing a real code re-enables, clearing disables, dashes
 accepted — plus smoke asserting the note exists on the review page. 274 tests, `ruff` clean, smoke
 green.
+## The DNS step, in one place, in the right order (2026-12-03)
+
+Reported: **Register and Done were offered at the same time**, and the step needs to happen inline
+rather than on another page.
+
+- **The two buttons are now exclusive.** `steps.py` gives the DNS step `register` (names without an
+  acme-dns registration) *or* `records` (registered names whose CNAME does not resolve), and the
+  timeline renders Register **else** Done — never both. The sequence is: check → Register → the
+  record appears with a **Copy** button → Done.
+- **Register is inline.** `POST /changes/{group}/register` runs the helper's `register` synchronously
+  on this host (one HTTP call to acme-dns, `registrations.json` written atomically, no nginx write),
+  audits it, then re-arms the same change so the page comes back showing the record it just
+  obtained. The `/register` page is gone; nothing navigates away from the run.
+- **Copy buttons** (`static/js/copy.js`): each record carries one, `data-copy` holds the exact text
+  and the label says "Copied" for a moment. Without JS the record is still on screen as text.
+- **Accordion layout**: the two-column grid is gone, so a step's details open *underneath* the step
+  and use the full width — which is what the diffs, the command lines and the record rows needed.
+
+Two bugs came out of doing this, both caught by tests rather than by luck:
+
+- `change_register` and `change_recheck` built their host list from the group's **rows**, and a chain
+  group has *two* jobs per host, so the re-arm asked for the same host twice. The unique index
+  `(source_group, host)` refused the second apply — a 500 with a database error instead of a quiet
+  double-apply. `_start_run` now de-duplicates the host list.
+- The dev server's reloader missed two of my edits during this session (a route that 404'd and an
+  old `_confirm`), which made both look like bugs in the code. The dev server is run with
+  `--no-reload` now and restarted before a smoke run; the reload stays available, it is just not
+  trusted to have happened.
+
+Evidence: the step model is tested for both states of the DNS step (register-only when the name is
+unknown, record-only once it has a target), `copy.js` has two harness checks (exact text, "Copied"
+label), and smoke walks the whole sequence — Register present and Done absent, Register clicked,
+the target and `data-copy` appear, Register gone and Done present, then Done re-arms. 280 tests,
+`ruff` clean, smoke green.
