@@ -40,8 +40,8 @@ way to see what the helper actually did.
 
 1. **No htmx.** `DESIGN.md` §6.1 lists a vendored `htmx.min.js`. Nothing needed it: the change
    page polls itself with `<meta http-equiv="refresh">` while a job is queued or running, and the
-   job log uses `EventSource`. Both are CSP-clean without a third-party bundle. Reverting is
-   cheap if you want htmx for other pages.
+   job log uses `EventSource`. Both are CSP-clean without a third-party bundle. **Decided
+   2026-12-03: leave htmx out.**
 2. **`add-names` in the UI recovers less context.** When the form is opened for a site that is
    not in any snapshot (for example right after a restart), it answers 404 rather than guessing.
 3. **Session cookie on the dev server.** `__Host-nc_session` requires `Secure`, which browsers

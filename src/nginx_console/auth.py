@@ -152,8 +152,9 @@ async def claim_totp(request: Request, principal: Principal, code: str) -> bool:
 
 
 async def open_stepup(request: Request, principal: Principal, seconds: int | None = None) -> None:
+    config = request.app.state.config
     pool = request.app.state.pool
-    seconds = seconds or 20 * 60
+    seconds = seconds or config.stepup_seconds
     if not principal.session_id:
         return
     async with pool.connection() as conn:

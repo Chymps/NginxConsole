@@ -394,8 +394,9 @@ root process).
 
 FastAPI, uvicorn (no `[standard]` extras), psycopg 3 (`[binary]`) + `psycopg_pool`, argon2-cffi,
 pyotp, cryptography (Fernet), jinja2, python-multipart, segno (pure-Python QR as SVG). Dev only:
-pytest, pytest-asyncio, httpx, ruff. Front end: Jinja2 templates, one vendored `htmx.min.js`, one
-hand-written stylesheet (≤ 200 lines), ~30 lines of JS for `EventSource`. No CDN, no inline script.
+pytest, pytest-asyncio, httpx, ruff. Front end: Jinja2 templates, one hand-written
+stylesheet, and ~30 lines of JS for `EventSource` only. No htmx, no other library, no CDN, no inline
+script: the change page polls itself with `<meta http-equiv="refresh">` while a job is pending.
 
 Single uvicorn process, single worker (the job loop and snapshot loop live in the app lifespan).
 Blocking work (argon2, subprocess) never runs on the event loop thread.
@@ -576,6 +577,15 @@ direct way to prove a host can reach the database.
 
 Safety rules in the user admin: an admin cannot disable, demote or reset themselves, and the last
 enabled admin cannot be removed.
+
+**The 20-minute window, in words.** Login is password-only. Every state-changing POST — apply,
+cancel, user admin, own password/TOTP change — needs a code *unless* this session is already inside
+its window. A successful check sets `sessions.stepup_until = now() + config.stepup_seconds`
+(20 minutes by default); until then no code is asked. Codes stay single-use: the window removes the
+prompt, not the replay protection. The window is a column on the session row in the shared database,
+so it survives the load balancer sending the next click to the other host, and it dies with the
+session — logout, role change, disable and access reset all delete the session. Preview, logout and
+invite acceptance never need a code.
 
 ### 6.6 Job queue and runner
 
