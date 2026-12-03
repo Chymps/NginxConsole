@@ -1,0 +1,36 @@
+{
+  "valid_names": [
+    "app.planckly.com",
+    "www.planckly.com",
+    "game.planckly.com",
+    "a-b.planckly.com",
+    "x1.planckly.com",
+    "api2.planckly.com",
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.planckly.com"
+  ],
+  "normalised_names": [
+    {"input": "APP.Planckly.COM.", "expected": "app.planckly.com"},
+    {"input": "App.Planckly.com", "expected": "app.planckly.com"}
+  ],
+  "invalid_names": [
+    "localhost",
+    "-app.planckly.com",
+    "app-.planckly.com",
+    "app..planckly.com",
+    "app planckly.com",
+    "app.planckly.com;",
+    "x; }",
+    "app.planckly.com\nserver",
+    "*.planckly.com",
+    "*.app.planckly.com",
+    "app.planckly.123",
+    "app_1.planckly.com",
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.planckly.com",
+    "../../etc/passwd",
+    "app.planckly.com/../x",
+    "$(id).planckly.com"
+  ],
+  "invalid_ports": ["0", "65536", "-1", "abc", "80 81", "8080;", "1e3"],
+  "invalid_hosts": ["127.0.0.1; }", "-127.0.0.1", "host name", "", "127.0.0.1/32"],
+  "invalid_bodies": ["0", "0m", "-1m", "64mb", "64 mm", "abc", "9999999m"]
+}

@@ -1,0 +1,1315 @@
+#!/usr/bin/python3 -I
+"""nginx-add-proxy — the only writer of nginx vhosts and certificates on these hosts.
+
+Ported from the bash tool of the same name, keeping its behaviour: the marker header,
+SAN-based certificate reuse, certbot with the acme-dns hook and a reload deploy hook,
+an `nginx -t` gate that archives instead of deleting, reload (never restart), and a
+loopback probe. Added: several names per site, `add-names`, `inventory --json`,
+`--json`, a flock, and conflict detection across *all* enabled vhosts rather than
+only the target file.
+
+Nothing here is a general nginx editor: the body is one fixed template, and the only
+values that reach it are a validated name list, a port, a host from the caller's
+allow-list, and a body size.
+
+Stdlib only, on purpose: this file runs from /usr/local/sbin with no site-packages.
+
+Test seams: every external path and binary can be overridden with a NAP_* environment
+variable (see `Context.from_env`). A value may contain arguments, split like a shell
+would, so a test can point NAP_CERTBOT at "python stub.py". sudo's env_reset means the
+console cannot set any of them.
+"""
+from __future__ import annotations
+
+import argparse
+import errno
+import json
+import os
+import re
+import shlex
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+
+SCHEMA = 1
+MAX_NAMES = 25
+
+EXIT_OK = 0
+EXIT_USAGE = 2
+EXIT_PREREQ = 3
+EXIT_CERTBOT = 4
+EXIT_NGINX_TEST = 5
+EXIT_CONFLICT = 6
+EXIT_BUSY = 7
+EXIT_RELOAD = 8
+EXIT_UNEXPECTED = 9
+
+MARKER = "# managed-by: nginx-add-proxy"
+MARKER_LEGACY = "managed-by: nginx-add-proxy"
+
+NAME_RE = re.compile(r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$")
+HOST_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.-]{0,63}$")
+BODY_RE = re.compile(r"^[1-9][0-9]{0,5}[kKmMgG]?$")
+
+# Byte-for-byte the template from the bash tool, with `server_name` made a list and
+# __NAMES__ replacing __DOMAIN__. The body from "server {" down must stay identical.
+VHOST_TEMPLATE = """\
+# managed-by: nginx-add-proxy
+# site: __SITE__
+# names: __NAMES__
+# upstream: __UPHOST__:__PORT__
+# max-body: __BODY__
+# cert-name: __CERTNAME__
+server {
+    listen 443 ssl;
+    server_name __NAMES__;
+
+    ssl_certificate     __CERT__;
+    ssl_certificate_key __KEY__;
+    include /etc/letsencrypt/options-ssl-nginx.conf;
+    ssl_dhparam /etc/letsencrypt/ssl-dhparams.pem;
+
+    server_tokens off;
+    client_max_body_size __BODY__;
+    add_header Strict-Transport-Security "max-age=31536000" always;
+
+    location / {
+        proxy_pass http://__UPHOST__:__PORT__;
+        proxy_http_version 1.1;
+
+        proxy_set_header Host              $host;
+        proxy_set_header X-Real-IP         $remote_addr;
+        proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+
+        proxy_set_header Upgrade    $http_upgrade;
+        proxy_set_header Connection $connection_upgrade;
+
+        proxy_read_timeout 3600s;
+        proxy_send_timeout 3600s;
+    }
+}
+"""
+
+
+class Fail(Exception):
+    """Aborts the current action with an exit code and a machine-readable error.
+
+    `data` carries whatever had already been computed (the prerequisite table, the
+    vhost diff) so a failed run still returns the useful part of the envelope.
+    """
+
+    def __init__(self, code: int, error: str, message: str, data: dict | None = None) -> None:
+        super().__init__(message)
+        self.code = code
+        self.error = error
+        self.message = message
+        self.data = data or {}
+
+
+class Parser(argparse.ArgumentParser):
+    """argparse exits on a usage error; the JSON contract says one document on stdout."""
+
+    def error(self, message: str) -> None:  # type: ignore[override]
+        raise Fail(EXIT_USAGE, "usage", message)
+
+
+class Log:
+    """Everything that is not the JSON document goes to stderr."""
+
+    def __init__(self, quiet: bool = False) -> None:
+        self.quiet = quiet
+
+    def __call__(self, message: str) -> None:
+        if not self.quiet:
+            print("==> %s" % message, file=sys.stderr, flush=True)
+
+    def warn(self, message: str) -> None:
+        if not self.quiet:
+            print("warning: %s" % message, file=sys.stderr, flush=True)
+
+
+class Context:
+    """Every path and binary the tool touches, resolved once."""
+
+    def __init__(self, env: dict[str, str]) -> None:
+        def tool(key: str, default: str) -> list[str]:
+            raw = env.get(key) or default
+            # A seam may carry arguments ("python stub.py certbot"). posix=False keeps
+            # Windows backslashes intact; strip the quotes it leaves in place.
+            parts = shlex.split(raw, posix=False)
+            return [p[1:-1] if len(p) > 1 and p[0] == p[-1] and p[0] in "\"'" else p
+                    for p in parts]
+
+        self.nginx_dir = env.get("NAP_NGINX_DIR", "/etc/nginx")
+        self.le_dir = env.get("NAP_LE_DIR", "/etc/letsencrypt")
+        self.archive_dir = env.get("NAP_ARCHIVE_DIR", "/root/nginx-add-proxy")
+        self.lock_file = env.get("NAP_LOCK_FILE", "/run/nginx-add-proxy.lock")
+        self.reg_file = env.get("NAP_REG_FILE", os.path.join(self.le_dir, "acme-dns", "registrations.json"))
+        self.acme_hook = env.get("NAP_ACME_HOOK", "/usr/local/bin/acme-dns-hook")
+        self.legacy = tool("NAP_LEGACY", "/usr/local/sbin/nginx-add-proxy-legacy")
+        self.certbot = tool("NAP_CERTBOT", "certbot")
+        self.nginx = tool("NAP_NGINX", "/usr/sbin/nginx")
+        self.systemctl = tool("NAP_SYSTEMCTL", "systemctl")
+        self.openssl = tool("NAP_OPENSSL", "openssl")
+        self.curl = tool("NAP_CURL", "curl")
+        self.dig = tool("NAP_DIG", "dig")
+
+    @classmethod
+    def from_env(cls) -> "Context":
+        return cls(dict(os.environ))
+
+    @property
+    def sites_available(self) -> str:
+        return os.path.join(self.nginx_dir, "sites-available")
+
+    @property
+    def sites_enabled(self) -> str:
+        return os.path.join(self.nginx_dir, "sites-enabled")
+
+    @property
+    def live_dir(self) -> str:
+        return os.path.join(self.le_dir, "live")
+
+    @property
+    def renewal_dir(self) -> str:
+        return os.path.join(self.le_dir, "renewal")
+
+    def site_path(self, primary: str) -> str:
+        return os.path.join(self.sites_available, primary + ".conf")
+
+    def enabled_path(self, primary: str) -> str:
+        return os.path.join(self.sites_enabled, primary + ".conf")
+
+    def live_paths(self, cert_name: str) -> tuple[str, str]:
+        base = os.path.join(self.live_dir, cert_name)
+        return os.path.join(base, "fullchain.pem"), os.path.join(base, "privkey.pem")
+
+
+def run(argv: list[str], *, timeout: float | None = None, stdin: str | None = None) -> subprocess.CompletedProcess:
+    """The only place a process is started. Always an argv list, never a shell."""
+    return subprocess.run(
+        argv,
+        input=stdin,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        timeout=timeout,
+        check=False,
+    )
+
+
+def run_ok(argv: list[str], *, timeout: float | None = None, what: str = "") -> str:
+    proc = run(argv, timeout=timeout)
+    if proc.returncode != 0:
+        detail = (proc.stderr or proc.stdout or "").strip().splitlines()
+        raise Fail(EXIT_UNEXPECTED, "command_failed",
+                   "%s failed (exit %d)%s" % (what or argv[0], proc.returncode,
+                                              ": " + detail[-1] if detail else ""))
+    return proc.stdout
+
+
+# --------------------------------------------------------------------------- validation
+
+def normalise_names(raw: list[str]) -> list[str]:
+    """Lowercase, strip a trailing dot, de-duplicate, keep the caller's order."""
+    seen: list[str] = []
+    for value in raw:
+        name = value.strip().lower().rstrip(".")
+        if name and name not in seen:
+            seen.append(name)
+    return seen
+
+
+def validate_name(name: str) -> None:
+    if not name or len(name) > 253 or name.startswith("-"):
+        raise Fail(EXIT_USAGE, "invalid_name", "invalid domain: %r" % name)
+    labels = name.split(".")
+    if len(labels) < 2:
+        raise Fail(EXIT_USAGE, "invalid_name", "invalid domain (needs at least two labels): %s" % name)
+    if labels[-1].isdigit():
+        raise Fail(EXIT_USAGE, "invalid_name", "invalid domain (top label is numeric): %s" % name)
+    for label in labels:
+        if not NAME_RE.match(label):
+            raise Fail(EXIT_USAGE, "invalid_name", "invalid domain: %s" % name)
+
+
+def validate_port(value: str | int) -> int:
+    text = str(value).strip()
+    if not text.isdigit():
+        raise Fail(EXIT_USAGE, "invalid_port", "port must be a number: %r" % value)
+    port = int(text)
+    if port < 1 or port > 65535:
+        raise Fail(EXIT_USAGE, "invalid_port", "port out of range: %d" % port)
+    return port
+
+
+def validate_host(value: str) -> str:
+    if not HOST_RE.match(value or ""):
+        raise Fail(EXIT_USAGE, "invalid_host", "invalid upstream host: %r" % value)
+    return value
+
+
+def validate_body(value: str) -> str:
+    if not BODY_RE.match(value or ""):
+        raise Fail(EXIT_USAGE, "invalid_body", "invalid max body size: %r" % value)
+    return value
+
+
+# --------------------------------------------------------------------------- nginx text
+
+def strip_comments(text: str) -> str:
+    """Remove # comments and blank out quoted strings, preserving offsets/newlines."""
+    out: list[str] = []
+    i = 0
+    quote: str | None = None
+    while i < len(text):
+        ch = text[i]
+        if quote:
+            if ch == "\\" and i + 1 < len(text):
+                out.append("  ")
+                i += 2
+                continue
+            if ch == quote:
+                quote = None
+                out.append(" ")
+            else:
+                out.append(" " if ch != "\n" else "\n")
+            i += 1
+            continue
+        if ch in "\"'":
+            quote = ch
+            out.append(" ")
+            i += 1
+            continue
+        if ch == "#":
+            while i < len(text) and text[i] != "\n":
+                out.append(" ")
+                i += 1
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def blocks(text: str, keyword: str, gap: str = r"\s*") -> list[tuple[int, int]]:
+    """Spans of `keyword <gap> { ... }` at any depth, for a comment-free text.
+
+    `gap` is what may sit between the keyword and the brace: nothing for `server`,
+    an address or a path for `location`.
+    """
+    spans: list[tuple[int, int]] = []
+    pattern = re.compile(r"(?:^|[\s;{}])" + keyword + gap + r"\{")
+    for match in pattern.finditer(text):
+        start = text.index("{", match.start())
+        depth = 0
+        for pos in range(start, len(text)):
+            if text[pos] == "{":
+                depth += 1
+            elif text[pos] == "}":
+                depth -= 1
+                if depth == 0:
+                    spans.append((match.start(), pos + 1))
+                    break
+    return spans
+
+
+def directive(block: str, name: str) -> list[str]:
+    values = []
+    for match in re.finditer(r"(?:^|[\s;])" + re.escape(name) + r"\s+([^;{}]+);", block):
+        values.append(" ".join(match.group(1).split()))
+    return values
+
+
+class Site:
+    """One parsed vhost file."""
+
+    def __init__(self, path: str, enabled: bool) -> None:
+        with open(path, "r", encoding="utf-8", errors="replace") as handle:
+            self.raw = handle.read()
+        self.path = path
+        self.enabled = enabled
+        self.clean = strip_comments(self.raw)
+        self.managed = MARKER_LEGACY in self.raw
+        self.header = self._parse_header()
+        self.servers = self._parse_servers()
+
+    def _parse_header(self) -> dict[str, str]:
+        info: dict[str, str] = {}
+        for line in self.raw.splitlines():
+            if not line.startswith("#"):
+                if line.strip():
+                    break
+                continue
+            body = line[1:].strip()
+            if body.startswith("managed-by:"):
+                continue
+            if ":" in body:
+                key, _, value = body.partition(":")
+                key = key.strip()
+                if key in ("site", "names", "upstream", "max-body", "cert-name"):
+                    info[key] = value.strip()
+            elif "->" in body:  # legacy single-line marker comment
+                left, _, right = body.partition("->")
+                info.setdefault("site", left.strip())
+                info.setdefault("upstream", right.strip())
+        if "upstream" in info and ":" in info["upstream"]:
+            host, _, port = info["upstream"].rpartition(":")
+            info["upstream_host"], info["upstream_port"] = host, port
+        return info
+
+    def _parse_servers(self) -> list[dict]:
+        servers = []
+        for start, end in blocks(self.clean, "server"):
+            body = self.clean[start:end]
+            names = []
+            for value in directive(body, "server_name"):
+                names.extend(value.split())
+            cert = (directive(body, "ssl_certificate") or [""])[0]
+            servers.append({
+                "names": names,
+                "listen": directive(body, "listen"),
+                "proxy_pass": (directive(body, "proxy_pass") or [""])[0],
+                "ssl_certificate": cert,
+                "cert_path_exists": bool(cert) and os.path.exists(cert),
+                "client_max_body_size": (directive(body, "client_max_body_size") or [""])[0],
+                "locations": len(blocks(body, "location", gap=r"[^{};]*")),
+                "root": (directive(body, "root") or [""])[0] or None,
+                "return": (directive(body, "return") or [""])[0] or None,
+            })
+        return servers
+
+    @property
+    def names(self) -> list[str]:
+        if self.header.get("names"):
+            return self.header["names"].split()
+        for server in self.servers:
+            if "443" in " ".join(server["listen"]):
+                return server["names"]
+        return self.servers[0]["names"] if self.servers else []
+
+    @property
+    def all_names(self) -> list[str]:
+        """Every server_name in the file, not only the HTTPS block.
+
+        A shared file like `planckly` holds several sites; a name is taken if it
+        appears in any of them.
+        """
+        seen: list[str] = []
+        for server in self.servers:
+            for name in server["names"]:
+                if name not in seen:
+                    seen.append(name)
+        return seen
+
+    @property
+    def primary(self) -> str:
+        return self.header.get("site") or (self.names[0] if self.names else "")
+
+    @property
+    def upstream_host(self) -> str:
+        if self.header.get("upstream_host"):
+            return self.header["upstream_host"]
+        for server in self.servers:
+            match = re.match(r"https?://([^:/]+)", server["proxy_pass"] or "")
+            if match:
+                return match.group(1)
+        return ""
+
+    @property
+    def upstream_port(self) -> str:
+        if self.header.get("upstream_port"):
+            return self.header["upstream_port"]
+        for server in self.servers:
+            match = re.match(r"https?://[^:/]+:(\d+)", server["proxy_pass"] or "")
+            if match:
+                return match.group(1)
+        return ""
+
+    @property
+    def cert_name(self) -> str:
+        if self.header.get("cert-name"):
+            return self.header["cert-name"]
+        cert = next((s["ssl_certificate"] for s in self.servers if s["ssl_certificate"]), "")
+        match = re.search(r"live/([^/]+)/", cert.replace("\\", "/"))
+        return match.group(1) if match else ""
+
+    @property
+    def max_body(self) -> str:
+        if self.header.get("max-body"):
+            return self.header["max-body"]
+        for server in self.servers:
+            if server["client_max_body_size"]:
+                return server["client_max_body_size"]
+        return "64m"
+
+
+def sites(ctx: Context) -> list[Site]:
+    """Every vhost under sites-enabled, symlinks resolved, de-duplicated."""
+    found: dict[str, Site] = {}
+    enabled_dir = ctx.sites_enabled
+    if not os.path.isdir(enabled_dir):
+        return []
+    for entry in sorted(os.listdir(enabled_dir)):
+        path = os.path.join(enabled_dir, entry)
+        real = os.path.realpath(path)
+        if not os.path.isfile(real):
+            continue
+        try:
+            found[real] = Site(real, enabled=True)
+        except OSError:
+            continue
+    return list(found.values())
+
+
+def managed_sites(ctx: Context) -> list[Site]:
+    return [site for site in sites(ctx) if site.managed]
+
+
+def find_site(ctx: Context, key: str) -> Site:
+    for site in sites(ctx):
+        if site.primary == key or key in site.names or os.path.basename(site.path) == key + ".conf":
+            if not site.managed:
+                raise Fail(EXIT_CONFLICT, "not_managed",
+                           "%s is not a managed site — this tool will not edit it" % site.path)
+            return site
+    raise Fail(EXIT_CONFLICT, "not_managed", "no managed site matches %r" % key)
+
+
+def name_in_use(ctx: Context, name: str, ignore: str | None = None) -> str | None:
+    for site in sites(ctx):
+        if ignore and os.path.realpath(site.path) == os.path.realpath(ignore):
+            continue
+        if name in site.all_names:
+            return site.path
+    return None
+
+
+# --------------------------------------------------------------------------- certificates
+
+def cert_names(ctx: Context, fullchain: str) -> list[str]:
+    """SANs (or the CN, for old certificates) of a fullchain.pem."""
+    proc = run(ctx.openssl + ["x509", "-in", fullchain, "-noout", "-ext", "subjectAltName", "-subject"])
+    text = proc.stdout or ""
+    names = [m.strip() for m in re.findall(r"DNS:([^,\s]+)", text)]
+    if not names:
+        match = re.search(r"CN\s*=\s*([^,\n/]+)", text)
+        if match:
+            names = [match.group(1).strip()]
+    return names
+
+
+def cert_dates(ctx: Context, fullchain: str) -> dict[str, str]:
+    proc = run(ctx.openssl + ["x509", "-in", fullchain, "-noout", "-subject", "-issuer",
+                              "-serial", "-startdate", "-enddate"])
+    text = proc.stdout or ""
+    out: dict[str, str] = {}
+    for key, pattern in (("subject", r"subject=\s*(.+)"), ("issuer", r"issuer=\s*(.+)"),
+                         ("serial", r"serial=([0-9A-Fa-f]+)"),
+                         ("not_before", r"notBefore=(.+)"), ("not_after", r"notAfter=(.+)")):
+        match = re.search(pattern, text)
+        if match:
+            out[key] = match.group(1).strip()
+    return out
+
+
+def parse_openssl_date(value: str) -> float | None:
+    """'Mar  2 12:00:00 2027 GMT' -> epoch seconds. None when unparseable."""
+    import calendar
+    import time
+
+    text = " ".join(value.split())
+    for fmt in ("%b %d %H:%M:%S %Y GMT", "%Y-%m-%d %H:%M:%S"):
+        try:
+            return float(calendar.timegm(time.strptime(text, fmt)))
+        except ValueError:
+            continue
+    return None
+
+
+def covers(sans: list[str], name: str) -> bool:
+    for san in sans:
+        if san == name:
+            return True
+        if san.startswith("*.") and name.count(".") == san.count(".") + 1 and name.endswith(san[1:]):
+            return True
+    return False
+
+
+def find_covering_cert(ctx: Context, names: list[str]) -> str | None:
+    """Lineage name whose certificate covers *every* requested name, or None."""
+    if not os.path.isdir(ctx.live_dir):
+        return None
+    for entry in sorted(os.listdir(ctx.live_dir)):
+        fullchain, _ = ctx.live_paths(entry)
+        if not os.path.isfile(fullchain):
+            continue
+        sans = cert_names(ctx, fullchain)
+        if all(covers(sans, name) for name in names):
+            return entry
+    return None
+
+
+def lineages(ctx: Context) -> list[dict]:
+    out: list[dict] = []
+    if not os.path.isdir(ctx.live_dir):
+        return out
+    for entry in sorted(os.listdir(ctx.live_dir)):
+        fullchain, _ = ctx.live_paths(entry)
+        if not os.path.isfile(fullchain):
+            continue
+        info = cert_dates(ctx, fullchain)
+        after = parse_openssl_date(info.get("not_after", ""))
+        renew_hook = 0
+        renewal = os.path.join(ctx.renewal_dir, entry + ".conf")
+        if os.path.isfile(renewal):
+            with open(renewal, "r", encoding="utf-8", errors="replace") as handle:
+                renew_hook = sum(1 for line in handle if line.strip().startswith("renew_hook"))
+        out.append({
+            "name": entry,
+            "names": cert_names(ctx, fullchain),
+            "subject": info.get("subject", ""),
+            "issuer": info.get("issuer", ""),
+            "serial": info.get("serial", ""),
+            "not_before": info.get("not_before", ""),
+            "not_after": info.get("not_after", ""),
+            "days_left": int((after - _now()) // 86400) if after else None,
+            "renew_hook": bool(renew_hook),
+            "used_by": [],
+        })
+    return out
+
+
+def _now() -> float:
+    import time
+    return time.time()
+
+
+# --------------------------------------------------------------------------- rendering
+
+def render_vhost(*, names: list[str], upstream_host: str, upstream_port: int, max_body: str,
+                 cert: str, key: str, cert_name: str) -> str:
+    return (VHOST_TEMPLATE
+            .replace("__SITE__", names[0])
+            .replace("__NAMES__", " ".join(names))
+            .replace("__UPHOST__", upstream_host)
+            .replace("__PORT__", str(upstream_port))
+            .replace("__BODY__", max_body)
+            .replace("__CERTNAME__", cert_name)
+            .replace("__CERT__", cert)
+            .replace("__KEY__", key))
+
+
+def unified_diff(old: str, new: str, path: str) -> str:
+    import difflib
+    return "".join(difflib.unified_diff(old.splitlines(True), new.splitlines(True),
+                                        fromfile="a/" + path, tofile="b/" + path))
+
+
+# --------------------------------------------------------------------------- probes
+
+def upstream_reachable(host: str, port: int, timeout: float = 2.0) -> bool:
+    try:
+        with socket.create_connection((host, port), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
+def probe(ctx: Context, name: str) -> dict:
+    argv = ctx.curl + ["-sk", "-o", os.devnull, "-w", "%{http_code}", "--max-time", "8",
+                       "--resolve", "%s:443:127.0.0.1" % name, "https://%s/" % name]
+    proc = run(argv, timeout=20)
+    code = (proc.stdout or "").strip() or "000"
+    return {"name": name, "status": code}
+
+
+# --------------------------------------------------------------------------- acme-dns
+
+def registrations(ctx: Context) -> dict:
+    try:
+        with open(ctx.reg_file, "r", encoding="utf-8") as handle:
+            return json.load(handle)
+    except (OSError, ValueError):
+        return {}
+
+
+def cname_target(ctx: Context, name: str) -> str:
+    proc = run(ctx.dig + ["+short", "CNAME", "_acme-challenge." + name], timeout=10)
+    lines = [line.strip().rstrip(".") for line in (proc.stdout or "").splitlines() if line.strip()]
+    return lines[0] if lines else ""
+
+
+def check_prereqs(ctx: Context, names: list[str], registered: dict) -> list[dict]:
+    rows = []
+    for name in names:
+        entry = registered.get(name)
+        expected = (entry or {}).get("fulldomain", "")
+        actual = cname_target(ctx, name) if expected else ""
+        rows.append({
+            "name": name,
+            "required": True,
+            "registered": bool(entry),
+            "cname_ok": bool(expected) and actual == expected.rstrip("."),
+            "cname_target": expected,
+            "detail": "" if entry else "no acme-dns registration for this name",
+        })
+        if entry and rows[-1]["cname_ok"] is False:
+            rows[-1]["detail"] = ("CNAME points at %s" % (actual or "nothing")) if actual \
+                else "CNAME not found"
+    return rows
+
+
+def require_prereqs(rows: list[dict], data: dict | None = None) -> None:
+    bad = [row for row in rows if not (row["registered"] and row["cname_ok"])]
+    if bad:
+        raise Fail(EXIT_PREREQ, "prereq_missing",
+                   "%d of %d names are not ready for issuance: %s"
+                   % (len(bad), len(rows), ", ".join(row["name"] for row in bad)),
+                   data)
+
+
+# --------------------------------------------------------------------------- locking
+
+class Lock:
+    """Non-blocking exclusive lock; a second concurrent run exits 7."""
+
+    def __init__(self, path: str) -> None:
+        self.path = path
+        self.handle = None
+
+    def __enter__(self) -> "Lock":
+        directory = os.path.dirname(self.path)
+        if directory and not os.path.isdir(directory):
+            os.makedirs(directory, exist_ok=True)
+        self.handle = open(self.path, "a+")
+        try:
+            if os.name == "posix":
+                import fcntl
+                fcntl.flock(self.handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            else:  # pragma: no cover - development on Windows only
+                import msvcrt
+                msvcrt.locking(self.handle.fileno(), msvcrt.LK_NBLCK, 1)
+        except OSError as exc:
+            self.handle.close()
+            self.handle = None
+            if exc.errno in (errno.EACCES, errno.EAGAIN, errno.EWOULDBLOCK):
+                raise Fail(EXIT_BUSY, "busy", "another nginx-add-proxy run is in progress") from exc
+            raise
+        return self
+
+    def __exit__(self, *_exc) -> None:
+        if self.handle is None:
+            return
+        try:
+            if os.name == "posix":
+                import fcntl
+                fcntl.flock(self.handle, fcntl.LOCK_UN)
+            else:  # pragma: no cover
+                import msvcrt
+                self.handle.seek(0)
+                msvcrt.locking(self.handle.fileno(), msvcrt.LK_UNLCK, 1)
+        finally:
+            self.handle.close()
+            self.handle = None
+
+
+# --------------------------------------------------------------------------- filesystem
+
+def write_atomic(path: str, content: str, mode: int = 0o644) -> None:
+    directory = os.path.dirname(path)
+    handle, tmp = tempfile.mkstemp(prefix=".nginx-add-proxy-", dir=directory)
+    try:
+        with os.fdopen(handle, "w", encoding="utf-8", newline="\n") as stream:
+            stream.write(content)
+        os.chmod(tmp, mode)
+        os.replace(tmp, path)
+    except BaseException:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+        raise
+
+
+def archive(ctx: Context, path: str, reason: str) -> str | None:
+    if not os.path.exists(path):
+        return None
+    os.makedirs(ctx.archive_dir, exist_ok=True)
+    stamp = _stamp()
+    target = os.path.join(ctx.archive_dir, "%s-%s-%s" % (reason, stamp, os.path.basename(path)))
+    shutil.move(path, target)
+    return target
+
+
+def _stamp() -> str:
+    import time
+    return time.strftime("%Y%m%d%H%M%S")
+
+
+def enable(ctx: Context, primary: str) -> None:
+    """Symlink sites-enabled/<primary>.conf, as the bash tool does.
+
+    Falls back to a hard link, then to a copy, only where symlinks are unavailable
+    (a Windows development box) — on the hosts this is always a symlink.
+    """
+    os.makedirs(ctx.sites_enabled, exist_ok=True)
+    link = ctx.enabled_path(primary)
+    target = ctx.site_path(primary)
+    if os.path.islink(link) or os.path.exists(link):
+        os.unlink(link)
+    try:
+        os.symlink(target, link)
+    except (OSError, NotImplementedError):
+        try:
+            os.link(target, link)
+        except OSError:
+            shutil.copy2(target, link)
+
+
+def disable(ctx: Context, primary: str) -> None:
+    link = ctx.enabled_path(primary)
+    if os.path.islink(link) or os.path.exists(link):
+        os.unlink(link)
+
+
+# --------------------------------------------------------------------------- actions
+
+def check_map(ctx: Context) -> None:
+    """The template needs $connection_upgrade, defined by a map block in the nginx config."""
+    pattern = re.compile(r"map\s+\S+\s+\$connection_upgrade\s*\{")
+    for root, _dirs, files in os.walk(ctx.nginx_dir):
+        for item in files:
+            path = os.path.join(root, item)
+            try:
+                with open(path, "r", encoding="utf-8", errors="replace") as handle:
+                    if pattern.search(strip_comments(handle.read())):
+                        return
+            except OSError:
+                continue
+    raise Fail(EXIT_PREREQ, "prereq_missing",
+               "no $connection_upgrade map anywhere under %s — the vhost template needs it"
+               % ctx.nginx_dir)
+
+
+def issue(ctx: Context, names: list[str], cert_name: str, log: Log) -> tuple[str, str]:
+    primary = names[0]
+    argv = ctx.certbot + [
+        "certonly", "--manual", "--preferred-challenges", "dns",
+        "--manual-auth-hook", ctx.acme_hook,
+        "--deploy-hook", "systemctl reload nginx",
+        "--non-interactive",
+        "--cert-name", cert_name,
+    ]
+    for name in names:
+        argv.extend(["-d", name])
+    log("issuing a certificate for %s (%s)" % (primary, ", ".join(names)))
+    proc = run(argv, timeout=600)
+    if proc.returncode != 0:
+        tail = (proc.stderr or proc.stdout or "").strip().splitlines()
+        raise Fail(EXIT_CERTBOT, "certbot_failed",
+                   "certbot failed (exit %d): %s" % (proc.returncode, tail[-1] if tail else "no output"))
+    fullchain, key = ctx.live_paths(cert_name)
+    if not os.path.isfile(fullchain):
+        raise Fail(EXIT_CERTBOT, "certbot_failed",
+                   "certbot reported success but %s does not exist" % fullchain)
+    return fullchain, key
+
+
+def expand(ctx: Context, names: list[str], cert_name: str, log: Log) -> tuple[str, str]:
+    """Add names to an existing lineage, keeping every SAN and the primary first."""
+    current = cert_names(ctx, ctx.live_paths(cert_name)[0])
+    ordered = [cert_name] + [n for n in current if n != cert_name]
+    ordered += [n for n in names if n not in ordered]
+    argv = ctx.certbot + [
+        "certonly", "--manual", "--preferred-challenges", "dns",
+        "--manual-auth-hook", ctx.acme_hook,
+        "--deploy-hook", "systemctl reload nginx",
+        "--non-interactive", "--expand",
+        "--cert-name", cert_name,
+    ]
+    for name in ordered:
+        argv.extend(["-d", name])
+    log("expanding the certificate for %s with %s" % (cert_name, ", ".join(names)))
+    proc = run(argv, timeout=600)
+    if proc.returncode != 0:
+        tail = (proc.stderr or proc.stdout or "").strip().splitlines()
+        raise Fail(EXIT_CERTBOT, "certbot_failed",
+                   "certbot failed (exit %d): %s" % (proc.returncode, tail[-1] if tail else "no output"))
+    return ctx.live_paths(cert_name)
+
+
+def nginx_test(ctx: Context) -> dict:
+    proc = run(ctx.nginx + ["-t"], timeout=60)
+    output = ((proc.stdout or "") + (proc.stderr or "")).strip()
+    return {"ok": proc.returncode == 0, "output": output}
+
+
+def reload_nginx(ctx: Context) -> dict:
+    proc = run(ctx.systemctl + ["reload", "nginx"], timeout=60)
+    output = ((proc.stdout or "") + (proc.stderr or "")).strip()
+    return {"ok": proc.returncode == 0, "output": output}
+
+
+def apply_file(ctx: Context, result: dict, *, primary: str, content: str, previous: str | None) -> None:
+    """Write the vhost and pass it through the nginx -t gate, rolling back on failure."""
+    path = ctx.site_path(primary)
+    write_atomic(path, content)
+    enable(ctx, primary)
+    test = nginx_test(ctx)
+    result["nginx_test"] = test
+    if test["ok"]:
+        loaded = reload_nginx(ctx)
+        result["reload"] = loaded
+        result["applied"] = True
+        if not loaded["ok"]:
+            raise Fail(EXIT_RELOAD, "reload_failed",
+                       "the vhost is valid but reloading nginx failed: %s" % loaded["output"],
+                       data=result)
+        return
+
+    # Rejected by nginx: keep it for inspection, put the previous state back.
+    os.makedirs(ctx.archive_dir, exist_ok=True)
+    archived = os.path.join(ctx.archive_dir, "failed-%s-%s" % (_stamp(), os.path.basename(path)))
+    shutil.move(path, archived)
+    disable(ctx, primary)
+    if previous is not None:
+        write_atomic(path, previous)
+        enable(ctx, primary)
+    result["archived"] = archived
+    result["applied"] = False
+    raise Fail(EXIT_NGINX_TEST, "nginx_test_failed",
+               "nginx -t rejected the new vhost; the previous state was restored, "
+               "the rejected file is in %s" % archived, data=result)
+
+
+def action_add(ctx: Context, args: argparse.Namespace, log: Log) -> dict:
+    names = normalise_names([args.name] + list(args.alias or []))
+    for name in names:
+        validate_name(name)
+    if len(names) > MAX_NAMES:
+        raise Fail(EXIT_USAGE, "too_many_names", "at most %d names per site" % MAX_NAMES)
+    port = validate_port(args.port)
+    host = validate_host(args.host)
+    body = validate_body(args.max_body)
+    primary = names[0]
+
+    for name in names:
+        holder = name_in_use(ctx, name)
+        if holder:
+            raise Fail(EXIT_CONFLICT, "name_in_use",
+                       "%s already appears in %s" % (name, holder))
+    if os.path.exists(ctx.site_path(primary)):
+        raise Fail(EXIT_CONFLICT, "site_exists",
+                   "%s already exists — use add-names to extend it" % ctx.site_path(primary))
+    check_map(ctx)
+
+    result: dict = {
+        "schema": SCHEMA, "ok": True, "error": None,
+        "action": "add", "dry_run": bool(args.dry_run), "applied": False,
+        "site": primary,
+        "names": {"before": [], "after": names, "added": names},
+        "upstream": {"host": host, "port": port, "reachable": upstream_reachable(host, port)},
+        "cert": {"mode": None, "cert_name": None, "foreign": False},
+        "prereqs": [], "vhost": {"path": ctx.site_path(primary), "action": "create", "diff": ""},
+        "warnings": [], "nginx_test": None, "reload": None, "probes": [], "archived": None,
+    }
+
+    covering = find_covering_cert(ctx, names)
+    if covering:
+        result["cert"] = {"mode": "reuse", "cert_name": covering, "foreign": covering != primary}
+        cert, key = ctx.live_paths(covering)
+        log("reusing the certificate %s for %s" % (covering, ", ".join(names)))
+    else:
+        if os.path.isdir(os.path.join(ctx.live_dir, primary)):
+            raise Fail(EXIT_CONFLICT, "lineage_conflict",
+                       "a certificate lineage named %s already exists but does not cover %s"
+                       % (primary, ", ".join(names)))
+        result["cert"] = {"mode": "issue", "cert_name": primary, "foreign": False}
+        result["prereqs"] = check_prereqs(ctx, names, registrations(ctx))
+        cert, key = ctx.live_paths(primary)
+
+    content = render_vhost(names=names, upstream_host=host, upstream_port=port, max_body=body,
+                           cert=cert, key=key, cert_name=result["cert"]["cert_name"])
+    result["vhost"]["diff"] = content
+
+    if args.dry_run:
+        return result
+
+    if result["cert"]["mode"] == "issue":
+        require_prereqs(result["prereqs"], dict(result, ok=True, error=None))
+        cert, key = issue(ctx, names, primary, log)
+        content = render_vhost(names=names, upstream_host=host, upstream_port=port, max_body=body,
+                               cert=cert, key=key, cert_name=primary)
+        result["vhost"]["diff"] = content
+
+    apply_file(ctx, result, primary=primary, content=content, previous=None)
+    log("wrote %s" % ctx.site_path(primary))
+    result["probes"] = [probe(ctx, name) for name in names]
+    for item in result["probes"]:
+        if item["status"] == "000":
+            result["warnings"].append("no response on loopback for https://%s/" % item["name"])
+    return result
+
+
+def action_add_names(ctx: Context, args: argparse.Namespace, log: Log) -> dict:
+    site = find_site(ctx, args.site)
+    requested = normalise_names(list(args.names))
+    for name in requested:
+        validate_name(name)
+    current = site.names
+    added = [name for name in requested if name not in current]
+    if not added:
+        raise Fail(EXIT_USAGE, "nothing_to_add",
+                   "every requested name is already on %s" % site.primary)
+    if len(current) + len(added) > MAX_NAMES:
+        raise Fail(EXIT_USAGE, "too_many_names", "at most %d names per site" % MAX_NAMES)
+    for name in added:
+        holder = name_in_use(ctx, name, ignore=site.path)
+        if holder:
+            raise Fail(EXIT_CONFLICT, "name_in_use", "%s already appears in %s" % (name, holder))
+
+    result: dict = {
+        "schema": SCHEMA, "ok": True, "error": None,
+        "action": "add-names", "dry_run": bool(args.dry_run), "applied": False,
+        "site": site.primary,
+        "names": {"before": current, "after": current + added, "added": added},
+        "upstream": {"host": site.upstream_host, "port": int(site.upstream_port or 0),
+                     "reachable": upstream_reachable(site.upstream_host, int(site.upstream_port or 0))},
+        "cert": {"mode": None, "cert_name": site.cert_name, "foreign": False},
+        "prereqs": [], "vhost": {"path": site.path, "action": "update", "diff": ""},
+        "warnings": [], "nginx_test": None, "reload": None, "probes": [], "archived": None,
+    }
+
+    san = cert_names(ctx, ctx.live_paths(site.cert_name)[0]) if site.cert_name else []
+    if all(covers(san, name) for name in added):
+        result["cert"] = {"mode": "covered", "cert_name": site.cert_name, "foreign": False}
+        fullchain, key = ctx.live_paths(site.cert_name)
+    else:
+        owners = [other.path for other in sites(ctx)
+                  if other.cert_name == site.cert_name and other.path != site.path]
+        if site.cert_name != site.primary or owners:
+            raise Fail(EXIT_CONFLICT, "cert_not_owned",
+                       "the certificate %s is not owned by this site (also used by %s) — "
+                       "add the name from the CLI instead"
+                       % (site.cert_name, ", ".join(owners) or "another lineage"))
+        result["cert"] = {"mode": "expand", "cert_name": site.cert_name, "foreign": False}
+        result["prereqs"] = check_prereqs(ctx, added, registrations(ctx))
+        fullchain, key = ctx.live_paths(site.cert_name)
+
+    new_names = current + added
+    content = render_vhost(names=new_names, upstream_host=site.upstream_host,
+                           upstream_port=int(site.upstream_port), max_body=site.max_body,
+                           cert=fullchain, key=key, cert_name=site.cert_name)
+    result["vhost"]["diff"] = unified_diff(site.raw, content, site.path)
+
+    if args.dry_run:
+        return result
+
+    if result["cert"]["mode"] == "expand":
+        require_prereqs(result["prereqs"], dict(result, ok=True, error=None))
+        backup_dir = os.path.join(ctx.archive_dir, "%s-%s" % (site.primary, _stamp()))
+        os.makedirs(backup_dir, exist_ok=True)
+        shutil.copy2(site.path, os.path.join(backup_dir, os.path.basename(site.path)))
+        renewal = os.path.join(ctx.renewal_dir, site.cert_name + ".conf")
+        if os.path.isfile(renewal):
+            # same basename as the vhost, so it needs its own name in the backup dir
+            shutil.copy2(renewal, os.path.join(backup_dir, "renewal.conf"))
+        fullchain, key = expand(ctx, added, site.cert_name, log)
+        content = render_vhost(names=new_names, upstream_host=site.upstream_host,
+                               upstream_port=int(site.upstream_port), max_body=site.max_body,
+                               cert=fullchain, key=key, cert_name=site.cert_name)
+
+    apply_file(ctx, result, primary=site.primary, content=content, previous=site.raw)
+    log("updated %s with %d new name(s)" % (site.path, len(added)))
+    result["probes"] = [probe(ctx, name) for name in new_names]
+    for item in result["probes"]:
+        if item["status"] == "000":
+            result["warnings"].append("no response on loopback for https://%s/" % item["name"])
+    return result
+
+
+def action_inventory(ctx: Context) -> dict:
+    all_sites = sites(ctx)
+    certs = lineages(ctx)
+    for cert in certs:
+        cert["used_by"] = [os.path.basename(site.path) for site in all_sites
+                           if site.cert_name == cert["name"]]
+    test = nginx_test(ctx)
+    disk_free = shutil.disk_usage(ctx.le_dir).free if os.path.isdir(ctx.le_dir) else 0
+    payload = {
+        "schema": SCHEMA, "ok": True, "error": None, "action": "inventory",
+        "generated_at": _iso_now(),
+        "nginx": {"active": _nginx_active(ctx), "version": _nginx_version(ctx),
+                  "test_ok": test["ok"], "test_output": test["output"],
+                  "started_at": None},
+        "disk": {"letsencrypt_free_bytes": disk_free},
+        "certs": certs,
+        "sites": [_site_payload(site) for site in all_sites],
+    }
+    return payload
+
+
+def _site_payload(site: Site) -> dict:
+    payload = {
+        "file": os.path.basename(site.path),
+        "path": site.path,
+        "enabled": site.enabled,
+        "managed": site.managed,
+        "managed_info": None,
+        "servers": [],
+    }
+    if site.managed:
+        cert = cert_names_cache(site)
+        info = {
+            "site": site.primary,
+            "names": site.names,
+            "upstream_host": site.upstream_host,
+            "upstream_port": int(site.upstream_port) if str(site.upstream_port).isdigit() else None,
+            "max_body": site.max_body,
+            "cert_name": site.cert_name,
+            "cert_owned": site.cert_name == site.primary,
+            "missing_in_cert": [name for name in site.names if not covers(cert, name)],
+        }
+        payload["managed_info"] = info
+    for server in site.servers:
+        payload["servers"].append({
+            "names": server["names"],
+            "listen": server["listen"],
+            "proxy_pass": server["proxy_pass"] or None,
+            "root": server["root"],
+            "return": server["return"],
+            "ssl_certificate": server["ssl_certificate"] or None,
+            "cert_path_exists": server["cert_path_exists"],
+            "locations": server["locations"],
+        })
+    return payload
+
+
+def cert_names_cache(site: Site) -> list[str]:
+    cache = getattr(site, "_cert_names", None)
+    if cache is None:
+        cert = next((s["ssl_certificate"] for s in site.servers if s["ssl_certificate"]), "")
+        cache = _san_from_file(cert) if cert and os.path.isfile(cert) else []
+        site._cert_names = cache  # type: ignore[attr-defined]
+    return cache
+
+
+def _san_from_file(path: str) -> list[str]:
+    context = Context.from_env()
+    proc = run(context.openssl + ["x509", "-in", path, "-noout", "-ext", "subjectAltName", "-subject"])
+    text = proc.stdout or ""
+    names = [m.strip() for m in re.findall(r"DNS:([^,\s]+)", text)]
+    if not names:
+        match = re.search(r"CN\s*=\s*([^,\n/]+)", text)
+        if match:
+            names = [match.group(1).strip()]
+    return names
+
+
+def _nginx_active(ctx: Context) -> bool:
+    proc = run(ctx.systemctl + ["is-active", "nginx"], timeout=20)
+    return (proc.stdout or "").strip() == "active"
+
+
+def _nginx_version(ctx: Context) -> str:
+    proc = run(ctx.nginx + ["-v"], timeout=20)
+    text = (proc.stderr or "") + (proc.stdout or "")
+    match = re.search(r"nginx/([0-9.]+)", text)
+    return match.group(1) if match else ""
+
+
+def _iso_now() -> str:
+    import datetime
+    return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+# --------------------------------------------------------------------------- CLI
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = Parser(prog="nginx-add-proxy", add_help=True,
+                    description="TLS reverse-proxy vhosts for the planckly hosts")
+    sub = parser.add_subparsers(dest="command")
+
+    add = sub.add_parser("add", help="create a site: certificate + vhost, nginx -t, reload")
+    add.add_argument("name")
+    add.add_argument("port")
+    add.add_argument("--alias", action="append", default=[], metavar="NAME",
+                     help="additional name for the same site (repeatable)")
+    add.add_argument("--host", default="127.0.0.1")
+    add.add_argument("--max-body", default="64m")
+    add.add_argument("--dry-run", action="store_true")
+    add.add_argument("--json", action="store_true")
+
+    addn = sub.add_parser("add-names", help="add names to an existing managed site")
+    addn.add_argument("site")
+    addn.add_argument("names", nargs="+")
+    addn.add_argument("--dry-run", action="store_true")
+    addn.add_argument("--json", action="store_true")
+
+    inv = sub.add_parser("inventory", help="read-only snapshot of nginx, certificates and sites")
+    inv.add_argument("--json", action="store_true")
+
+    test = sub.add_parser("test", help="nginx -t")
+    test.add_argument("--json", action="store_true")
+
+    sub.add_parser("list", help="managed vhosts, human readable")
+
+    prep = sub.add_parser("prepare", help="register a name with acme-dns (forwarded to the legacy tool)")
+    prep.add_argument("args", nargs=argparse.REMAINDER)
+
+    rem = sub.add_parser("remove", help="disable and archive a vhost (forwarded to the legacy tool)")
+    rem.add_argument("args", nargs=argparse.REMAINDER)
+    return parser
+
+
+def emit(result: dict, as_json: bool) -> None:
+    if as_json:
+        json.dump(result, sys.stdout, indent=2, sort_keys=False)
+        sys.stdout.write("\n")
+    else:
+        print_human(result)
+
+
+def print_human(result: dict) -> None:
+    if result.get("error"):
+        print("error: %s" % result["error"]["message"])
+        return
+    action = result.get("action")
+    if action in ("add", "add-names"):
+        names = result["names"]
+        print("%s %s  (%s)" % (action, result["site"], "dry-run" if result["dry_run"] else "applied"))
+        print("  names:    %s" % " ".join(names["after"]))
+        print("  upstream: %s:%s%s" % (result["upstream"]["host"], result["upstream"]["port"],
+                                       "" if result["upstream"]["reachable"] else "  (not reachable)"))
+        print("  cert:     %s (%s)" % (result["cert"]["mode"], result["cert"]["cert_name"]))
+        for row in result["prereqs"]:
+            print("  prereq:   %-32s registered=%s cname=%s %s"
+                  % (row["name"], row["registered"], row["cname_ok"], row["detail"]))
+        if result["dry_run"]:
+            print(result["vhost"]["diff"])
+        if result["nginx_test"]:
+            print("  nginx -t: %s" % ("ok" if result["nginx_test"]["ok"] else "FAILED"))
+        for item in result["probes"]:
+            print("  probe:    https://%s/ -> %s" % (item["name"], item["status"]))
+        for warning in result["warnings"]:
+            print("  warning:  %s" % warning)
+    elif action == "inventory":
+        print("nginx %s active=%s test=%s" % (result["nginx"]["version"], result["nginx"]["active"],
+                                              result["nginx"]["test_ok"]))
+        print("certs:")
+        for cert in result["certs"]:
+            print("  %-32s %3s days  %s" % (cert["name"], cert["days_left"], " ".join(cert["names"])))
+        print("sites:")
+        for site in result["sites"]:
+            mark = "managed" if site["managed"] else "-"
+            print("  %-34s %-8s %s" % (site["file"], mark,
+                                       " ".join(site["managed_info"]["names"]) if site["managed_info"] else ""))
+
+
+def main(argv: list[str] | None = None) -> int:
+    argv = list(sys.argv[1:] if argv is None else argv)
+    as_json = "--json" in argv
+    parser = build_parser()
+    try:
+        args = parser.parse_args(argv)
+    except Fail as failure:
+        emit({"schema": SCHEMA, "ok": False,
+              "error": {"code": failure.error, "message": failure.message}}, as_json)
+        return failure.code
+    if not args.command:
+        parser.print_help()
+        return EXIT_OK
+
+    log = Log(quiet=False)
+    ctx = Context.from_env()
+
+    if args.command in ("prepare", "remove"):
+        argv = ctx.legacy + [args.command] + list(args.args)
+        if os.name == "posix":
+            try:
+                os.execv(argv[0], argv)
+            except OSError as exc:
+                emit({"schema": SCHEMA, "ok": False,
+                      "error": {"code": "legacy_missing",
+                                "message": "cannot run %s: %s" % (argv[0], exc)}}, as_json)
+                return EXIT_UNEXPECTED
+        try:
+            proc = run(argv)
+        except OSError as exc:
+            emit({"schema": SCHEMA, "ok": False,
+                  "error": {"code": "legacy_missing",
+                            "message": "cannot run %s: %s" % (argv[0], exc)}}, as_json)
+            return EXIT_UNEXPECTED
+        sys.stdout.write(proc.stdout or "")
+        sys.stderr.write(proc.stderr or "")
+        return proc.returncode
+
+    if os.name == "posix" and hasattr(os, "geteuid") and os.geteuid() != 0:
+        result = {"schema": SCHEMA, "ok": False,
+                  "error": {"code": "not_root", "message": "must run as root"}}
+        emit(result, as_json)
+        return EXIT_UNEXPECTED
+
+    result: dict = {}
+    try:
+        if args.command == "inventory":
+            if not as_json:
+                emit(action_inventory(ctx), False)
+                return EXIT_OK
+            result = action_inventory(ctx)
+        elif args.command == "test":
+            test = nginx_test(ctx)
+            result = {"schema": SCHEMA, "ok": test["ok"],
+                      "error": None if test["ok"] else {"code": "nginx_test_failed",
+                                                        "message": test["output"]},
+                      "nginx_test": test}
+        elif args.command == "list":
+            print_list(ctx)
+            return EXIT_OK
+        elif args.command == "add":
+            with Lock(ctx.lock_file):
+                result = action_add(ctx, args, log)
+        elif args.command == "add-names":
+            with Lock(ctx.lock_file):
+                result = action_add_names(ctx, args, log)
+        else:
+            parser.print_help()
+            return EXIT_USAGE
+    except Fail as failure:
+        result = dict(failure.data)
+        result.update({"schema": SCHEMA, "ok": False,
+                       "error": {"code": failure.error, "message": failure.message}})
+        emit(result, as_json)
+        if not as_json:
+            print("error: %s" % failure.message, file=sys.stderr)
+        return failure.code
+    except Exception as exc:  # noqa: BLE001 - the last line of defence
+        result = {"schema": SCHEMA, "ok": False,
+                  "error": {"code": "unexpected", "message": "%s: %s" % (type(exc).__name__, exc)}}
+        emit(result, as_json)
+        return EXIT_UNEXPECTED
+
+    emit(result, as_json)
+    return EXIT_OK
+
+
+def print_list(ctx: Context) -> None:
+    print("%-34s %-26s %-8s %s" % ("DOMAIN", "UPSTREAM", "EXPIRES", "DAYS-LEFT"))
+    for site in managed_sites(ctx):
+        cert = next((s["ssl_certificate"] for s in site.servers if s["ssl_certificate"]), "")
+        days = "?"
+        expires = "?"
+        if cert and os.path.isfile(cert):
+            after = parse_openssl_date(cert_dates(ctx, cert).get("not_after", ""))
+            if after:
+                days = str(int((after - _now()) // 86400))
+                import datetime
+                expires = datetime.datetime.fromtimestamp(after, datetime.timezone.utc).strftime("%Y-%m-%d")
+        print("%-34s %-26s %-8s %s" % (site.primary,
+                                       "%s:%s" % (site.upstream_host, site.upstream_port),
+                                       expires, days))
+
+
+if __name__ == "__main__":
+    sys.exit(main())

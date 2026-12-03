@@ -3,9 +3,14 @@
 __pycache__/
 *.pyc
 .pytest_cache/
+.ruff_cache/
 dist/
 build/
 *.egg-info/
+
+# pytest writes its tmp trees into the cwd when TEMP is unset (this box)
+pytest-of-*/
+tmp*/
 
 # build outputs: the bundle is produced by deploy/bundle.sh, not stored
 vendor/
