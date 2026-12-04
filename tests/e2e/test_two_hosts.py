@@ -138,7 +138,26 @@ def test_two_hosts_walkthrough():
         custom_card = page.locator(".blockcard",
                                    has=page.locator('.blockname', has_text="chat2.planckly.com"))
         expect(custom_card.get_by_text("custom config")).to_be_visible()
-        print("   six blocks listed; chat2 is flagged as more than the simple proxy")
+        # chat2 shares api2.planckly.com-0001, which does not cover chat2 — and a shared certificate
+        # must not be expanded from a block that does not own it.
+        expect(custom_card.locator(".share-link")).to_be_visible()
+        expect(custom_card.get_by_text("not covered")).to_be_visible()
+        expand = custom_card.get_by_text("Expand Certificate")
+        expect(expand).to_be_visible()
+        expect(expand).to_have_attribute("aria-disabled", "true")
+        # promocue owns its lineage and it covers the name: the green outline
+        expect(page.locator(".blockcard.perfect",
+                            has=page.locator('.blockname', has_text="promocue.planckly.com"))
+               ).to_be_visible()
+        # the routes table has no KIND column and no dangling upstream line
+        expect(page.locator("th", has_text="kind")).to_have_count(0)
+        expect(custom_card.get_by_text("max body")).to_have_count(0)
+        # hovering the link icon highlights the blocks that share the certificate
+        custom_card.locator(".share-link").hover()
+        expect(page.locator(".blockcard.highlight",
+                            has=page.locator('.blockname', has_text="captcha.planckly.com"))
+               ).to_be_visible()
+        print("   six blocks; chat2 shares a certificate that misses it, promocue is complete")
 
         print("\n== lift the file's http-level directives into conf.d")
         expect(page.get_by_role("heading", name="Shared directives")).to_be_visible()
@@ -194,7 +213,7 @@ def test_two_hosts_walkthrough():
         page.goto(base + "/sites/%s" % SITE)
         leftover = page.locator(".blockcard",
                                 has=page.locator('.blockname', has_text=NEW_SITE)).last
-        expect(leftover).to_contain_text("no certificate set on this block")
+        expect(leftover).to_contain_text("no certificate on this block")
         print("   the old file keeps only the http redirect block for that name")
         print("   the overview has both sites; the block is on both hosts, out of the old file")
 

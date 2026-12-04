@@ -21,7 +21,8 @@ const here = dirname(fileURLToPath(import.meta.url));
 const JS_DIR = join(here, "..", "..", "src", "nginx_console", "static", "js");
 const MODULES = process.env.APP_JS
   ? [process.env.APP_JS]
-  : ["switcher.js", "joblog.js", "dialogs.js", "domains.js", "preview.js", "otp.js", "copy.js"]
+  : ["switcher.js", "joblog.js", "dialogs.js", "domains.js", "preview.js", "otp.js", "copy.js",
+   "shares.js"]
       .map((name) => join(JS_DIR, name));
 
 let failures = 0;
@@ -109,6 +110,21 @@ class El {
 
   get id() { return this.attrs.id || ""; }
   get className() { return this.attrs.class || ""; }
+  /* A minimal classList: enough for `toggle`, which is how the real DOM is used here. */
+  get classList() {
+    const el = this;
+    return {
+      toggle(name, on) {
+        const current = (el.attrs.class || "").split(/\s+/).filter(Boolean);
+        const has = current.indexOf(name) >= 0;
+        const want = on === undefined ? !has : Boolean(on);
+        if (want && !has) { current.push(name); }
+        if (!want && has) { current.splice(current.indexOf(name), 1); }
+        el.attrs.class = current.join(" ");
+      },
+      contains(name) { return (el.attrs.class || "").split(/\s+/).indexOf(name) >= 0; },
+    };
+  }
   get open() { return "open" in this.attrs; }
   set open(value) { if (value) { this.attrs.open = ""; } else { delete this.attrs.open; } }
   /* `hidden` is a boolean property in the DOM, not a string; fixtures rely on both directions. */
@@ -298,6 +314,18 @@ for (const cls of ["step auto done", "step auto pending"]) {
   timeline2Steps.push({ step: step, head: head, body: body });
 }
 
+/* ---------- two blocks that share a certificate ---------- */
+
+const shareCards = [];
+for (const name of ["chat2.planckly.com", "captcha.planckly.com", "other.planckly.com"]) {
+  const card = new El("article", { class: "blockcard", "data-block": name });
+  card.append(new El("span", { class: "blockname" }));
+  shareCards.push(card);
+}
+const sharedCards = new El("div", { class: "cards" }).append(...shareCards);
+const shareLink = new El("span", { class: "share-link",
+  "data-shares": "captcha.planckly.com|other.planckly.com" });
+
 /* ---------- a form that asks for a one-time code ---------- */
 
 const otpInput = new El("input", { name: "totp", type: "text" });
@@ -485,6 +513,18 @@ check("…clearing the field disables the button again", otpSubmit.disabled === 
 otpInput.value = "59-40-46";
 fire(otpInput, "input");
 check("…dashes are fine too", otpSubmit.disabled === false);
+
+/* ---------- hovering the shared-certificate link ---------- */
+
+check("hovering a share link highlights the blocks that share the certificate",
+  (fire(shareLink, "mouseenter"), shareCards[1].className.includes("highlight")
+   && shareCards[2].className.includes("highlight")));
+check("…and not the block it belongs to", !shareCards[0].className.includes("highlight"),
+  JSON.stringify(shareCards[0].className));
+fire(shareLink, "mouseleave");
+check("…and leaving clears them again",
+  !shareCards[1].className.includes("highlight")
+  && !shareCards[2].className.includes("highlight"));
 
 /* ---------- the copy button ---------- */
 

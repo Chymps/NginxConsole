@@ -351,7 +351,12 @@ def _parse_locations(server_body: str) -> list[dict]:
                   or directive(inner, "try_files") or [""])[0]
         kind = next((name for name in ("proxy_pass", "return", "root", "alias", "try_files")
                      if directive(inner, name)), "")
-        out.append({"modifier": modifier, "path": path, "target": target, "kind": kind})
+        # The mapping as it is written in the file, for the console's tooltip: the directives inside
+        # this location, which is what tells two proxied paths to the same host apart.
+        detail = "\n".join(line.strip() for line in inner[1:].rsplit("}", 1)[0].splitlines()
+                           if line.strip())
+        out.append({"modifier": modifier, "path": path, "target": target, "kind": kind,
+                    "detail": detail[:600]})
     return out
 
 
@@ -2134,6 +2139,8 @@ def _site_payload(site: Site) -> dict:
             {"block": block["block"], "names": list(block["names"]),
              "cert_name": block["cert_name"], "has_cert": bool(block.get("has_cert")),
              "custom": list(block.get("custom") or []),
+             "routes": (site.servers[block["index"]]["location_list"]
+                        if block["index"] < len(site.servers) else []),
              "upstream_host": block["upstream_host"],
              "upstream_port": block["upstream_port"] or None,
              "max_body": block["max_body"]}

@@ -236,6 +236,7 @@ def build(snapshots: dict[str, dict], config: Config, cards: list[dict],
                             "cert_owned": item.get("cert_name") == item["block"],
                             "missing_in_cert": [], "has_cert": bool(item.get("has_cert")),
                             "custom": list(item.get("custom") or []),
+                            "routes": list(item.get("routes") or []),
                             "seen_on": [host], "hand_written": not site.managed,
                         })
                     elif host not in known.get("seen_on", []):
@@ -278,6 +279,7 @@ def build(snapshots: dict[str, dict], config: Config, cards: list[dict],
                 block["cert_owned"] = False
                 block["missing_in_cert"] = []
         _mark_shared_coverage(site, certs)
+        _mark_blocks(site, certs)
     # hand-written files get the same cards, from their own server blocks; the console
     # shows them read-only because the helper will not edit a file it did not write
     for site in sites.values():
@@ -333,8 +335,7 @@ def _site_flags(site: SiteView) -> list[str]:
     flags = []
     if site.missing_hosts:
         flags.append("only on %s" % ", ".join(site.hosts) if site.hosts else "on no host")
-    if site.missing_in_cert:
-        flags.append("%d name(s) not in cert" % len(site.missing_in_cert))
+
     for host in site.hosts:
         for block in site.blocks.get(host, []):
             if block.cert and not block.cert_exists:
@@ -433,3 +434,35 @@ def _mark_shared_coverage(site: SiteView, certs: dict[str, list[dict]]) -> None:
                 if any(name in (cert.get("names") or []) for name in names):
                     others.append(cert["name"])
         block["also_covered_by"] = others
+
+def _mark_blocks(site: SiteView, certs: dict[str, list[dict]]) -> None:
+    """Per block: who else uses its certificate, and whether the block is complete.
+
+    Three separate facts, because they mean different things to the operator:
+    `shared_with` (another block in this file uses the same lineage — harmless, but expanding it
+    would re-issue for them too, so the console will not do that), `missing_in_cert` (names this
+    block serves that the lineage does not), and `complete` (has a certificate that covers every
+    name, present on every host the block lives on) — the card's green outline.
+    """
+    by_cert: dict[str, list[str]] = {}
+    for block in site.managed_blocks:
+        cert = block.get("cert_name") or ""
+        if cert and block.get("has_cert"):
+            by_cert.setdefault(cert, []).append(block["block"])
+    for block in site.managed_blocks:
+        # The same block name appears once per host, and once more for certbot's http redirect
+        # block (same server_name), so `seen_on` arrived as api01, api01, api02, api02.
+        block["seen_on"] = list(dict.fromkeys(block.get("seen_on") or []))
+        missing = list(block.get("missing_in_cert") or [])
+        block["missing_in_cert"] = missing
+        cert = block.get("cert_name") or ""
+        others = [name for name in by_cert.get(cert, []) if name != block["block"]]
+        block["shared_with"] = sorted(set(others))
+        exists = True
+        if cert:
+            for host in block.get("seen_on") or site.hosts:
+                row = next((c for c in certs.get(host, []) if c.get("name") == cert), None)
+                if row is None:
+                    exists = False
+        block["cert_present"] = exists
+        block["complete"] = bool(cert) and not missing and exists

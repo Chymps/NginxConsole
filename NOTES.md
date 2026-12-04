@@ -1060,3 +1060,32 @@ Evidence: seven helper tests (moves both kinds, the split then succeeds, refuses
 `nothing_to_lift` on a second run, `already_global`, `nginx -t` rollback, dry run writes nothing), the
 sudoers replay covers the eighth verb, the smoke lifts on the dev host and then extracts, and the
 browser test above passes. 324 tests, `ruff` clean, smoke green.
+
+## The block card, rewritten around the certificate (2026-12-04)
+
+- **`on api01, api01, api02, api02`** was two duplicates stacked: each host contributed the block
+  once, and certbot's `listen 80` redirect block (same `server_name`) contributed it again. `seen_on`
+  is de-duplicated while keeping order.
+- **A block with no certificate** now says so and offers **Issue Certificate** for every name in it.
+- **A partially covered block** lists exactly the names its lineage misses — in that block only, the
+  site header no longer carries a "N name(s) not in cert" flag — and offers **Expand Certificate**.
+  When the certificate is shared with another block the button is disabled, with a tooltip saying why
+  (expanding it would re-issue for their names too; give the block its own certificate instead).
+- **Sharing moved to where it belongs**: the header lost the `shared certificate` tag; the
+  certificate line now carries a **link icon**, its tooltip lists the other blocks using that lineage,
+  and hovering it **highlights those blocks** (`shares.js`, progressive — the tooltip works without
+  it).
+- **The routes table lost its KIND column**: the proxied target is now the thing you hover, and its
+  tooltip is the mapping as written in the file (`detail`, the location's own directives), which is
+  what tells two proxied paths apart. The dangling `upstream … · max body …` line is gone.
+- **A complete block gets a green outline**: a certificate that covers every name and exists on every
+  host the block lives on. Sharing does not stop it being complete — that is what the link icon is for.
+
+The helper now reports each location's directives (`detail`), and a hand-written site's blocks carry
+their `routes` too, so both kinds of file render the same card.
+
+Evidence: viewmodel tests for the de-duplication, for sharing/completeness (including a certificate
+missing on one host), harness checks for the highlight on hover/leave, inventory test for the mapping
+detail, and the browser walkthrough asserts the link icon, the disabled expand, the uncovered chips,
+the green outline, the missing KIND column and the hover highlight. 331 tests, `ruff` clean, smoke
+green, walkthrough green (31 s).

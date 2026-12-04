@@ -96,12 +96,12 @@
   {% endif %}
 </div>
 <div class="cards">
+<div class="cards">
   {% for block in site.managed_blocks %}
-  <article class="blockcard">
+  <article class="blockcard{% if block.complete %} perfect{% endif %}" data-block="{{ block.block }}">
     <header>
       <span class="mono blockname">{{ block.block }}</span>
-      {% if block.seen_on %}<span class="muted small">on {{ block.seen_on|join(', ') }}</span>{% endif %}
-      {% if site.managed and not block.cert_owned %}{{ tag('shared certificate') }}{% endif %}
+      {% if block.seen_on %}<span class="muted small" title="The hosts whose copy of this file has the block.">on {{ block.seen_on|join(', ') }}</span>{% endif %}
       {% if block.custom %}<span class="tag warn"
         title="This block has {{ block.custom|join(', ') }} — more than the console's simple proxy can express. Changes here edit only the server_name line and leave the rest of the block alone.">custom config</span>{% endif %}
     </header>
@@ -116,23 +116,42 @@
 
     <section class="blockpart">
       <h3>SSL certificate</h3>
-      {% if block.cert_name %}
+      {% if not block.cert_name %}
+        <p class="bad small">no certificate on this block</p>
+        {% if site.managed %}
+        <p><a class="button primary" href="/sites/{{ site.key }}?issue={{ block.block|urlencode }}"
+              data-dialog="issue-{{ block.block|replace('.', '-') }}"
+              title="Issue one certificate for every name in this block.">{{ ico('shield') }}Issue Certificate</a></p>
+        {% else %}
+        <p class="muted small">hand-written file — issue it from the CLI</p>
+        {% endif %}
+      {% else %}
         <p class="mono">
           {{ block.cert_name }}
-          {% if block.missing_in_cert %}
-            {{ tag('%d name(s) not covered' % block.missing_in_cert|length, 'bad') }}
-          {% else %}
-            {{ tag('covers every name', 'ok') }}
+          {% if block.shared_with %}
+          <span class="share-link" data-shares="{{ block.shared_with|join('|') }}"
+                title="Also used by: {{ block.shared_with|join(', ') }} — those blocks are highlighted. A shared certificate is not expanded from here.">{{ ico('link') }}</span>
           {% endif %}
+          {% if not block.cert_present %}{{ tag('file missing', 'bad') }}{% endif %}
         </p>
-      {% else %}
-        <p class="bad small">no certificate set on this block</p>
-      {% endif %}
-      {% if block.uncovered and site.managed %}
-      <p>
-        <a class="button primary" href="/sites/{{ site.key }}?issue={{ block.block|urlencode }}"
-           data-dialog="issue-{{ block.block|replace('.', '-') }}">{{ ico('shield') }}Issue Certificate</a>
-      </p>
+        {% if block.missing_in_cert %}
+        <p class="bad small">{{ block.missing_in_cert|length }} of {{ block.names|length }} name(s) not covered:</p>
+        <div class="domains">
+          {% for name in block.missing_in_cert %}<span class="chip bad">{{ name }}</span>{% endfor %}
+        </div>
+        {% if site.managed %}
+          {% if block.shared_with %}
+          <p><span class="button primary disabled" aria-disabled="true"
+                   title="This certificate is shared with {{ block.shared_with|join(', ') }} — expanding it would re-issue for their names too. Give this block its own certificate first (move it to its own file).">{{ ico('shield') }}Expand Certificate</span></p>
+          {% else %}
+          <p><a class="button primary" href="/sites/{{ site.key }}?issue={{ block.block|urlencode }}"
+                data-dialog="issue-{{ block.block|replace('.', '-') }}"
+                title="Expand this block's certificate so it covers every name above.">{{ ico('shield') }}Expand Certificate</a></p>
+          {% endif %}
+        {% endif %}
+        {% else %}
+        {{ tag('covers every name', 'ok') }}
+        {% endif %}
       {% endif %}
     </section>
 
@@ -140,19 +159,19 @@
       <h3>Routes</h3>
       {% if block.routes %}
       <table class="tight routes">
-        <tr><th>location</th><th>→</th><th>kind</th></tr>
+        <tr><th>location</th><th>→</th></tr>
         {% for route in block.routes %}
         <tr>
           <td class="mono">{% if route.modifier %}<span class="muted">{{ route.modifier }}</span> {% endif %}{{ route.path }}</td>
-          <td class="mono wrap">{{ route.target or '—' }}</td>
-          <td class="muted small">{{ route.kind or '—' }}</td>
+          <td class="mono wrap">
+            <span class="maplink" title="{{ route.detail or route.target }}">{{ route.target or '—' }}</span>
+          </td>
         </tr>
         {% endfor %}
       </table>
       {% else %}
       <p class="muted small">no location block — nothing is routed from this server block</p>
       {% endif %}
-      <p class="muted small">upstream {{ block.upstream_host }}:{{ block.upstream_port }} · max body {{ block.max_body }}</p>
     </section>
 
     <footer>
@@ -165,9 +184,6 @@
       <a class="button ghost" href="/sites/{{ site.key }}?extract={{ block.block|urlencode }}"
          data-dialog="extract-{{ loop.index }}"
          title="Copy this block, byte for byte, into a managed file of its own and remove it from here. The new site gets its own certificate when it can.">{{ ico('arrow') }}Move To Its Own File</a>
-      {% for other in block.also_covered_by or [] %}
-      <span class="muted small" title="{{ other }} also lists these names, and no longer serves them — harmless, and nothing is removed.">also covered by {{ other }}</span>
-      {% endfor %}
     </footer>
   </article>
   {% endfor %}
@@ -371,3 +387,4 @@ sudo nginx -t && sudo systemctl reload nginx</pre>
 </dialog>
 {% endif %}
 {% endblock %}
+{% block scripts %}<script src="/static/js/shares.js"></script>{% endblock %}

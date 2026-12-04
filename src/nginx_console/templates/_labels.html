@@ -49,8 +49,7 @@
 {%- set hint = 'A warning derived from that host\'s own inventory.' -%}
 {%- if text.startswith('only on') -%}
   {%- set hint = 'This site exists on some hosts but not on others that are reporting: the file is missing there, so the two hosts serve different names. Fix it before adding domains.' -%}
-{%- elif text.endswith('not in cert') -%}
-  {%- set hint = 'Names in this file that the certificate it points at does not cover. Browsers will warn on those names.' -%}
+
 {%- elif text == 'cert file missing' -%}
   {%- set hint = 'A block points at a certificate path that does not exist on that host.' -%}
 {%- endif -%}

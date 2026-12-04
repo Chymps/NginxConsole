@@ -142,3 +142,62 @@ def test_a_certificate_that_still_covers_a_block_is_flagged_not_warned():
     ]}
     viewmodel._mark_shared_coverage(site, certs)
     assert site.managed_blocks[0]["also_covered_by"] == ["api2.planckly.com-0001"]
+
+# ------------------------------------------------ the block card's three facts
+
+def _view(blocks, hosts=("api01", "api02")):
+    from nginx_console import viewmodel
+
+    site = viewmodel.SiteView(key="planckly", label="planckly", file="planckly", managed=True,
+                              hosts=list(hosts))
+    site.managed_blocks = blocks
+    return site
+
+
+def test_seen_on_is_deduplicated():
+    """chat2 has two blocks with the same name (TLS + the http redirect), one per host."""
+    from nginx_console import viewmodel
+
+    site = _view([{"block": "chat2.planckly.com", "names": ["chat2.planckly.com"],
+                   "cert_name": "chat2.planckly.com", "has_cert": True,
+                   "seen_on": ["api01", "api01", "api02", "api02"]}])
+    viewmodel._mark_blocks(site, {"api01": [{"name": "chat2.planckly.com"}],
+                                  "api02": [{"name": "chat2.planckly.com"}]})
+    assert site.managed_blocks[0]["seen_on"] == ["api01", "api02"]
+
+
+def test_sharing_and_completeness_are_worked_out_per_block():
+    from nginx_console import viewmodel
+
+    site = _view([
+        {"block": "chat2.planckly.com", "names": ["chat2.planckly.com"],
+         "cert_name": "api2.planckly.com-0001", "has_cert": True,
+         "missing_in_cert": [], "seen_on": ["api01", "api02"]},
+        {"block": "captcha.planckly.com", "names": ["captcha.planckly.com"],
+         "cert_name": "api2.planckly.com-0001", "has_cert": True,
+         "missing_in_cert": ["captcha.planckly.com"], "seen_on": ["api01", "api02"]},
+        {"block": "alone.planckly.com", "names": ["alone.planckly.com"],
+         "cert_name": "alone.planckly.com", "has_cert": True,
+         "missing_in_cert": [], "seen_on": ["api01", "api02"]},
+    ])
+    certs = {host: [{"name": "api2.planckly.com-0001"}, {"name": "alone.planckly.com"}]
+             for host in ("api01", "api02")}
+    viewmodel._mark_blocks(site, certs)
+    chat2, captcha, alone = site.managed_blocks
+    assert chat2["shared_with"] == ["captcha.planckly.com"]
+    assert chat2["complete"] is True, "covered, present on both hosts — green outline"
+    assert captcha["shared_with"] == ["chat2.planckly.com"]
+    assert captcha["missing_in_cert"] == ["captcha.planckly.com"]
+    assert captcha["complete"] is False
+    assert alone["shared_with"] == [] and alone["complete"] is True
+
+
+def test_a_certificate_missing_on_a_host_is_not_complete():
+    from nginx_console import viewmodel
+
+    site = _view([{"block": "chat2.planckly.com", "names": ["chat2.planckly.com"],
+                   "cert_name": "chat2.planckly.com", "has_cert": True,
+                   "missing_in_cert": [], "seen_on": ["api01", "api02"]}])
+    viewmodel._mark_blocks(site, {"api01": [{"name": "chat2.planckly.com"}], "api02": []})
+    assert site.managed_blocks[0]["cert_present"] is False
+    assert site.managed_blocks[0]["complete"] is False

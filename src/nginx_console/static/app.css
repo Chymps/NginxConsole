@@ -387,3 +387,14 @@ pre.cmd { background: #0d0d0f; margin: 0 0 8px; max-height: 220px; }
 .diff .del { color: #ffa198; background: rgba(248, 81, 73, .14); }
 .diff .meta { color: var(--muted); }
 .diff .same { color: #c9ced6; }
+
+/* A block that is set up: a green outline, and nothing else shouting for attention. */
+.blockcard.perfect { border-color: rgba(63, 185, 80, .55); box-shadow: inset 0 0 0 1px rgba(63, 185, 80, .18); }
+/* Hovering the link icon highlights the blocks that share the certificate. */
+.blockcard.highlight { outline: 2px solid var(--accent); outline-offset: 2px; }
+.share-link { color: var(--accent); margin-left: 6px; cursor: help; vertical-align: -2px; }
+/* The proxied target: a dotted underline and the mapping from the file on hover. */
+.maplink { border-bottom: 1px dotted var(--line); cursor: help; }
+.maplink:hover { border-bottom-color: var(--accent); color: #eaf2ff; }
+.button.disabled, .button[aria-disabled="true"] { opacity: .5; cursor: not-allowed; }
+.chip.bad { border-color: rgba(248, 81, 73, .5); color: #ffa198; }

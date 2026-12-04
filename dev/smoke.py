@@ -165,7 +165,7 @@ def main() -> int:
             "a hand-written site must show that tag once, not again as an amber flag"
         assert "nginx-rename-site --apply" in home, "the rename dialog must carry the command"
         hand = show("GET /sites/planckly", client.get("/sites/planckly"))
-        assert "hand-written" in hand and 'class="blockcard"' in hand, \
+        assert "hand-written" in hand and 'class="blockcard' in hand, \
             "a hand-written site needs its block cards"
         assert 'data-dialog="add-names-1"' not in hand, \
             "a hand-written file must not offer edits"
@@ -433,7 +433,17 @@ def main() -> int:
 
         # lift the file's http-level directives first: the blocks use them, so they cannot move
         # with a block, and nginx will not accept a copy in the new file
-        site_page = show("GET /sites/planckly (shared directives)", client.get("/sites/planckly"))
+        site_page = show("GET /sites/planckly (block cards)", client.get("/sites/planckly"))
+        assert "on dev" in site_page and "dev, dev" not in site_page, \
+            "the hosts a block is on must be listed once each"
+        assert 'class="tag">shared certificate' not in site_page, \
+            "sharing is shown on the certificate, not in the block header"
+        assert "name(s) not covered" not in site_page, "the site header must not carry that flag"
+        assert 'class="blockcard perfect' in site_page, \
+            "a block whose certificate covers every name gets the green outline"
+        assert "<th>kind</th>" not in site_page, "the routes table lost its KIND column"
+        assert "upstream localhost:" not in site_page, "the dangling upstream line is back"
+        assert "maplink" in site_page, "a proxied target needs its mapping tooltip"
         assert "Shared directives" in site_page, "the site page must offer to lift them"
         assert "map $connection_upgrade" in site_page, "the panel must name what it would lift"
         lifted = client.post("/sites/planckly/lift-shared", data={"confirmed": "1", "totp": code()})

@@ -21,7 +21,7 @@ import pytest
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "tests" / "app" / "app_js.test.mjs"
 JS_DIR = ROOT / "src" / "nginx_console" / "static" / "js"
-MODULES = ["switcher.js", "joblog.js", "dialogs.js", "domains.js", "preview.js", "otp.js", "copy.js"]
+MODULES = ["switcher.js", "joblog.js", "dialogs.js", "domains.js", "preview.js", "otp.js", "copy.js", "shares.js"]
 
 
 def test_the_test_script_and_every_module_exist():

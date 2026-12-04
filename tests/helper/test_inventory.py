@@ -138,8 +138,12 @@ def test_a_managed_block_carries_its_routes(env):
     env.add_cert("plain.planckly.com", ["plain.planckly.com"])
     sites = sites_by_file(env)
     block = sites["plain"]["managed_info"]["blocks"][0]
-    assert block["routes"] == [{"modifier": "", "path": "/", "kind": "proxy_pass",
-                                "target": "http://127.0.0.1:8080"}]
+    assert len(block["routes"]) == 1
+    route = block["routes"][0]
+    assert (route["modifier"], route["path"], route["kind"], route["target"]) == \
+        ("", "/", "proxy_pass", "http://127.0.0.1:8080")
+    assert "proxy_pass http://127.0.0.1:8080;" in route["detail"], \
+        "the mapping itself is what the block card shows on hover"
 
 # ---------------------------------------------- a hand-written block in a managed file
 
