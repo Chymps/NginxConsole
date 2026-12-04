@@ -1031,3 +1031,32 @@ Also learned and documented: playwright installs into `.playwright/` and needs `
 the workspace on this machine, both of which the test sets up itself.
 
 Evidence: the walkthrough passes (21 s warm), 316 tests, `ruff` clean, the single-host smoke green.
+
+## Lifting the http-level directives, once (2026-12-04)
+
+Extraction refused any block that used its file's `log_format`/`map`, and that refused the very block
+the setup is for (`chat2`). New native verb `lift-shared SITE` moves those definitions out of the site
+file into `conf.d/nginx-console-shared.conf`.
+
+- **Safe because it is the same scope.** `log_format`, `map`, `geo` and `upstream` are http-level
+  wherever they sit; the conf.d file is included inside `http {}` (before the sites) by the host's
+  `nginx.conf`, so every site and block that used them keeps resolving them. Nothing is renamed,
+  reordered or re-rendered, and the block texts are untouched.
+- **One-time by construction.** After the move the directive exists exactly once, and the verb answers
+  `nothing_to_lift`. A duplicate could not be loaded anyway, and a definition that already exists
+  globally with *different* text is refused (`already_global`) rather than the tool picking one.
+- **The usual gate.** Both files are written, one `nginx -t`, one reload; a failed test restores both
+  and removes the conf.d file if it is new. It refuses (`include_missing`) when `nginx.conf` does not
+  include `conf.d/*.conf`, because the lifted directives would not be loaded.
+- The site page shows a "Shared directives" panel naming what the file defines, with a dialog that
+  explains the move; then review → Begin Process as for every other change.
+
+The E2E walkthrough now tells your story end to end: log in on both consoles, see the blocks (chat2
+flagged `custom config`), **lift** the directives, **extract chat2** — which now gets a certificate of
+its own because it shared api2's — land on the managed site, check the overview against both hosts, add
+`promocue2.planckly.com`, and watch the certificate expand to cover both names on both hosts. 27 s.
+
+Evidence: seven helper tests (moves both kinds, the split then succeeds, refuses without the include,
+`nothing_to_lift` on a second run, `already_global`, `nginx -t` rollback, dry run writes nothing), the
+sudoers replay covers the eighth verb, the smoke lifts on the dev host and then extracts, and the
+browser test above passes. 324 tests, `ruff` clean, smoke green.

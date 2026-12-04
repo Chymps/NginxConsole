@@ -27,6 +27,9 @@ FAILURE_STEP = {
     "site_exists": "prereqs",
     "block_not_found": "extract",
     "shared_definition": "extract",
+    "nothing_to_lift": "lift",
+    "include_missing": "lift",
+    "already_global": "lift",
     "site_missing": "extract",
     "certbot_failed": "cert",
     "lineage_conflict": "cert",
@@ -48,6 +51,7 @@ TITLES = {
     "test": "Test the configuration",
     "reload": "Reload nginx",
     "extract": "Move the block into its own file",
+    "lift": "Lift the shared directives into conf.d",
     "probe": "Probe every name on this host",
     "check": "Check what is already registered",
     "register": "Register with acme-dns",
@@ -263,6 +267,23 @@ def steps_for(row: dict, request: ChangeRequest, config: Config) -> list[dict]:
     error = (result.get("error") or {})
     code = (error or {}).get("code") or ""
 
+    if request.action == "lift-shared":
+        steps = [_lift(result)]
+        steps += [step for step in _after(result, context) if step["key"] != "probe"]
+        failed = FAILURE_STEP.get(code)
+        if failed:
+            seen = False
+            for step in steps:
+                if step["key"] == failed:
+                    step["state"] = "failed"
+                    seen = True
+                elif seen:
+                    step["state"] = "skipped"
+        if running:
+            for step in steps:
+                step["state"] = "pending"
+        return decorate(steps)
+
     if request.action == "extract-block":
         # The DNS step only exists when the block is getting a certificate of its own: with
         # `--keep-cert` nothing is issued, so there is nothing to check first.
@@ -312,3 +333,22 @@ def steps_for(row: dict, request: ChangeRequest, config: Config) -> list[dict]:
         for step in steps:
             step["state"] = "pending"
     return decorate(steps)
+
+def _lift(result: dict) -> dict:
+    """What moves into conf.d, and that it moves once."""
+    moved = result.get("moved") or []
+    target = (result.get("target_file") or {}).get("path") or ""
+    if moved:
+        summary = ("%d directive(s) move to %s, where nginx loads them once for every site."
+                   % (len(moved), target))
+    else:
+        summary = "The directives this file defines are already at http level."
+    return _step(
+        "lift",
+        state="done" if result.get("applied") else ("pending" if not result else "done"),
+        summary=summary,
+        rows=[(item["kind"], item["name"]) for item in moved],
+        body=(result.get("target_file") or {}).get("diff") or "",
+        note="A pure move: same http scope, one definition, so every block that used them keeps "
+             "working. This is a one-time act per directive.",
+        lines=[])

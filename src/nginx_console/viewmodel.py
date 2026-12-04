@@ -58,6 +58,8 @@ class SiteView:
     cert_name: str | None = None
     cert_owned: bool = True
     missing_in_cert: list[str] = field(default_factory=list)
+    # http-level directives this file defines (log_format, map …): they block a split until lifted
+    shared: list[dict] = field(default_factory=list)
     managed_blocks: list[dict] = field(default_factory=list)
     legacy_suffix: bool = False
     rename_to: str = ""
@@ -186,6 +188,9 @@ def build(snapshots: dict[str, dict], config: Config, cards: list[dict],
                       max_body=server.get("max_body"))
                 for server in row.get("servers", [])
             ]
+            for item in row.get("shared") or []:
+                if item not in site.shared:
+                    site.shared.append(item)
             if info:
                 site.upstream = ("%s:%s" % (info.get("upstream_host"), info.get("upstream_port"))
                                  if info.get("upstream_port") else site.upstream)

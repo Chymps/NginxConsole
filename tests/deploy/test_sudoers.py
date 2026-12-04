@@ -83,9 +83,10 @@ def test_nothing_else_is_permitted():
         ("add-names", "*"),
         ("issue-cert", "*"),
         ("extract-block", "*"),
+        ("lift-shared", "*"),
         ("register", "*"),
         ("inventory", "--json"),
-    }, "deploy/sudoers allows more or less than the seven subcommands the code can emit"
+    }, "deploy/sudoers allows more or less than the eight subcommands the code can emit"
 
 
 def test_destructive_and_human_commands_are_unreachable():

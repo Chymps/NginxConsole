@@ -1698,6 +1698,184 @@ def _retarget_cert(text: str, ctx: Context, cert_name: str) -> str:
     return "".join(out)
 
 
+# ------------------------------------------------------------------ lift shared directives
+#
+# `log_format`, `map`, `geo` and `upstream` are http-level: a site file may define them at the top,
+# and blocks in that file use them. They are not part of any block, so a block cannot carry them into
+# a file of its own — and copying them would duplicate the definition, which nginx refuses. The way
+# out is to move each one, once, into an http-level file the console owns, which is where they belong.
+
+HTTP_DEFINITIONS = (
+    ("log_format", re.compile(r"(?m)^log_format\s+(\S+)")),
+    ("map", re.compile(r"(?m)^map\s+\S+\s+(\$\w+)")),
+    ("geo", re.compile(r"(?m)^geo\s+\S+\s+(\$\w+)")),
+    ("upstream", re.compile(r"(?m)^upstream\s+(\S+)")),
+)
+
+SHARED_FILE = "nginx-console-shared.conf"
+
+
+def top_level_definitions(raw: str) -> list[dict]:
+    """Every http-level definition at brace depth 0, with its exact text.
+
+    A directive ends at the `;` that closes it (log_format) or at the `}` that closes its block
+    (map, geo, upstream). Comments directly above it are not carried: they belong to the file's
+    layout, and the console's own file says where the definition came from.
+    """
+    out: list[dict] = []
+    depth = 0
+    lines = raw.splitlines(keepends=True)
+    offset = 0
+    current: dict | None = None
+    for line in lines:
+        starts = [name for name, pattern in HTTP_DEFINITIONS
+                  if pattern.match(line) and depth == 0]
+        if current is None and starts:
+            kind = starts[0]
+            pattern = dict(HTTP_DEFINITIONS)[kind]
+            found = pattern.match(line)
+            current = {"kind": kind, "name": found.group(1), "start": offset,
+                       "end": None, "text": ""}
+            depth = 0
+        if current is not None:
+            depth += line.count("{") - line.count("}")
+            if (current["kind"] == "log_format" and ";" in line) or \
+                    (current["kind"] != "log_format" and depth <= 0 and "}" in line):
+                current["end"] = offset + len(line)
+                current["text"] = raw[current["start"]:current["end"]]
+                out.append(current)
+                current = None
+                depth = 0
+        offset += len(line)
+    return out
+
+
+def shared_target(ctx: Context) -> str:
+    return os.path.join(ctx.nginx_dir, "conf.d", SHARED_FILE)
+
+
+def _global_definitions(ctx: Context) -> dict[str, str]:
+    """Definitions already at http level: kind+name -> the text that defines them."""
+    found: dict[str, str] = {}
+    for entry in top_level_definitions(_global_config_text(ctx)):
+        found["%s %s" % (entry["kind"], entry["name"])] = entry["text"]
+    return found
+
+
+def action_lift_shared(ctx: Context, args: argparse.Namespace, log: Log) -> dict:
+    site = find_any_site(ctx, args.site)
+    definitions = top_level_definitions(site.raw)
+    result: dict = {
+        "schema": SCHEMA, "ok": True, "error": None, "action": "lift-shared",
+        "dry_run": bool(getattr(args, "dry_run", False)), "applied": False,
+        "site": site.primary, "target": shared_target(ctx), "moved": [],
+        "vhost": {"path": site.path, "action": "update", "diff": ""},
+        "target_file": {"path": shared_target(ctx), "action": "update", "diff": ""},
+        "warnings": [], "nginx_test": None, "reload": None, "archived": None,
+    }
+    if not definitions:
+        raise Fail(EXIT_USAGE, "nothing_to_lift",
+                   "%s defines no http-level directives a block could be using" % site.path)
+    if not _http_config_included(ctx):
+        raise Fail(EXIT_CONFLICT, "include_missing",
+                   "%s does not include conf.d/*.conf inside http {} — add that include first, or "
+                   "the lifted directives would not be loaded" % os.path.join(ctx.nginx_dir,
+                                                                             "nginx.conf"))
+    target = shared_target(ctx)
+    existing = ""
+    if os.path.isfile(target):
+        with open(target, "r", encoding="utf-8", errors="replace") as handle:
+            existing = handle.read()
+    global_defs = _global_definitions(ctx)
+    moved = []
+    for entry in definitions:
+        key = "%s %s" % (entry["kind"], entry["name"])
+        if key in global_defs and global_defs[key] != entry["text"]:
+            raise Fail(EXIT_CONFLICT, "already_global",
+                       "%s is already defined at http level with different text — resolve the two "
+                       "by hand rather than letting the tool pick one" % key)
+        if key not in global_defs:
+            moved.append(entry)
+    result["moved"] = [{"kind": e["kind"], "name": e["name"]} for e in moved]
+    if not moved:
+        log("every directive this file defines is already at http level")
+        result["applied"] = True
+        return result
+
+    header = (MARKER + "\n# site: (shared)\n"
+              "# http-level directives lifted out of site files by `nginx-add-proxy lift-shared`.\n"
+              "# They live here, once, instead of at the top of one site file.\n")
+    body = existing.rstrip("\n") if existing else header.rstrip("\n")
+    for entry in moved:
+        body += "\n\n# from %s\n%s" % (os.path.basename(site.path), entry["text"].rstrip("\n"))
+    new_target = body + "\n"
+
+    keep: list[dict] = []
+    new_site = ""
+    cursor = 0
+    for entry in definitions:
+        new_site += site.raw[cursor:entry["start"]]
+        cursor = entry["end"]
+        if entry not in moved:
+            keep.append(entry)
+            new_site += entry["text"]
+    new_site += site.raw[cursor:]
+    new_site = re.sub(r"\n{3,}", "\n\n", new_site)
+
+    result["vhost"]["diff"] = unified_diff(site.raw, new_site, site.path)
+    result["target_file"]["diff"] = unified_diff(existing, new_target, target)
+    if result["dry_run"]:
+        log("would lift %d definition(s) from %s into %s" % (len(moved), site.path, target))
+        return result
+
+    backup_dir = os.path.join(ctx.archive_dir, "lift-%s" % _stamp())
+    os.makedirs(backup_dir, exist_ok=True)
+    shutil.copy2(site.path, os.path.join(backup_dir, os.path.basename(site.path)))
+    if os.path.isfile(target):
+        shutil.copy2(target, os.path.join(backup_dir, SHARED_FILE))
+    result["archived"] = backup_dir
+
+    write_atomic(target, new_target)
+    try:
+        write_atomic(site.path, new_site)
+    except BaseException:
+        write_atomic(site.path, site.raw)
+        raise
+
+    test = nginx_test(ctx)
+    result["nginx_test"] = test
+    if not test["ok"]:
+        write_atomic(site.path, site.raw)
+        if os.path.isfile(os.path.join(backup_dir, SHARED_FILE)):
+            shutil.copy2(os.path.join(backup_dir, SHARED_FILE), target)
+        else:
+            os.unlink(target)
+        raise Fail(EXIT_NGINX_TEST, "nginx_test_failed",
+                   "nginx -t rejected the lifted config; both files were restored: %s"
+                   % test["output"], data=result)
+
+    loaded = reload_nginx(ctx)
+    result["reload"] = loaded
+    if not loaded["ok"]:
+        raise Fail(EXIT_RELOAD, "reload_failed",
+                   "the config is valid but reloading nginx failed: %s" % loaded["output"],
+                   data=result)
+    result["applied"] = True
+    log("lifted %s into %s" % (", ".join("%s %s" % (e["kind"], e["name"]) for e in moved), target))
+    return result
+
+
+def _http_config_included(ctx: Context) -> bool:
+    """True when nginx.conf includes conf.d/*.conf inside http {}."""
+    conf = os.path.join(ctx.nginx_dir, "nginx.conf")
+    if not os.path.isfile(conf):
+        return False
+    with open(conf, "r", encoding="utf-8", errors="replace") as handle:
+        text = handle.read()
+    # `[^;]*`, not `\S*`: an absolute path may contain spaces ("C:/Work/Zong Infra/nginx/conf.d").
+    return bool(re.search(r"(?m)^\s*include\s+[^;]*conf\.d/\*\.conf\s*;", text))
+
+
 def _global_config_text(ctx: Context) -> str:
     """The http-level config a moved block can still rely on: nginx.conf and conf.d/*.conf."""
     texts = []
@@ -1947,6 +2125,9 @@ def _site_payload(site: Site) -> dict:
         "raw_bytes": len(body.encode("utf-8", "replace")),
         "raw_truncated": len(body.encode("utf-8", "replace")) > MAX_RAW_BYTES,
         "managed_info": None,
+        # http-level directives defined in this file: the ones that block a split until lifted
+        "shared": [{"kind": entry["kind"], "name": entry["name"]}
+                   for entry in top_level_definitions(body)],
         # Every block, for a hand-written file too: it is how the console can offer to move one
         # into a file of its own (which is also how a hand-written file becomes managed).
         "block_list": [
@@ -2093,6 +2274,12 @@ def build_parser() -> argparse.ArgumentParser:
     iss.add_argument("--block", required=True, help="which server block")
     iss.add_argument("--dry-run", action="store_true")
     iss.add_argument("--json", action="store_true")
+
+    lift = sub.add_parser("lift-shared",
+                          help="move a site file's http-level directives into conf.d")
+    lift.add_argument("site")
+    lift.add_argument("--dry-run", action="store_true")
+    lift.add_argument("--json", action="store_true")
 
     ext = sub.add_parser("extract-block",
                          help="move one server block into a managed site file of its own")
@@ -2258,6 +2445,9 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "extract-block":
             with Lock(ctx.lock_file):
                 result = action_extract_block(ctx, args, log)
+        elif args.command == "lift-shared":
+            with Lock(ctx.lock_file):
+                result = action_lift_shared(ctx, args, log)
         elif args.command == "register":
             with Lock(ctx.lock_file):
                 result = action_register(ctx, args, log)

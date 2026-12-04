@@ -101,9 +101,15 @@ BULK_NAMES = ["bulk.planckly.com"] + ["n%02d.bulk.planckly.com" % i for i in ran
 def build_fake_root() -> None:
     nginx = FAKE / "nginx"
     le = FAKE / "letsencrypt"
-    for path in (nginx / "sites-available", nginx / "sites-enabled", le / "live", le / "renewal",
-                 le / "acme-dns", FAKE / "archive"):
+    for path in (nginx / "sites-available", nginx / "sites-enabled", nginx / "conf.d",
+                 le / "live", le / "renewal", le / "acme-dns", FAKE / "archive"):
         path.mkdir(parents=True, exist_ok=True)
+    # A real host's nginx.conf includes conf.d/*.conf inside http {}, before the sites: that is where
+    # `lift-shared` puts http-level directives, so the harness has to have one too.
+    (nginx / "nginx.conf").write_text(
+        "events {}\nhttp {\n    include %s;\n    include %s;\n}\n" % (
+            (nginx / "conf.d" / "*.conf").as_posix(),
+            (nginx / "sites-enabled" / "*").as_posix()), encoding="utf-8")
 
     (nginx / "sites-available" / "planckly").write_text(
         PLANCKLY.replace("/etc/letsencrypt", str(le)), encoding="utf-8")

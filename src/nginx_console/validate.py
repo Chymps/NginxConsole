@@ -124,7 +124,7 @@ def check_body(value: str) -> str:
 
 @dataclass(frozen=True)
 class ChangeRequest:
-    action: str   # add | add-block | add-names | issue-cert | extract-block | register | register-adopt
+    action: str   # add | add-block | add-names | issue-cert | extract-block | lift-shared
     names: list[str]
     upstream_host: str | None = None
     port: int | None = None
@@ -140,6 +140,8 @@ class ChangeRequest:
         if self.action == "extract-block":
             payload.update({"site": self.site, "block": self.block,
                             "keep_cert": bool(getattr(self, "keep_cert", False))})
+        if self.action == "lift-shared":
+            payload["site"] = self.site
         if self.action in ("add", "add-block"):
             payload.update({"upstream_host": self.upstream_host, "port": self.port,
                             "max_body": self.max_body})
@@ -264,6 +266,8 @@ def helper_argv(request: ChangeRequest, helper: str, *, dry_run: bool) -> list[s
         argv = cmd + ["extract-block", str(request.site), str(request.block)]
         if getattr(request, "keep_cert", False):
             argv += ["--keep-cert"]
+    elif request.action == "lift-shared":
+        argv = cmd + ["lift-shared", str(request.site)]
     else:
         raise Invalid("action", "unknown action %r" % request.action)
     if dry_run:
@@ -283,3 +287,7 @@ def build_extract_block(site: str, block: str, keep_cert: bool, config: Config) 
         raise Invalid("block", "invalid block name: %r" % block)
     return ChangeRequest(action="extract-block", names=[], site=check_site(site), block=text,
                          keep_cert=bool(keep_cert))
+
+def build_lift_shared(site: str, config: Config) -> ChangeRequest:
+    """Move the http-level directives a site file defines into conf.d, once."""
+    return ChangeRequest(action="lift-shared", names=[], site=check_site(site))

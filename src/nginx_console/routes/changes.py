@@ -20,6 +20,7 @@ from ..validate import (
     build_add_names,
     build_extract_block,
     build_issue_cert,
+    build_lift_shared,
     helper_argv,
 )
 
@@ -54,6 +55,8 @@ def _summary(change: ChangeRequest) -> str:
         return "Move block %s out of %s into a file of its own%s" % (
             change.block, change.site,
             ", keeping the certificate it shares" if getattr(change, "keep_cert", False) else "")
+    if change.action == "lift-shared":
+        return "Lift the http-level directives out of %s into conf.d" % change.site
     return "Issue the certificate that block %s of %s needs" % (change.block, change.site)
 
 
@@ -71,8 +74,8 @@ async def _confirm(request: Request, config: Config, change: ChangeRequest, form
                          "output": "", "id": "plan"}, change, config)
         for host in hosts
     }
-    if change.action == "extract-block":
-        # The two files are computed by the helper from the file it is about to change; rendering
+    if change.action in ("extract-block", "lift-shared"):
+        # The files are computed by the helper from the file it is about to change; rendering
         # them here would be a second implementation. The steps after the dry run show both diffs.
         preview = {"text": "", "kind": "none", "path": "", "diff": "",
                    "note": "The new file and the old file's diff appear on the run page: the dry run "
@@ -202,6 +205,25 @@ async def site_issue_cert_submit(request: Request, site: str, block: str):
         change = build_issue_cert(site, block, config)
     except Invalid as bad:
         return await render_site(request, site, open_issue=block, block_error=bad.message,
+                                 status_code=422)
+    if form.get("confirmed") != "1":
+        return await _confirm(request, config, change, form, cancel="/sites/%s" % site)
+    principal = auth.require_user(request)
+    await auth.require_stepup(request, principal, form.get("totp"))
+    return await _start_run(request, change, _selected_hosts(form, config))
+
+
+@router.post("/sites/{site}/lift-shared")
+async def site_lift_shared_submit(request: Request, site: str):
+    """Review, then start the chain that lifts this file's http-level directives into conf.d."""
+    auth.require_user(request)
+    config: Config = request.app.state.config
+    form = await request.form()
+    try:
+        change = build_lift_shared(site, config)
+    except Invalid as bad:
+        from .browse import render_site
+        return await render_site(request, site, open_lift=True, lift_error=bad.message,
                                  status_code=422)
     if form.get("confirmed") != "1":
         return await _confirm(request, config, change, form, cancel="/sites/%s" % site)
@@ -400,7 +422,7 @@ async def change_page(request: Request, group: str):
 
 def _site_key(change: ChangeRequest) -> str:
     """The site page this change belongs to, for the redirect once it finishes."""
-    if change.action in ("add-block", "add-names", "issue-cert"):
+    if change.action in ("add-block", "add-names", "issue-cert", "lift-shared"):
         return change.site or ""
     if change.action == "add" and change.names:
         return change.names[0]

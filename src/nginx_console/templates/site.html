@@ -43,6 +43,47 @@
   {% endif %}
 </section>
 
+{% if site.shared %}
+<section class="panel">
+  <div class="panel-head"><h2>Shared directives</h2>
+    <span class="muted small">{{ site.shared|length }} defined in this file</span></div>
+  <p class="muted small">
+    This file defines http-level directives its blocks use:
+    {% for item in site.shared %}<span class="chip mono">{{ item.kind }} {{ item.name }}</span>{% endfor %}
+    They are not part of any block, so a block that uses one cannot move into a file of its own —
+    and copying them would duplicate them, which nginx refuses. Lifting moves each one, once, into
+    <span class="mono">conf.d/nginx-console-shared.conf</span>, where nginx loads it inside
+    <span class="mono">http {}</span> for every site.
+  </p>
+  {% if lift_error %}<p class="bad">{{ lift_error }}</p>{% endif %}
+  <p><a class="button primary" href="/sites/{{ site.key }}?lift=1" data-dialog="lift-shared"
+        title="A pure move inside http {}: same scope, one definition, one reload, both files rolled back if nginx -t fails">{{ ico('arrow') }}Lift Them To conf.d</a></p>
+</section>
+<dialog id="lift-shared"{{ ' open' if open_lift }}>
+  <form method="post" action="/sites/{{ site.key }}/lift-shared">
+    <div class="dialog-head">
+      <h2>Lift the shared directives</h2>
+      <button type="button" class="dialog-x" data-close aria-label="close">×</button>
+    </div>
+    <div class="dialog-body">
+      {% if lift_error %}<p class="bad">{{ lift_error }}</p>{% endif %}
+      <p>{% for item in site.shared %}<span class="chip mono">{{ item.kind }} {{ item.name }}</span> {% endfor %}
+        move from <span class="mono">{{ site.file }}</span> into
+        <span class="mono">conf.d/nginx-console-shared.conf</span>, and the blocks that use them are
+        left exactly as they are.</p>
+      <p class="muted small">This is a pure move inside one scope — they are http-level either way, so
+        nothing changes for any site. Both files are written before a single <span class="mono">nginx -t</span>
+        and one reload; a failed test puts both back. It is <strong>one-time</strong>: after this the
+        directive exists once, for everyone, and the block can be moved into its own file.</p>
+    </div>
+    <div class="dialog-foot">
+      <button type="button" class="button ghost" data-close>{{ ico('x') }}Cancel</button>
+      <button class="button primary">{{ ico('arrow') }}Review And Lift</button>
+    </div>
+  </form>
+</dialog>
+{% endif %}
+
 <div class="panel-head blocks-head">
   <h2>Blocks</h2>
   {% if site.managed %}

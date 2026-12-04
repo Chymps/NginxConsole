@@ -17,7 +17,7 @@ that lands on either host is rendered from both hosts' snapshots.
 | `/etc/nginx-console/config.json` | non-secret configuration; `host_id` differs per host |
 | `/etc/nginx-console/secret.key` | Fernet key for the TOTP secrets in the database. **Identical on both hosts**; losing it makes every TOTP secret unreadable |
 | `/etc/nginx-console/database_url` | `postgresql://…?sslmode=require`, 0600 root. Never in the repo, never echoed by any command |
-| `/etc/sudoers.d/nginx-console` | the seven helper commands the service user may run as root |
+| `/etc/sudoers.d/nginx-console` | the eight helper commands the service user may run as root |
 | `/etc/systemd/system/nginx-console.service` | the console service |
 | `/etc/systemd/system/nginx-console-backup.service` | the backup job (oneshot) |
 | `/etc/systemd/system/nginx-console-backup.timer` | runs the backup job daily at 03:10 |
@@ -60,6 +60,7 @@ needs to write the nginx and certificate trees and run certbot.
     nginx-add-proxy add-names *    add names to an existing block, expanding its certificate
     nginx-add-proxy issue-cert *   issue a certificate for names that exist without coverage
     nginx-add-proxy extract-block * move one server block into its own managed file
+    nginx-add-proxy lift-shared *   move a file's http-level directives into conf.d (once)
     nginx-add-proxy register *     register names with acme-dns; prints the CNAME to create
                               (--share / --adopt: move one registration between hosts)
     nginx-add-proxy inventory --json   the read path; also reports nginx -t
@@ -68,7 +69,7 @@ needs to write the nginx and certificate trees and run certbot.
 CLI, run as root from a shell with `nginx-add-proxy-legacy`. `register` is the console's own,
 narrower version of `prepare`: it writes only `registrations.json` (atomically, 0600, with a
 backup), never touches nginx, never issues a certificate and never reloads. Every helper run is
-journaled in the `jobs` table, and the console can only ask for the seven commands above.
+journaled in the `jobs` table, and the console can only ask for the eight commands above.
 
 ## Backups
 

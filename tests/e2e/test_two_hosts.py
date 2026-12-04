@@ -44,7 +44,7 @@ CONSOLES = {"api01": "http://127.0.0.1:9101", "api02": "http://127.0.0.1:9102"}
 SECRET = "JBSWY3DPEHPK3PXP"
 USER, PASSWORD = "admin", "dev-password-123"
 SITE = "planckly"
-NEW_SITE = "promocue.planckly.com"
+NEW_SITE = "chat2.planckly.com"
 ADDED = "promocue2.planckly.com"
 TIMEOUT = 120_000
 
@@ -140,7 +140,20 @@ def test_two_hosts_walkthrough():
         expect(custom_card.get_by_text("custom config")).to_be_visible()
         print("   six blocks listed; chat2 is flagged as more than the simple proxy")
 
-        print("\n== extract promocue into its own file")
+        print("\n== lift the file's http-level directives into conf.d")
+        expect(page.get_by_role("heading", name="Shared directives")).to_be_visible()
+        page.get_by_role("link", name="Lift Them To conf.d").click()
+        dialog = page.locator("dialog[open]")
+        expect(dialog).to_be_visible()
+        dialog.get_by_role("button", name="Review And Lift").click()
+        expect(page.locator("h1")).to_have_text("Review and begin")
+        expect(page.locator(".page-head .sub")).to_contain_text("Lift the http-level directives")
+        begin(page)
+        finish_chain(page, "/sites/%s" % SITE)
+        expect(page.get_by_role("heading", name="Shared directives")).to_have_count(0)
+        print("   the map/log_format now live once, in conf.d, and the file no longer defines them")
+
+        print("\n== extract chat2 into its own file, with a certificate of its own")
         target_card = page.locator(".blockcard", has=page.locator('.blockname', has_text=NEW_SITE))
         target_card.get_by_role("link", name="Move To Its Own File").click()
         dialog = page.locator("dialog[open]")
@@ -152,6 +165,8 @@ def test_two_hosts_walkthrough():
         expect(page.locator(".page-head .sub")).to_contain_text("Move block %s" % NEW_SITE)
         expect(page.get_by_text("Move the block into its own file").first).to_be_visible()
         begin(page)
+        print("   the chain stops on the DNS step: chat2 had no acme-dns registration of its own")
+        page.get_by_role("button", name=re.compile("Register 1 name for me")).click()
         finish_chain(page, "/sites/%s" % NEW_SITE)
         expect(page.locator("h1")).to_contain_text(NEW_SITE)
         expect(page.get_by_text("managed", exact=False).first).to_be_visible()
@@ -171,8 +186,9 @@ def test_two_hosts_walkthrough():
         page.goto(base + "/sites/%s" % NEW_SITE)
         card = page.locator(".blockcard", has=page.locator('.blockname', has_text=NEW_SITE))
         expect(card).to_contain_text("on api01, api02")
-        expect(card).to_contain_text("proxy_pass")
-        expect(card).to_contain_text("localhost:8080")
+        expect(card).to_contain_text("localhost:8091")
+        expect(card).to_contain_text("custom config"), \
+            "the hand-written body must survive the move"
         # What stays behind in the old file is certbot's `listen 80` redirect block: same name, no
         # certificate. It keeps working (and keeps the redirect), so the move leaves it alone.
         page.goto(base + "/sites/%s" % SITE)

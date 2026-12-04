@@ -40,7 +40,7 @@ Non-goals (v1)
 | Dependencies on hosts | pre-built wheels vendored into `/opt/nginx-console/vendor`; no pip, venv or compiler on hosts | `/home/nginxadmin/.nvm` (~150 MB) |
 | Helper | `nginx-add-proxy` ported to **one stdlib-only Python file**; adds multi-name, `add-names`, `inventory`, `--json` | bash script |
 | Reads | via helper `inventory --json` (root, sudo) | `setfacl` on `/etc/nginx` and `/etc/letsencrypt` (also exposed `privkey*.pem`) |
-| Sudoers | one binary, seven fixed patterns | three binaries |
+| Sudoers | one binary, eight fixed patterns | three binaries |
 | Reload button | removed; `add`/`add-names` already test and reload with rollback | `POST /api/nginx/reload` |
 | Roles | `operator`, `admin` (no `viewer`) | viewer / operator / admin |
 | Health endpoints | none; the static `/healthz` in both vhosts is never touched | a DB-status `/healthz` route and an "add liveness to monitoring" task |
@@ -224,6 +224,7 @@ The helper is the privileged seam, so it is the most carefully specified part.
 | `add-block SITE NAME PORT [--alias NAME]... [--host ADDR] [--max-body SIZE] [--dry-run] [--json]` | Another server block **inside an existing managed file**, with its own certificate lineage. Existing blocks keep their exact text. |
 | `add-names SITE [--block BLOCK] NAME [NAME]... [--dry-run] [--json]` | Adds names to one block and expands **that block's** certificate. `--block` is required once a file holds more than one block. |
 | `issue-cert SITE --block BLOCK [--dry-run] [--json]` | Issue the certificate a block's existing names need, without touching the vhost. |
+| `lift-shared SITE [--dry-run] [--json]` | **Moves http-level definitions**: takes `log_format`/`map`/`geo`/`upstream` out of a site file and appends them, once, to `conf.d/nginx-console-shared.conf`. Same http scope either way, so nothing changes for any site; both files gated by one `nginx -t` and one reload, rolled back on failure. It is what makes a block that uses them extractable (§6.11). |
 | `extract-block SITE BLOCK [--dry-run] [--keep-cert] [--json]` | **Moves one block**: writes it byte for byte into a managed file of its own and removes it from the old one, with one `nginx -t` gate and one reload, rolling both files back on failure. Issues a certificate for the moved block when it was sharing one (§6.10). |`n| `register NAME [NAME]... [--dry-run] [--json] [--share] [--adopt]` | **Additive**: register names with acme-dns and return the CNAME target to create. Writes only `registrations.json` (atomic, 0600, one backup); no nginx write, no certificate, no reload. `--share` adds the credentials to the JSON for the console to copy to the other host; `--adopt` writes the registrations read from **stdin**, which is how the second host gets the same account without a second API call or a password in argv. |
 | `inventory --json` | Read-only snapshot of nginx, certs, sites (§5.8). |
 | `test [--json]` | `nginx -t`, for a human; not reachable from the console (§4). |
@@ -851,3 +852,26 @@ become managed the same way. `extract-block SITE BLOCK [--dry-run] [--keep-cert]
   valid and enabled. Deleting a file is still a CLI act, never the console's.
 - A name served by another *file* is refused (`name_in_use`); the same name twice inside one file is
   fine, because certbot already writes a `listen 80` redirect block beside every TLS block.
+
+### 6.11 Lifting a file's http-level directives
+
+`log_format`, `map`, `geo` and `upstream` are **http-level**: a site file may define them at the top
+and its blocks use them. They are not part of any block, so a block cannot carry them into a file of
+its own — and copying them would duplicate the definition, which nginx refuses (`unknown log format`,
+or a duplicate-name error). `lift-shared SITE` moves each one, **once**, into
+`/etc/nginx/conf.d/nginx-console-shared.conf`, which the host's `nginx.conf` already includes inside
+`http {}` before the sites.
+
+- **Safe because it is the same scope.** The directive is http-level in both places, so every site and
+  block that used it keeps resolving it; nothing is renamed, reordered or re-rendered, and the block
+  texts are untouched.
+- **One-time, by construction.** After the move the directive exists exactly once, in conf.d; the
+  verb then answers `nothing_to_lift`. A second copy cannot appear without nginx rejecting the config,
+  and a definition that already exists globally with *different* text is refused (`already_global`)
+  instead of the tool picking one.
+- **The same gate as everything else.** The site file and the conf.d file are both written, then one
+  `nginx -t`, then one reload; a failed test restores both files and removes the conf.d file if it did
+  not exist. It refuses outright (`include_missing`) when `nginx.conf` does not include `conf.d/*.conf`,
+  because the lifted directives would simply not be loaded.
+- The console offers it from the site page: a panel names the directives the file defines and a
+  dialog explains the move, then the usual review → Begin Process chain.

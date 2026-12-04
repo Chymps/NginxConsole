@@ -260,6 +260,11 @@ def env(tmp_path):
     os.makedirs(os.path.join(base.nginx, "sites-available"), exist_ok=True)
     os.makedirs(os.path.join(base.nginx, "sites-enabled"), exist_ok=True)
     os.makedirs(os.path.join(base.nginx, "streams-enabled"), exist_ok=True)
+    os.makedirs(os.path.join(base.nginx, "conf.d"), exist_ok=True)
+    # A real nginx.conf includes conf.d/*.conf inside http {}, which is where lifted directives go.
+    with open(os.path.join(base.nginx, "nginx.conf"), "w", encoding="utf-8", newline="\n") as conf:
+        conf.write("events {}\nhttp {\n    include conf.d/*.conf;\n"
+                   "    include sites-enabled/*;\n}\n")
     os.makedirs(os.path.join(base.le, "live"), exist_ok=True)
     os.makedirs(os.path.join(base.le, "renewal"), exist_ok=True)
     os.makedirs(base.archive, exist_ok=True)

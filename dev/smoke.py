@@ -255,8 +255,9 @@ def main() -> int:
                 time.sleep(1)
                 page = client.get("/changes/%s" % group_id).text
                 if want in page:
-                    break
-            return page
+                    return page
+            print(page[:1500].encode("ascii", "replace").decode())
+            raise AssertionError("the run page never said %r" % want)
 
         form = {"names": "%s\n%s" % (NEW_SITE, EXTRA_NAME), "upstream_host": "localhost",
                 "port": "8080", "max_body": "64m"}
@@ -430,6 +431,27 @@ def main() -> int:
             "a newer block must come before an older one"
         print("    add-names ran through the one-click chain; domains are newest first")
 
+        # lift the file's http-level directives first: the blocks use them, so they cannot move
+        # with a block, and nginx will not accept a copy in the new file
+        site_page = show("GET /sites/planckly (shared directives)", client.get("/sites/planckly"))
+        assert "Shared directives" in site_page, "the site page must offer to lift them"
+        assert "map $connection_upgrade" in site_page, "the panel must name what it would lift"
+        lifted = client.post("/sites/planckly/lift-shared", data={"confirmed": "1", "totp": code()})
+        show("POST lift-shared", lifted, expect=303)
+        lift_group = lifted.headers["location"].rsplit("/", 1)[-1]
+        lift_page = wait_for_run(lift_group, want="followed automatically", tries=40)
+        assert "Lift the shared directives" in lift_page, "the plan must name the step"
+        shared_conf = FAKE / "nginx" / "conf.d" / "nginx-console-shared.conf"
+        assert shared_conf.exists(), "the directives were not lifted"
+        shared_text = shared_conf.read_text(encoding="utf-8")
+        assert "map $http_upgrade $connection_upgrade {" in shared_text
+        planckly_text = (FAKE / "nginx" / "sites-available" / "planckly").read_text(encoding="utf-8")
+        assert "map $http_upgrade" not in planckly_text, "it must leave the site file"
+        assert "proxy_set_header Connection $connection_upgrade;" in planckly_text, \
+            "the block keeps using it — that is the point of lifting"
+        assert "server {" in planckly_text, "the blocks must be left alone"
+        print("    lifted the map into conf.d once; the blocks were untouched")
+
         # extract a block out of the hand-written `planckly` file: it must move byte for byte,
         # become managed, and leave the old file valid
         site_page = show("GET /sites/planckly", client.get("/sites/planckly"))
@@ -459,7 +481,7 @@ def main() -> int:
         old_text = old_file.read_text(encoding="utf-8")
         assert "loyalty.game.planckly.com" not in old_text, "the block must leave the old file"
         assert "nginx.planckly.com" in old_text, "the other block must stay"
-        assert "map $http_upgrade" in old_text, "and so must everything above the blocks"
+        assert "location /" in old_text, "and so must everything that belongs to the other block"
         print("    extracted loyalty.game.planckly.com into a managed file of its own")
 
         response = client.post("/logout")
