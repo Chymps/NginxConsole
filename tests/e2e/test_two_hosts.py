@@ -141,7 +141,15 @@ def test_two_hosts_walkthrough():
         # chat2 shares api2.planckly.com-0001, which does not cover chat2 — and a shared certificate
         # must not be expanded from a block that does not own it.
         expect(custom_card.locator(".share-link")).to_be_visible()
-        expect(custom_card.get_by_text("not covered")).to_be_visible()
+        # the block's own domain carries the open lock: the certificate it points at misses it
+        expect(custom_card.locator(".chip.bad .ico")).to_be_visible()
+        expect(custom_card.get_by_text("doesn't cover this block")).to_be_visible()
+        # a covered name carries the shield
+        expect(page.locator(".blockcard", has=page.locator('.blockname', has_text="promocue.planckly.com"))
+               .locator(".chip.ok .ico")).to_be_visible()
+        # no Configuration card, and no "N of M name(s) not covered" line
+        expect(page.get_by_text("Configuration")).to_have_count(0)
+        expect(page.get_by_text("name(s) not covered")).to_have_count(0)
         expand = custom_card.get_by_text("Expand Certificate")
         expect(expand).to_be_visible()
         expect(expand).to_have_attribute("aria-disabled", "true")

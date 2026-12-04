@@ -109,7 +109,13 @@
     <section class="blockpart">
       <h3>Domains covered</h3>
       <div class="domains">
-        {% for name in block.names %}<span class="chip">{{ name }}</span>{% endfor %}
+        {% for name in block.names %}
+          {% if name in block.not_covered %}
+          <span class="chip bad" title="The certificate this block uses does not list this name, so browsers will warn on it.">{{ ico('lock-open') }}{{ name }}</span>
+          {% else %}
+          <span class="chip ok" title="Covered by this block's certificate.">{{ ico('shield') }}{{ name }}</span>
+          {% endif %}
+        {% endfor %}
         {% if not block.names %}<span class="muted small">no server_name</span>{% endif %}
       </div>
     </section>
@@ -135,10 +141,10 @@
           {% if not block.cert_present %}{{ tag('file missing', 'bad') }}{% endif %}
         </p>
         {% if block.missing_in_cert %}
-        <p class="bad small">{{ block.missing_in_cert|length }} of {{ block.names|length }} name(s) not covered:</p>
-        <div class="domains">
-          {% for name in block.missing_in_cert %}<span class="chip bad">{{ name }}</span>{% endfor %}
-        </div>
+        <p class="small">
+          <span class="tag bad" title="This block points at the certificate above, but that certificate does not list every name in the block — the names with the open lock are the ones it misses.">doesn't cover this block</span>
+          <span class="muted small">the certificate is not missing — it just does not list every name below</span>
+        </p>
         {% if site.managed %}
           {% if block.shared_with %}
           <p><span class="button primary disabled" aria-disabled="true"
@@ -233,18 +239,6 @@
 </dialog>
 {% endfor %}
 
-<section class="panel">
-  <div class="panel-head"><h2>Configuration</h2><span class="muted small">from the file header</span></div>
-  <dl class="facts">
-    <dt>site</dt><dd class="mono">{{ site.label }}</dd>
-    <dt>upstream</dt><dd class="mono">{{ site.upstream or '—' }}</dd>
-    <dt>max body</dt><dd class="mono">{{ site.max_body or '—' }}</dd>
-    <dt>certificate</dt><dd class="mono">{{ site.cert_name or '—' }}
-      {% if not site.cert_owned %}<span class="tag warn">not owned</span>{% endif %}</dd>
-    <dt>blocks</dt><dd>{{ site.managed_blocks|length if site.managed else '—' }}</dd>
-    <dt>file</dt><dd class="mono wrap">{{ site.file }}</dd>
-  </dl>
-</section>
 
 <section class="panel">
   <div class="panel-head">

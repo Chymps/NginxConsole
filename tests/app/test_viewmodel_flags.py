@@ -201,3 +201,20 @@ def test_a_certificate_missing_on_a_host_is_not_complete():
     viewmodel._mark_blocks(site, {"api01": [{"name": "chat2.planckly.com"}], "api02": []})
     assert site.managed_blocks[0]["cert_present"] is False
     assert site.managed_blocks[0]["complete"] is False
+
+def test_not_covered_is_per_name_and_includes_blocks_with_no_certificate():
+    from nginx_console import viewmodel
+
+    site = _view([
+        {"block": "chat2.planckly.com", "names": ["chat2.planckly.com"],
+         "cert_name": "api2.planckly.com-0001", "has_cert": True,
+         "missing_in_cert": ["chat2.planckly.com"], "seen_on": ["api01"]},
+        {"block": "plain.planckly.com", "names": ["plain.planckly.com", "www.plain.planckly.com"],
+         "cert_name": "", "has_cert": False, "missing_in_cert": [], "seen_on": ["api01"]},
+    ])
+    viewmodel._mark_blocks(site, {"api01": [{"name": "api2.planckly.com-0001"}]})
+    chat2, plain = site.managed_blocks
+    assert chat2["not_covered"] == ["chat2.planckly.com"]
+    assert plain["not_covered"] == ["plain.planckly.com", "www.plain.planckly.com"], \
+        "no certificate means no name is covered"
+    assert plain["complete"] is False and chat2["complete"] is False

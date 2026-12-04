@@ -1089,3 +1089,28 @@ missing on one host), harness checks for the highlight on hover/leave, inventory
 detail, and the browser walkthrough asserts the link icon, the disabled expand, the uncovered chips,
 the green outline, the missing KIND column and the hover highlight. 331 tests, `ruff` clean, smoke
 green, walkthrough green (31 s).
+
+## The block card, focused on the block (2026-12-04)
+
+- **The Configuration card is gone.** It repeated what the block cards already say (upstream, max
+  body, certificate, blocks, file) in a place nobody was reading, and its `not owned` tag was the only
+  thing there that mattered — that now lives on the certificate line where it is used.
+- **Per name, the card says whether it is covered**: a **shield** when the block's certificate lists
+  it, a red **open lock** when it does not. So "this block has a certificate" and "this block's
+  certificate covers its name" are two different statements, and the card shows both.
+- **The certificate line is explicit about a partial certificate**: `doesn't cover this block`, with a
+  note that the certificate is not missing, it simply does not list every name below. The
+  "N of M name(s) not covered" list is gone; the locks in the domains are the detail.
+- With no certificate at all the same rule applies: every name gets the open lock, so the card never
+  looks fine when it is not.
+
+The confusing case in the screenshot — `captcha.planckly.com` pointing at `api2.planckly.com-0001` —
+was real and is now unmistakable: the certificate is there, it is shared, and its SANs do not include
+`captcha.planckly.com`, so browsers would warn on it. The card now says so three ways: the open lock
+on the name, the `doesn't cover this block` tag on the certificate, and the Expand button (disabled,
+because the certificate is shared).
+
+Evidence: a viewmodel test for `not_covered` (including the no-certificate case, where every name is
+uncovered), the smoke asserts the shield and that the Configuration card and the old wording are gone,
+and the browser walkthrough asserts the open lock on chat2's name, the shield on promocue's, the new
+tag, and the absence of both removed pieces. 333 tests, `ruff` clean, smoke green, walkthrough green.

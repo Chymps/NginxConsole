@@ -155,8 +155,9 @@ def main() -> int:
         assert "# managed-by: nginx-add-proxy" in detail, "the file text is not in the page"
         assert "Blocks" in detail, "site page does not list the managed blocks"
         assert "Domains covered" in detail and "Routes" in detail, "block cards are incomplete"
-        assert detail.index("Blocks") < detail.index("Configuration"), \
-            "Configuration must come after the blocks"
+        assert "Configuration" not in detail, "the configuration card was removed"
+        assert detail.index("Blocks") < detail.index("File contents"), \
+            "the file view must come after the blocks"
         assert 'class="crumbs"' in detail and 'href="/"' in detail, "no breadcrumb trail"
         assert 'class="blockcard sitecard"' in home, "the overview lost its site grid"
         assert 'href="/sites/planckly"' in home, "a hand-written site must be reachable"
@@ -442,6 +443,10 @@ def main() -> int:
         assert 'class="blockcard perfect' in site_page, \
             "a block whose certificate covers every name gets the green outline"
         assert "<th>kind</th>" not in site_page, "the routes table lost its KIND column"
+        assert "Configuration" not in site_page, "the configuration card is gone"
+        assert 'class="chip ok"' in site_page, "a covered name needs its shield"
+        assert 'class="chip bad"' not in site_page, \
+            "the dev file has one name per block, all covered"
         assert "upstream localhost:" not in site_page, "the dangling upstream line is back"
         assert "maplink" in site_page, "a proxied target needs its mapping tooltip"
         assert "Shared directives" in site_page, "the site page must offer to lift them"

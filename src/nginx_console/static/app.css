@@ -398,3 +398,8 @@ pre.cmd { background: #0d0d0f; margin: 0 0 8px; max-height: 220px; }
 .maplink:hover { border-bottom-color: var(--accent); color: #eaf2ff; }
 .button.disabled, .button[aria-disabled="true"] { opacity: .5; cursor: not-allowed; }
 .chip.bad { border-color: rgba(248, 81, 73, .5); color: #ffa198; }
+
+/* A domain in a block: a shield when the block's certificate covers it, an open lock when it does not. */
+.chip .ico { margin-right: 5px; vertical-align: -2px; }
+.chip.ok { border-color: rgba(63, 185, 80, .45); color: #c9f0cd; }
+.chip.bad { border-color: rgba(248, 81, 73, .5); color: #ffa198; }

@@ -465,4 +465,7 @@ def _mark_blocks(site: SiteView, certs: dict[str, list[dict]]) -> None:
                 if row is None:
                     exists = False
         block["cert_present"] = exists
+        # What the card marks per name: the ones this block's certificate does not cover. With no
+        # certificate at all that is every name, which is the honest reading.
+        block["not_covered"] = missing if cert else list(block.get("names") or [])
         block["complete"] = bool(cert) and not missing and exists
