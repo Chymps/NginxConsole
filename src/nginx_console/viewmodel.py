@@ -230,6 +230,7 @@ def build(snapshots: dict[str, dict], config: Config, cards: list[dict],
                             "cert_name": item.get("cert_name"),
                             "cert_owned": item.get("cert_name") == item["block"],
                             "missing_in_cert": [], "has_cert": bool(item.get("has_cert")),
+                            "custom": list(item.get("custom") or []),
                             "seen_on": [host], "hand_written": not site.managed,
                         })
                     elif host not in known.get("seen_on", []):

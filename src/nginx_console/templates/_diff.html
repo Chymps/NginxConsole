@@ -1,0 +1,15 @@
+{# A unified diff, coloured like git: additions green, removals red, hunk headers muted.
+
+   The review page shows the file this change produces, so what will be added and removed is
+   readable at a glance instead of being read out of a wall of config.
+#}
+{% macro diff(text) %}
+<div class="diff">
+  {%- for line in text.splitlines() %}
+  <div class="{{ 'add' if line.startswith('+') and not line.startswith('+++')
+                else 'del' if line.startswith('-') and not line.startswith('---')
+                else 'meta' if line.startswith('@@') or line.startswith('---') or line.startswith('+++')
+                else 'same' }}">{{ line if line else " " }}</div>
+  {%- endfor %}
+</div>
+{% endmacro %}

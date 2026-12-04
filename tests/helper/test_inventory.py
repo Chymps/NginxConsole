@@ -168,3 +168,33 @@ def test_a_handwritten_block_is_named_after_its_own_server_name(env):
     site = [s for s in result.json["sites"] if s["file"].endswith("planckly")][0]
     blocks = site["managed_info"]["blocks"]
     assert [b["block"] for b in blocks] == ["chat2.planckly.com"], blocks
+
+def test_the_block_list_flags_what_the_simple_proxy_cannot_express(env):
+    """The console shows this on the block card: re-rendering such a block would lose its body."""
+    env.add_cert("rich.planckly.com", ["rich.planckly.com"])
+    env.write_site("rich.planckly.com", """\
+# managed-by: nginx-add-proxy
+# site: rich.planckly.com
+server {
+    listen 443 ssl;
+    server_name rich.planckly.com;
+    ssl_certificate /etc/letsencrypt/live/rich.planckly.com/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/rich.planckly.com/privkey.pem;
+    location /api { proxy_pass http://127.0.0.1:8090; }
+    location / {
+        add_header 'Access-Control-Allow-Origin' '*' always;
+        if ($request_method = 'OPTIONS') {
+            return 204;
+        }
+        proxy_pass http://127.0.0.1:8080;
+    }
+}
+""")
+    result = env.run("inventory", "--json")
+    assert result.rc == 0, result
+    site = [s for s in result.json["sites"] if s["file"] == "rich.planckly.com"][0]
+    block = site["block_list"][0]
+    assert "1 extra location" in block["custom"], block["custom"]
+    assert "add_header" in block["custom"]
+    assert "if block" in block["custom"]
+    assert "return" in block["custom"]

@@ -61,6 +61,8 @@
       <span class="mono blockname">{{ block.block }}</span>
       {% if block.seen_on %}<span class="muted small">on {{ block.seen_on|join(', ') }}</span>{% endif %}
       {% if site.managed and not block.cert_owned %}{{ tag('shared certificate') }}{% endif %}
+      {% if block.custom %}<span class="tag warn"
+        title="This block has {{ block.custom|join(', ') }} — more than the console's simple proxy can express. Changes here edit only the server_name line and leave the rest of the block alone.">custom config</span>{% endif %}
     </header>
 
     <section class="blockpart">

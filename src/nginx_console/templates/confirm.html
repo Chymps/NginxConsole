@@ -2,13 +2,23 @@
 {% block title %}review · nginx-console{% endblock %}
 {% from "_icons.html" import ico %}
 {% from "_timeline.html" import timeline %}
+{% from "_diff.html" import diff %}
 {% block content %}
 <div class="page-head">
   <h1>Review and begin</h1>
   <p class="sub">{{ summary }}</p>
 </div>
 
-{% if preview.text %}
+{% if preview.diff %}
+<div class="panel-head section-head">
+  <h2>{{ 'the new file' if preview.kind == 'file' else 'the file after this change' }}</h2>
+  <span class="muted small mono">{{ preview.path }}</span>
+</div>
+<section class="panel">
+  <p class="muted small">{{ preview.note }}</p>
+  {{ diff(preview.diff) }}
+</section>
+{% elif preview.text %}
 <div class="panel-head section-head">
   <h2>{{ 'the new file' if preview.kind == 'file' else 'the block to append' }}</h2>
   <span class="muted small mono">{{ preview.path }}</span>

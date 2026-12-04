@@ -67,12 +67,12 @@ def _block_kwargs(config: Config, request: ChangeRequest) -> dict:
             "cert": cert, "key": key, "cert_name": cert_name}
 
 
-def preview_text(config: Config, request: ChangeRequest) -> dict:
-    """The text this change produces, and what kind of change it is.
+def preview_text(config: Config, request: ChangeRequest, current: str = "") -> dict:
+    """The file this change produces, so the console can show a real diff.
 
     Returns {"kind": "file" | "block" | "none", "path": str | None, "text": str, "note": str}.
-    `file` is a whole new vhost file (`add`), `block` is a block appended to an existing managed
-    file (`add-block`), and `none` means the change touches no file at all (`issue-cert`).
+    `text` is the *whole* file after the change when `current` is known (the inventory's copy of it),
+    which is what makes a git-style diff possible; without it, the fragment is returned instead.
     """
     module = helper_module(config)
     if request.action == "add":
@@ -82,16 +82,34 @@ def preview_text(config: Config, request: ChangeRequest) -> dict:
                 "note": "A new managed file, with no suffix — the file name is the site's "
                         "identity. Nothing else on either host is touched."}
     if request.action == "add-block":
-        text = module.render_block(**_block_kwargs(config, request))
-        return {"kind": "block", "path": "/etc/nginx/sites-available/%s" % request.site,
-                "text": text,
+        block = module.render_block(**_block_kwargs(config, request))
+        path = "/etc/nginx/sites-available/%s" % request.site
+        text = (current.rstrip("\n") + "\n\n" + block) if current else block
+        return {"kind": "block", "path": path, "text": text,
                 "note": "Appended to the existing file; every block already in it keeps its "
                         "exact text."}
     if request.action == "add-names":
-        return {"kind": "none", "path": "/etc/nginx/sites-available/%s" % request.site,
-                "text": "",
-                "note": "The existing block's server_name line gains the names above and the "
-                        "block's certificate is expanded to cover them. No new block, no new "
-                        "file; the preview will show the exact diff per host."}
+        path = "/etc/nginx/sites-available/%s" % request.site
+        if not current:
+            return {"kind": "none", "path": path, "text": "",
+                    "note": "The existing block's server_name line gains the names above and the "
+                            "block's certificate is expanded to cover them. No new block, no new "
+                            "file."}
+        # The same two functions the helper uses, so the preview cannot drift from what it writes:
+        # the block body is parsed the way the tool parses it, then one line is edited.
+        site = module.Site(path=path, enabled=True, raw=current)
+        block = next((b for b in site.blocks_meta
+                      if b["block"] == request.block or request.block in b["names"]), None)
+        if block is None:
+            return {"kind": "none", "path": path, "text": "",
+                    "note": "That block is no longer in the file this host reported."}
+        names = list(block["names"]) + [n for n in request.names if n not in block["names"]]
+        body = site.raw[block["start"]:block["end"]]
+        text = (site.raw[:block["start"]] + module.add_names_to_block_text(body, names)
+                + site.raw[block["end"]:])
+        text = module._update_names_header(text, block, names)
+        return {"kind": "none", "path": path, "text": text,
+                "note": "Only the server_name line moves (and the `# names:` line that describes "
+                        "it): every location, header and comment in the block stays as it is."}
     return {"kind": "none", "path": None, "text": "",
             "note": "No file changes: this only issues the certificate the block's names need."}

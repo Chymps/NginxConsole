@@ -358,9 +358,14 @@ def _parse_locations(server_body: str) -> list[dict]:
 class Site:
     """One parsed vhost file."""
 
-    def __init__(self, path: str, enabled: bool) -> None:
-        with open(path, "r", encoding="utf-8", errors="replace") as handle:
-            self.raw = handle.read()
+    def __init__(self, path: str, enabled: bool, raw: str | None = None) -> None:
+        if raw is None:
+            with open(path, "r", encoding="utf-8", errors="replace") as handle:
+                self.raw = handle.read()
+        else:
+            # The console renders a preview from the inventory's copy of the file, so it can show a
+            # diff without reading (or being able to read) /etc/nginx.
+            self.raw = raw
         self.path = path
         self.enabled = enabled
         self.clean = strip_comments(self.raw)
@@ -545,6 +550,8 @@ class Site:
                 "upstream_port": int(port) if str(port).isdigit() else 0,
                 "max_body": meta.get("max-body") or server.get("client_max_body_size") or "64m",
                 "cert_name": cert,
+                # What the simple-proxy template cannot express, for the console's block card.
+                "custom": block_features(self.raw[start:end]),
                 # Whether this block really has a certificate. certbot's HTTP→HTTPS redirect block
                 # has none, and its cert_name falls back to the block name — so without this it
                 # looked like a second user of the lineage it shares a name with, and the ownership
@@ -1352,6 +1359,59 @@ def _cert_owned_by_block(ctx: Context, site: "Site", block: dict) -> bool:
     return True
 
 
+SERVER_NAME_LINE = re.compile(r"(?m)^(\s*server_name\s+)([^;]*)(;)")
+
+
+def add_names_to_block_text(text: str, names: list[str]) -> str:
+    """Add names to a block's `server_name` line, and change nothing else.
+
+    Re-rendering the block into the simple-proxy template would silently drop whatever a
+    hand-written block keeps in its body — extra locations, `if` blocks, CORS headers, rewrites. The
+    change is about one line, so only one line is touched and every other byte stays.
+    """
+    match = SERVER_NAME_LINE.search(text)
+    if not match:
+        raise Fail(EXIT_USAGE, "no_server_name",
+                   "that block has no server_name line to add names to")
+    return text[:match.start(2)] + " ".join(names) + text[match.end(2):]
+
+
+def _update_names_header(raw: str, block: dict, names: list[str]) -> str:
+    """Keep the `# names:` line that describes this block in step with its server_name.
+
+    `blocks_meta` reads a block's names from that comment, so leaving it behind would make the
+    console show the old names after a name was added. It is the only other line the change touches.
+    """
+    begin = 0 if block["index"] == 0 else block["header_start"]
+    stop = block["start"]
+    chunk = raw[begin:stop]
+    # Only *this* block's header chunk — for a later block that is the lines immediately above it,
+    # never the file header (rewriting that would rename the first block).
+    return raw[:begin] + re.sub(r"(?m)^# names: .*$", "# names: %s" % " ".join(names),
+                                chunk) + raw[stop:]
+
+
+def block_features(text: str) -> list[str]:
+    """What a block has that the simple proxy template cannot express.
+
+    The console shows this on the block card: it is the difference between a block this tool can
+    re-render from scratch and one it must edit surgically.
+    """
+    features: list[str] = []
+    locations = re.findall(r"(?m)^\s*location\s+(\S+)", text)
+    extra = [loc for loc in locations if loc != "/"]
+    if extra:
+        features.append("%d extra location%s" % (len(extra), "" if len(extra) == 1 else "s"))
+    if re.search(r"(?m)^\s*if\s*\(", text):
+        features.append("if block%s" % ("s" if text.count("if (") > 1 else ""))
+    for keyword, label in (("add_header", "add_header"), ("rewrite ", "rewrite"),
+                           ("return ", "return"), ("access_log", "access_log"),
+                           ("proxy_hide_header", "proxy_hide_header")):
+        if keyword in text:
+            features.append(label)
+    return features
+
+
 def _splice(site: "Site", block: dict, text: str) -> str:
     """Replace one block (its header included) and leave every other byte alone."""
     head = site.raw[:block["header_start"]].rstrip("\n")
@@ -1399,21 +1459,21 @@ def action_add_names(ctx: Context, args: argparse.Namespace, log: Log) -> dict:
     san = cert_names(ctx, ctx.live_paths(cert_name)[0]) if cert_name else []
     if san and all(covers(san, name) for name in added):
         result["cert"] = {"mode": "covered", "cert_name": cert_name, "foreign": False}
-        fullchain, key = ctx.live_paths(cert_name)
     elif _cert_owned_by_block(ctx, site, block):
         result["cert"] = {"mode": "expand", "cert_name": cert_name, "foreign": False}
         result["prereqs"] = check_prereqs(ctx, added, registrations(ctx))
-        fullchain, key = ctx.live_paths(cert_name)
     else:
         raise Fail(EXIT_CONFLICT, "cert_not_owned",
                    "the certificate %s is not owned by block %s — add the name from the CLI"
                    % (cert_name or "?", block["block"]))
 
     new_names = current + added
-    content = render_block(names=new_names, upstream_host=block["upstream_host"],
-                           upstream_port=int(block["upstream_port"]), max_body=block["max_body"],
-                           cert=fullchain, key=key, cert_name=cert_name)
-    new_raw = _splice(site, block, content)
+    # One line, not a re-render: see add_names_to_block_text. The certificate is already right here
+    # (expand keeps the lineage, covered needs no change), so the block needs nothing else.
+    body = site.raw[block["start"]:block["end"]]
+    new_raw = (site.raw[:block["start"]] + add_names_to_block_text(body, new_names)
+               + site.raw[block["end"]:])
+    new_raw = _update_names_header(new_raw, block, new_names)
     result["vhost"]["diff"] = unified_diff(site.raw, new_raw, site.path)
 
     if result["cert"]["mode"] in ("issue", "expand"):
@@ -1429,12 +1489,9 @@ def action_add_names(ctx: Context, args: argparse.Namespace, log: Log) -> dict:
         renewal = os.path.join(ctx.renewal_dir, cert_name + ".conf")
         if os.path.isfile(renewal):
             shutil.copy2(renewal, os.path.join(backup_dir, "renewal.conf"))
-        fullchain, key = expand(ctx, added, cert_name, log)
-        content = render_block(names=new_names, upstream_host=block["upstream_host"],
-                               upstream_port=int(block["upstream_port"]),
-                               max_body=block["max_body"], cert=fullchain, key=key,
-                               cert_name=cert_name)
-        new_raw = _splice(site, block, content)
+        # Expand keeps the same lineage, so the block's own certificate lines stay correct and the
+        # body must not be re-rendered here either — only the server_name line moved.
+        expand(ctx, added, cert_name, log)
 
     apply_file(ctx, result, path=site.path, content=new_raw, previous=site.raw)
     log("block %s now covers %s" % (block["block"], ", ".join(new_names)))
@@ -1845,6 +1902,7 @@ def _site_payload(site: Site) -> dict:
         "block_list": [
             {"block": block["block"], "names": list(block["names"]),
              "cert_name": block["cert_name"], "has_cert": bool(block.get("has_cert")),
+             "custom": list(block.get("custom") or []),
              "upstream_host": block["upstream_host"],
              "upstream_port": block["upstream_port"] or None,
              "max_body": block["max_body"]}
@@ -1865,6 +1923,7 @@ def _site_payload(site: Site) -> dict:
             "missing_in_cert": [name for name in site.names if not covers(cert, name)],
             "blocks": [
                 {"block": block["block"], "names": block["names"],
+                 "custom": list(block.get("custom") or []),
                  "upstream_host": block["upstream_host"],
                  "upstream_port": block["upstream_port"] or None,
                  "max_body": block["max_body"], "cert_name": block["cert_name"],

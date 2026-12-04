@@ -972,3 +972,32 @@ argv, validation and the overlap flag; the sudoers replay covers `extract-block`
 managed and the body survived. It also caught three wiring mistakes of mine (a route that was never
 added, a missing import, and a summary that fell through to the issue-cert text), which is what the
 smoke is for. 304 tests, `ruff` clean, smoke green.
+
+## Minimal splices, custom-config flags, and a real diff (2026-12-04)
+
+- **`add-names` edits one line.** It used to re-render the block from the simple-proxy template, so a
+  block with its own locations, `if` blocks or CORS headers was silently rewritten into that template
+  — losing exactly what made it hand-written. Now `add_names_to_block_text` rewrites the
+  `server_name` line and nothing else, plus the `# names:` comment beside it (that comment is what
+  `blocks_meta` reads, so leaving it behind would have shown the old names afterwards). The
+  certificate is already right for both modes (`expand` keeps the lineage, `covered` needs nothing),
+  so the apply path no longer re-renders either. A test compares every line before and after: exactly
+  one may differ.
+- **The block card says when a block is more than the simple proxy.** `block_features` notices extra
+  locations, `if` blocks, `add_header`, `rewrite`, `return`, `access_log` and `proxy_hide_header`;
+  `inventory` carries them; the card shows a "custom config" tag whose tooltip lists them and says
+  changes edit only the `server_name` line.
+- **The review page shows a git-style diff.** `vhostrender.preview_text` now returns the *whole file
+  after the change* (parsing the inventory's copy of it with the helper's own parser and calling the
+  helper's own splice functions), the route diffs it against what the host reported, and a `diff`
+  macro renders additions green and removals red. A brand-new file is all additions. That is the same
+  text the helper will write — it is built from the helper's functions, not a second implementation —
+  and the preview proves the minimal splice in the UI: one green line, one red line.
+- Two wiring mistakes of my own on the way: the header rewrite for a *later* block was rewriting the
+  file header (renaming block 0), and the smoke had to learn the TOTP replay guard (a code is
+  single-use per 30-second window). Both are now covered — the first by a test that adds a name to the
+  second block of a file and asserts the first block's header is untouched.
+
+Evidence: helper tests for the bespoke-body preservation and the feature flags, app tests unchanged
+and green, smoke asserts `class="diff"`, a green `class="add"` line and the added name in the review
+page, plus the extraction from the previous change. 311 tests, `ruff` clean, smoke green.

@@ -378,3 +378,12 @@ pre.cmd { background: #0d0d0f; margin: 0 0 8px; max-height: 220px; }
 }
 /* A disabled button while a check is running: the spinner carries the message, not a label. */
 .button[disabled] { opacity: .65; cursor: default; }
+/* A diff, like git: what the change adds is green, what it removes is red. */
+.diff { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px;
+        background: #0b0b0d; border: 1px solid var(--line); border-radius: 8px;
+        padding: 8px 0; max-height: 460px; overflow: auto; white-space: pre; }
+.diff > div { padding: 0 12px; }
+.diff .add { color: #7ee787; background: rgba(46, 160, 67, .14); }
+.diff .del { color: #ffa198; background: rgba(248, 81, 73, .14); }
+.diff .meta { color: var(--muted); }
+.diff .same { color: #c9ced6; }

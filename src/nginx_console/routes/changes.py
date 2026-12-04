@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import difflib
 import json
 import uuid
 
@@ -56,8 +57,8 @@ def _summary(change: ChangeRequest) -> str:
     return "Issue the certificate that block %s of %s needs" % (change.block, change.site)
 
 
-def _confirm(request: Request, config: Config, change: ChangeRequest, form,
-             *, cancel: str):
+async def _confirm(request: Request, config: Config, change: ChangeRequest, form,
+                   *, cancel: str):
     """Show what will be written, and the steps that will run, before anything starts.
 
     Begin Process on this page is the one authorization: it creates the whole chain (dry run,
@@ -73,11 +74,14 @@ def _confirm(request: Request, config: Config, change: ChangeRequest, form,
     if change.action == "extract-block":
         # The two files are computed by the helper from the file it is about to change; rendering
         # them here would be a second implementation. The steps after the dry run show both diffs.
-        preview = {"text": "", "kind": "none", "path": "",
+        preview = {"text": "", "kind": "none", "path": "", "diff": "",
                    "note": "The new file and the old file's diff appear on the run page: the dry run "
                            "computes them from the files as they are on each host."}
     else:
-        preview = vhostrender.preview_text(config, change)
+        current = await _current_text(request, change)
+        preview = vhostrender.preview_text(config, change, current=current)
+        preview["diff"] = _unified(current, preview.get("text") or "",
+                                  preview.get("path") or "", change)
     return _render(request, "confirm.html", {
         "change": change, "summary": _summary(change),
         "preview": preview,
@@ -86,6 +90,36 @@ def _confirm(request: Request, config: Config, change: ChangeRequest, form,
         "stepped_up": principal.stepped_up if principal else False,
         "names": "\n".join(change.names),
     })
+
+
+async def _current_text(request: Request, change: ChangeRequest) -> str:
+    """The file as a host reports it now, for the diff. Empty when it is a new file."""
+    if change.action == "add":
+        return ""
+    key = change.site or ""
+    if not key:
+        return ""
+    from .. import viewmodel
+    model = await viewmodel.load(request.app)
+    site = model.site(key)
+    if site is None:
+        return ""
+    for host in site.hosts:
+        text = site.raw_by_host.get(host) or ""
+        if text:
+            return text
+    return ""
+
+
+def _unified(current: str, new: str, path: str, change: ChangeRequest) -> str:
+    """A unified diff of the file, for the review page's green/red rendering."""
+    if not new:
+        return ""
+    before = current.splitlines(keepends=True)
+    after = new.splitlines(keepends=True)
+    name = path or (change.site or change.names[0] if change.names else "vhost")
+    diff = difflib.unified_diff(before, after, fromfile="a/%s" % name, tofile="b/%s" % name, n=3)
+    return "".join(diff)
 
 
 async def _start_run(request: Request, request_obj: ChangeRequest, hosts: list[str],
@@ -129,7 +163,7 @@ async def site_new_submit(request: Request):
             "form": dict(form), "error": bad.message,
         }, status_code=422)
     if form.get("confirmed") != "1":
-        return _confirm(request, config, change, form, cancel="/sites/new")
+        return await _confirm(request, config, change, form, cancel="/sites/new")
     principal = auth.require_user(request)
     await auth.require_stepup(request, principal, form.get("totp"))
     return await _start_run(request, change, _selected_hosts(form, config))
@@ -150,7 +184,7 @@ async def site_add_names_submit(request: Request, site: str):
         return await render_site(request, site, open_add=True, add_error=bad.message,
                                  add_form=dict(form), status_code=422)
     if form.get("confirmed") != "1":
-        return _confirm(request, config, change, form, cancel="/sites/%s" % site)
+        return await _confirm(request, config, change, form, cancel="/sites/%s" % site)
     principal = auth.require_user(request)
     await auth.require_stepup(request, principal, form.get("totp"))
     return await _start_run(request, change, _selected_hosts(form, config))
@@ -170,7 +204,7 @@ async def site_issue_cert_submit(request: Request, site: str, block: str):
         return await render_site(request, site, open_issue=block, block_error=bad.message,
                                  status_code=422)
     if form.get("confirmed") != "1":
-        return _confirm(request, config, change, form, cancel="/sites/%s" % site)
+        return await _confirm(request, config, change, form, cancel="/sites/%s" % site)
     principal = auth.require_user(request)
     await auth.require_stepup(request, principal, form.get("totp"))
     return await _start_run(request, change, _selected_hosts(form, config))
@@ -190,7 +224,7 @@ async def site_extract_block_submit(request: Request, site: str):
         return await render_site(request, site, open_extract=block, extract_error=bad.message,
                                  status_code=422)
     if form.get("confirmed") != "1":
-        return _confirm(request, config, change, form, cancel="/sites/%s" % site)
+        return await _confirm(request, config, change, form, cancel="/sites/%s" % site)
     principal = auth.require_user(request)
     await auth.require_stepup(request, principal, form.get("totp"))
     return await _start_run(request, change, _selected_hosts(form, config))
@@ -211,7 +245,7 @@ async def site_add_block_submit(request: Request, site: str):
         return await render_site(request, site, open_block=True, block_error=bad.message,
                                  block_form=dict(form), status_code=422)
     if form.get("confirmed") != "1":
-        return _confirm(request, config, change, form, cancel="/sites/%s" % site)
+        return await _confirm(request, config, change, form, cancel="/sites/%s" % site)
     principal = auth.require_user(request)
     await auth.require_stepup(request, principal, form.get("totp"))
     return await _start_run(request, change, _selected_hosts(form, config))

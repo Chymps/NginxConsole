@@ -19,7 +19,10 @@ def test_covered_name_needs_no_certbot(env):
     assert env.calls("certbot") == []
     text = open(env.site("cover.planckly.com"), encoding="utf-8").read()
     assert "server_name cover.planckly.com extra.planckly.com;" in text
-    assert "# names: cover.planckly.com extra.planckly.com" in text
+    # only the server_name line moves: the legacy `# site -> upstream` header is left alone, and
+    # the block body is byte-identical, because a re-render would have rewritten both
+    assert "# cover.planckly.com -> 127.0.0.1:8080" in text
+    assert "proxy_set_header Connection $connection_upgrade;" in text
 
 
 def test_expand_keeps_every_existing_san_and_the_primary_first(env):
@@ -164,3 +167,30 @@ def test_a_redirect_block_is_not_a_second_owner_of_the_certificate(env):
                      "--block", "owned.planckly.com", "--dry-run", "--json")
     assert result.rc == 0, result
     assert result.json["cert"]["mode"] == "expand"
+
+def test_a_bespoke_block_keeps_everything_but_its_server_name(env):
+    """The whole point of the minimal splice: a hand-written body survives `add-names`."""
+    env.add_cert("rich.planckly.com", ["rich.planckly.com"])
+    env.register("new.planckly.com")
+    text = env.managed_text("rich.planckly.com").replace(
+        "    location / {\n",
+        "    location /api {\n        proxy_pass http://127.0.0.1:8090/api;\n    }\n\n"
+        "    location /mp3 {\n        add_header 'Access-Control-Allow-Origin' '*' always;\n"
+        "        if ($request_method = 'OPTIONS') {\n            return 204;\n        }\n"
+        "        proxy_pass http://127.0.0.1:3000;\n    }\n\n"
+        "    location / {\n")
+    env.write_site("rich.planckly.com", text)
+    before = open(env.site("rich.planckly.com"), encoding="utf-8").read()
+    result = env.run("add-names", "rich.planckly.com", "new.planckly.com", "--dry-run", "--json")
+    assert result.rc == 0, result
+    result = env.run("add-names", "rich.planckly.com", "new.planckly.com", "--json")
+    assert result.rc == 0, result
+    after = open(env.site("rich.planckly.com"), encoding="utf-8").read()
+    assert "server_name rich.planckly.com new.planckly.com;" in after
+    changed = [(old, new) for old, new in zip(before.splitlines(), after.splitlines(), strict=True)
+               if old != new]
+    assert len(changed) == 1, "only the server_name line may change: %r" % (changed,)
+    assert "location /mp3 {" in after
+    assert "add_header 'Access-Control-Allow-Origin' '*' always;" in after
+    assert "if ($request_method = 'OPTIONS') {" in after
+    assert "location /api {" in after

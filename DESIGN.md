@@ -829,7 +829,7 @@ the host. Nothing is written to `/root/db_backup`.
 A file that grew too many blocks can be untangled one block at a time, and a hand-written file can
 become managed the same way. `extract-block SITE BLOCK [--dry-run] [--keep-cert]`:
 
-- **The block's bytes move; they are not re-rendered.** Its locations, headers, `if` blocks and
+- **`add-names` edits one line.** The block's `server_name` (and the `# names:` comment beside it) is rewritten and every other byte stays, so a hand-written body survives; the block card flags the features the simple proxy cannot express (`custom config`). The review page shows that as a git-style diff.- **The block's bytes move; they are not re-rendered.** Its locations, headers, `if` blocks and
   comments are the reason it was hand-written, so the new file is a managed header plus the block
   exactly as it was. Only the two `ssl_certificate` lines are rewritten, and only when the block gets
   a certificate of its own.

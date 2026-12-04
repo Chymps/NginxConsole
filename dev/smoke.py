@@ -241,6 +241,11 @@ def main() -> int:
             review = show("POST %s (review)" % path, client.post(path, data=data))
             assert "Begin Process" in review, "the review page must offer Begin Process"
             started = client.post(path, data={**data, "confirmed": "1", "totp": code()})
+            if started.status_code == 403:
+                # a code is single-use per 30-second window; a run started within the same window
+                # as the last one is refused, which is the guard working — wait for the next
+                time.sleep(31 - int(time.time()) % 30)
+                started = client.post(path, data={**data, "confirmed": "1", "totp": code()})
             show("POST %s (begin)" % path, started, expect=303)
             return review, started.headers["location"].rsplit("/", 1)[-1]
 
@@ -256,7 +261,8 @@ def main() -> int:
         form = {"names": "%s\n%s" % (NEW_SITE, EXTRA_NAME), "upstream_host": "localhost",
                 "port": "8080", "max_body": "64m"}
         review, group = begin("/sites/new", form)
-        assert '<pre class="file">' in review, "the review must show the file to be written"
+        assert 'class="diff"' in review, "the review must show the file as a diff"
+        assert 'class="add"' in review, "a new file is all additions, shown in green"
         assert "# managed-by: nginx-add-proxy" in review
         assert "server_name %s %s;" % (NEW_SITE, EXTRA_NAME) in review, \
             "the review must show the real server_name line"
@@ -270,7 +276,7 @@ def main() -> int:
             "the Begin button must be gated on the code"
         assert 'class="hint otp-note"' in review, \
             "the code field needs its explanation for a value that is not a code"
-        print("    review: the file text, six pending steps, Begin Process with a code")
+        print("    review: the diff, six pending steps, Begin Process with a code")
 
         # a host with a job in flight says so: the heading carries a spinner
         first_look = client.get("/changes/%s" % group).text
@@ -403,8 +409,11 @@ def main() -> int:
 
         names_form = {"names": "api.planckly.com", "block": NEW_SITE}
         names_review, group2 = begin("/sites/%s/add-names" % NEW_SITE, names_form)
-        assert "No new block, no new file" in names_review, \
-            "the review does not say what an add-names change affects"
+        assert "No new block" in names_review or "the file after this change" in names_review, \
+            "the review must describe the change to the file"
+        assert 'class="diff"' in names_review, "the review must show a diff, not a wall of config"
+        assert 'class="add"' in names_review and "api.planckly.com" in names_review, \
+            "the diff must show the added name in green"
         names_run = wait_for_run(group2, tries=40)
         assert "followed automatically" in names_run, "the added name was never applied"
         orders = []
