@@ -38,7 +38,7 @@ mkdir -p /etc/letsencrypt/acme-dns
 
 install -d -m 0755 /var/www/certbot /var/log/nginx
 ln -sfn /etc/nginx/sites-available/planckly /etc/nginx/sites-enabled/planckly
-rm -f /etc/nginx/sites-enabled/default
+rm -f /etc/nginx/sites-enabled/default /etc/nginx/sites-available/default
 
 log "checking nginx"
 nginx -t
