@@ -218,3 +218,35 @@ def test_not_covered_is_per_name_and_includes_blocks_with_no_certificate():
     assert plain["not_covered"] == ["plain.planckly.com", "www.plain.planckly.com"], \
         "no certificate means no name is covered"
     assert plain["complete"] is False and chat2["complete"] is False
+
+def test_the_attention_list_is_the_block_rule_sorted_uncovered_then_expiry():
+    """The site page's top table must agree with the block cards, or it is a second opinion."""
+    from types import SimpleNamespace
+
+    from nginx_console.routes.browse import _domains_needing_attention
+    from nginx_console.viewmodel import SiteView
+
+    site = SiteView(key="planckly", label="planckly", file="planckly", managed=True,
+                    hosts=["api01"])
+    site.managed_blocks = [
+        {"block": "chat2.planckly.com", "names": ["chat2.planckly.com"],
+         "cert_name": "api2.planckly.com-0001", "has_cert": True, "cert_present": True,
+         "not_covered": ["chat2.planckly.com"]},
+        {"block": "fine.planckly.com", "names": ["fine.planckly.com"],
+         "cert_name": "fine.planckly.com", "has_cert": True, "cert_present": True,
+         "not_covered": []},
+        {"block": "soon.planckly.com", "names": ["soon.planckly.com"],
+         "cert_name": "soon.planckly.com", "has_cert": True, "cert_present": True,
+         "not_covered": []},
+    ]
+    rows = [
+        SimpleNamespace(domain="fine.planckly.com", host="api01", days_left=300,
+                        covered_by="fine.planckly.com", block="fine.planckly.com"),
+        SimpleNamespace(domain="chat2.planckly.com", host="api01", days_left=300,
+                        covered_by="chat2.planckly.com", block="chat2.planckly.com"),
+        SimpleNamespace(domain="soon.planckly.com", host="api01", days_left=12,
+                        covered_by="soon.planckly.com", block="soon.planckly.com"),
+    ]
+    attention = _domains_needing_attention(site, rows)
+    assert [item["row"].domain for item in attention] == ["chat2.planckly.com", "soon.planckly.com"], \
+        "uncovered first, then nearest expiry — and never the healthy one"

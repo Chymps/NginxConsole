@@ -426,11 +426,12 @@ def main() -> int:
             if "api.planckly.com" in orders:
                 break
             time.sleep(1)
-        assert orders and orders[0] == "api.planckly.com", \
-            "the name just added must be the first row, not wherever the alphabet puts it"
-        assert orders.index("shop.app.planckly.com") < orders.index(str(NEW_SITE)), \
-            "a newer block must come before an older one"
-        print("    add-names ran through the one-click chain; domains are newest first")
+        # The top table is the attention list now: a name that is covered and in date is not on it,
+        # and it appears on the block card instead.
+        assert "api.planckly.com" not in orders, \
+            "a covered name must not be in the attention list"
+        assert "api.planckly.com" in page, "it must be on the block card that owns it"
+        print("    add-names ran through the one-click chain; the covered name left the attention list")
 
         # lift the file's http-level directives first: the blocks use them, so they cannot move
         # with a block, and nginx will not accept a copy in the new file

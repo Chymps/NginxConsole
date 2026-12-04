@@ -94,8 +94,10 @@ async def render_site(request: Request, site_key: str, *, open_add: str | bool |
     far = (-1 << 16, -1 << 16)
     domains.sort(key=lambda row: tuple(-n for n in order.get((row.domain, row.host), far)))
     open_add = _open_block_name(site, open_add, add_form)
+    attention = _domains_needing_attention(site, domains)
     return _render(request, "site.html", model, {
-        "site": site, "domains": domains, "crumbs_here": site.label,
+        "site": site, "domains": domains, "attention": attention,
+        "domain_total": len(domains), "crumbs_here": site.label,
         "open_add": open_add, "add_error": add_error, "add_form": add_form or {},
         "open_block": open_block, "block_error": block_error,
         "block_form": block_form or {}, "upstreams": request.app.state.config.upstream_hosts,
@@ -137,3 +139,50 @@ async def search(request: Request):
     results = model.search(query)
     return _render(request, "search.html", model, {"model": model, "q": query,
                                                    "results": results})
+
+ATTENTION_DAYS = 30
+
+
+def _domains_needing_attention(site, domains) -> list:
+    """The rows worth acting on, by the same rule the block cards use.
+
+    A name is here when *its own block's* certificate does not cover it (including a block with no
+    certificate, and a certificate file that is missing), or when it expires within 30 days. Names
+    that are covered and in date are deliberately not listed: the block cards already say they are
+    fine, and repeating them buried the ones that need fixing.
+    """
+    by_name: dict[str, list] = {}
+    for row in domains:
+        by_name.setdefault(row.domain, []).append(row)
+    uncovered: set[str] = set()
+    shared: set[str] = set()
+    rows: list = []
+    for block in site.managed_blocks:
+        covered = set(block.get("not_covered") or [])
+        cert_ok = bool(block.get("cert_name")) and block.get("cert_present", True)
+        for name in block.get("names") or []:
+            matched = by_name.get(name) or []
+            if name in covered or not cert_ok:
+                uncovered.add(name)
+                if block.get("shared_with"):
+                    shared.add(name)
+                rows.extend(matched)
+                continue
+            rows.extend(row for row in matched
+                        if row.days_left is not None and row.days_left < ATTENTION_DAYS)
+    unique: list = []
+    seen: set[tuple[str, str]] = set()
+    for row in rows:
+        key = (row.domain, row.host)
+        if key not in seen:
+            seen.add(key)
+            # `uncovered` comes from the block, not from "some lineage covers the name": a site-level
+            # check would report a name as covered by a lineage its block does not use.
+            unique.append({"row": row, "uncovered": row.domain in uncovered,
+                           "shared": row.domain in shared})
+    # Uncovered first, then whoever is expiring soonest.
+    unique.sort(key=lambda item: (0 if item["uncovered"] else 1,
+                                  item["row"].days_left
+                                  if item["row"].days_left is not None else 10 ** 6,
+                                  item["row"].domain, item["row"].host))
+    return unique

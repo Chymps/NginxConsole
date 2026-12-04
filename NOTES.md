@@ -1114,3 +1114,30 @@ Evidence: a viewmodel test for `not_covered` (including the no-certificate case,
 uncovered), the smoke asserts the shield and that the Configuration card and the old wording are gone,
 and the browser walkthrough asserts the open lock on chat2's name, the shield on promocue's, the new
 tag, and the absence of both removed pieces. 333 tests, `ruff` clean, smoke green, walkthrough green.
+
+## The attention list, and the layout bug under it (2026-12-04)
+
+- **File contents is a section of its own again.** The card rewrite had left a duplicate
+  `<div class="cards">`, so everything after the blocks — the extract dialogs and the file view —
+  became grid items and the file view was squeezed into the card column. Removed; the file view is a
+  full-width panel below the blocks.
+- **The top table is now "Domains needing attention"**, built from the *same* per-block facts the
+  cards use: a row appears when its block's certificate does not cover the name (including a block
+  with no certificate, or a certificate file that is missing), or when the certificate expires within
+  30 days. Sorted uncovered first, then nearest expiry; healthy names are not repeated here at all.
+  When nothing needs attention it says so in one line.
+- That also fixes the inconsistency the page had: the old table asked "does *some* lineage cover this
+  name", so `chat2.planckly.com` looked fine there (a `chat2` lineage existed) while its block — which
+  uses `api2.planckly.com-0001` — showed it as uncovered. One rule now, and the row carries the same
+  verdict as the card.
+- An uncovered name in a *shared* certificate has no Issue button in the table either: the block card
+  explains why expanding it is not the tool's call.
+
+Two test-fragility fixes fell out of running it: the walkthrough now polls the run page for "finished"
+instead of racing the auto-redirect, retries opening a site page until the other host's snapshot has
+seen the new file, and uses first-match locators where a block name legitimately appears twice.
+
+Evidence: a unit test pins the attention list's selection and order; the smoke asserts the empty state
+on the dev file and that a covered name leaves the table; the walkthrough asserts chat2 and captcha
+are listed while api2 and promocue are not, that File contents is not inside the cards grid, and the
+existing lift/extract/expand story. 336 tests, `ruff` clean, smoke green, walkthrough green (26 s).

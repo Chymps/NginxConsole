@@ -103,6 +103,32 @@ def begin(page) -> None:
     page.locator("#begin-submit").click()
 
 
+def open_site(page, base: str, key: str, seconds: int = 45) -> None:
+    """Open a site page, retrying: a new file only appears once that host's inventory has seen it."""
+    for _ in range(seconds):
+        page.goto(base + "/sites/%s" % key)
+        if key in page.locator("h1").inner_text():
+            return
+        page.wait_for_timeout(1000)
+    raise AssertionError("/sites/%s never rendered (h1=%r)"
+                         % (key, page.locator("h1").inner_text()))
+
+
+def wait_finished(page, group_url: str, count: int = 2, seconds: int = 120) -> None:
+    """Reload the run page until every host card reports the real run finished.
+
+    Reloading explicitly rather than waiting for the page's own redirect: the redirect is asserted
+    once (the lift), and a chain started from a DNS step can add a second attempt to the same group,
+    which makes "wait for the URL to change" a race.
+    """
+    for _ in range(seconds):
+        page.goto(group_url)
+        if page.content().count("followed automatically") >= count:
+            return
+        page.wait_for_timeout(1000)
+    raise AssertionError("the chain never finished on every host: %s" % group_url)
+
+
 def finish_chain(page, where: str, seconds: int = 120) -> None:
     """Wait until the run page has redirected to `where`, narrating what the page is doing."""
     for _ in range(seconds):
@@ -150,6 +176,17 @@ def test_two_hosts_walkthrough():
         # no Configuration card, and no "N of M name(s) not covered" line
         expect(page.get_by_text("Configuration")).to_have_count(0)
         expect(page.get_by_text("name(s) not covered")).to_have_count(0)
+        # the top table lists only what needs attention, by the same rule the cards use
+        attention = page.locator('.panel', has=page.get_by_role(
+            "heading", name="Domains needing attention"))
+        expect(attention.get_by_text("chat2.planckly.com").first).to_be_visible()
+        expect(attention.get_by_text("captcha.planckly.com").first).to_be_visible()
+        expect(attention.get_by_text("api2.planckly.com")).to_have_count(0)
+        expect(attention.get_by_text("promocue.planckly.com")).to_have_count(0)
+        # File contents is its own full-width section, not a card in the blocks grid
+        expect(page.locator(".cards").get_by_role(
+            "heading", name="File contents")).to_have_count(0)
+        expect(page.get_by_role("heading", name="File contents")).to_be_visible()
         expand = custom_card.get_by_text("Expand Certificate")
         expect(expand).to_be_visible()
         expect(expand).to_have_attribute("aria-disabled", "true")
@@ -193,8 +230,10 @@ def test_two_hosts_walkthrough():
         expect(page.get_by_text("Move the block into its own file").first).to_be_visible()
         begin(page)
         print("   the chain stops on the DNS step: chat2 had no acme-dns registration of its own")
+        group_url = page.url
         page.get_by_role("button", name=re.compile("Register 1 name for me")).click()
-        finish_chain(page, "/sites/%s" % NEW_SITE)
+        wait_finished(page, group_url)
+        open_site(page, base, NEW_SITE)
         expect(page.locator("h1")).to_contain_text(NEW_SITE)
         expect(page.get_by_text("managed", exact=False).first).to_be_visible()
         expect(page.locator(".blockcard").first).to_contain_text("covers every name")
@@ -206,11 +245,17 @@ def test_two_hosts_walkthrough():
             "els => els.map(e => e.getAttribute('href'))"))
         assert "/sites/%s" % SITE in hrefs and "/sites/%s" % NEW_SITE in hrefs, hrefs
         for key in (SITE, NEW_SITE):
-            page.goto(base + "/sites/%s" % key)
-            expect(page.locator(".page-head .sub")).to_contain_text("api01 and api02")
+            # The second host's snapshot is refreshed after its own job; the page renders from it.
+            for _ in range(30):
+                page.goto(base + "/sites/%s" % key)
+                if "api01 and api02" in page.locator(".page-head .sub").inner_text():
+                    break
+                page.wait_for_timeout(1000)
+            assert "api01 and api02" in page.locator(".page-head .sub").inner_text(), \
+                "%s is not on both hosts yet" % key
         # The site page is rendered from each host's own inventory, so what it shows *is* the file:
         # the block, its routes, and that it is on both hosts.
-        page.goto(base + "/sites/%s" % NEW_SITE)
+        open_site(page, base, NEW_SITE)
         card = page.locator(".blockcard", has=page.locator('.blockname', has_text=NEW_SITE))
         expect(card).to_contain_text("on api01, api02")
         expect(card).to_contain_text("localhost:8091")
@@ -241,15 +286,19 @@ def test_two_hosts_walkthrough():
         assert "+    server_name %s %s;" % (NEW_SITE, ADDED) in diff.inner_text(), \
             "the diff must show exactly the line that changes"
         begin(page)
+        group_url = page.url          # the run page, after the review page has posted
         page.get_by_role("button", name=re.compile("Register 1 name for me")).click()
-        finish_chain(page, "/sites/%s" % NEW_SITE)
+        wait_finished(page, group_url)
+        open_site(page, base, NEW_SITE)
 
-        print("\n== both names are on both hosts, in the domains table and in the certificate")
-        page.goto(base + "/sites/%s" % NEW_SITE)
-        for name in (NEW_SITE, ADDED):
-            rows = page.locator("table.tight td.mono", has_text=name)
-            assert rows.count() >= 2, "%s is not listed for both hosts" % name
-        expect(page.locator(".blockcard").first).to_contain_text("covers every name")
+        print("\n== both names are covered, on both hosts, and in the certificate")
+        card = page.locator(".blockcard", has=page.locator('.blockname', has_text=NEW_SITE))
+        expect(card.get_by_text(NEW_SITE).first).to_be_visible()
+        expect(card.get_by_text(ADDED).first).to_be_visible()
+        expect(card.locator(".chip.ok")).to_have_count(2)
+        expect(card).to_contain_text("covers every name")
+        # covered and in date: nothing for the attention list to say
+        expect(page.get_by_text("Every name is covered by its block's certificate")).to_be_visible()
         certs = page.get_by_role("link", name="Certificates")
         certs.click()
         expect(page.locator("h1")).to_contain_text("Certificates")

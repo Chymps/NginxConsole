@@ -14,22 +14,29 @@
 
 <section class="panel">
   <div class="panel-head">
-    <h2>Domains</h2><span class="muted small">{{ domains|length }} server names</span>
+    <h2>Domains needing attention</h2>
+    <span class="muted small">{{ attention|length }} of {{ domain_total }} rows</span>
   </div>
+  <p class="muted small hintline">A name whose block's certificate does not cover it, or whose
+    certificate expires within 30 days. Names that are covered and in date are on the block cards
+    below.</p>
+  {% if not attention %}
+  <p class="ok small">Every name is covered by its block's certificate and in date.</p>
+  {% else %}
   <table class="tight">
     <tr><th>domain</th><th>block</th><th>host</th><th>SSL certificate</th><th>expires</th><th></th></tr>
-    {% for row in domains %}
+    {% for item in attention %}{% set row = item.row %}
     <tr>
       <td class="mono">{{ row.domain }}</td>
       <td class="muted mono">{{ row.block or '—' }}</td>
       <td class="muted">{{ row.host }}</td>
       <td class="mono">
-        {% if row.covered_by %}<span class="ok">{{ row.covered_by }}</span>
-        {% else %}<span class="bad">not covered</span>{% endif %}
+        {% if item.uncovered %}<span class="bad">not covered</span>
+        {% else %}<span class="ok">{{ row.covered_by }}</span>{% endif %}
       </td>
       <td class="{{ 'bad' if row.days_left is not none and row.days_left < 0 else '' }}">{{ row.days_left if row.days_left is not none else '—' }}d</td>
       <td>
-        {% if not row.covered_by and site.managed and row.block %}
+        {% if item.uncovered and not item.shared and site.managed and row.block %}
         <a class="button ghost" href="/sites/{{ site.key }}?issue={{ row.block|urlencode }}"
            data-dialog="issue-{{ row.block|replace('.', '-') }}">{{ ico('shield') }}Issue Certificate</a>
         {% endif %}
@@ -37,9 +44,6 @@
     </tr>
     {% endfor %}
   </table>
-  {% if site.missing_in_cert %}
-  <p class="warn small">In the vhost but not in the certificate:
-    {% for name in site.missing_in_cert %}<span class="chip">{{ name }}</span>{% endfor %}</p>
   {% endif %}
 </section>
 
@@ -95,7 +99,6 @@
   </span>
   {% endif %}
 </div>
-<div class="cards">
 <div class="cards">
   {% for block in site.managed_blocks %}
   <article class="blockcard{% if block.complete %} perfect{% endif %}" data-block="{{ block.block }}">
