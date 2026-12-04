@@ -870,3 +870,32 @@ name registered through the UI.
 
 `TESTING.md` level 1 says all of this, including the one-liner to make a record wrong on purpose.
 287 tests, `ruff` clean, smoke green.
+
+## One page, one group: the check happens where you are (2026-12-04)
+
+Reported as "it almost seems like there are 2 screens, one with numbered tasks and one with the
+actual tasks" — and it was: **Done started a new job group and redirected to it**, so the page you
+were reading (the DNS step with its record and its button) was replaced by a fresh plan with every
+step pending and a number.
+
+- **A re-check stays in the same group.** `recheck` and `register` now enqueue into the group the
+  page is already showing, so the URL, the cards and the open step survive. The unique index
+  `(source_group, host)` needed a semantic change to allow it: `source_group` is now the *preview this
+  run belongs to*, not the group, so a second run in the same group is legal while a second run for
+  one preview is still impossible.
+- **The step keeps its content while it is re-checked.** `_cards` tracks, per host, the newest row of
+  each kind (for the phase sentence and the job link) *and* the newest row that has a result (for the
+  steps). So the DNS step still shows its table, its record and its Copy button; only the button
+  becomes a disabled `⟳ Checking…`. On success the ticks fill in and the chain moves on by itself.
+- **When every host finishes, the page goes to the site.** `done_url` is set when nothing is pending
+  and every host's real run succeeded, and the page carries a 2-second meta refresh plus an
+  "Open the site" link — so a completed change lands on `/sites/<site>` instead of leaving you on a
+  finished run.
+- **Domains are newest first on the site page.** A managed change appends a name at the end of its
+  `server_name` and a block at the end of the file, so the table sorts by that position, reversed: a
+  name you just added is the first row, and a newer block comes before an older one. (Certificates
+  cannot order this: every row on a site shares the site's certificate.)
+
+Evidence: smoke asserts the re-check keeps the group id, that a finished change carries the refresh
+to `/sites/demo.planckly.com`, and that the site page lists `api.planckly.com` — added last — as the
+first domain row with the newer block above the older one. 289 tests, `ruff` clean, smoke green.

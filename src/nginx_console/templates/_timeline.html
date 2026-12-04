@@ -6,7 +6,7 @@
 #}
 {% from "_icons.html" import ico %}
 
-{% macro timeline(steps, group=None, stepped_up=True) %}
+{% macro timeline(steps, group=None, stepped_up=True, busy=False) %}
 <ol class="timeline">
   {% for step in steps %}
   <li class="step {{ step.kind }} {{ step.state }}" data-step="{{ step.key }}">
@@ -55,6 +55,9 @@
       {% endif %}
       {% if step.body %}<pre class="file">{{ step.body }}</pre>{% endif %}
       {% if group and step.register %}
+      {% if busy %}
+      <button class="button primary" disabled><span class="spinner" aria-hidden="true"></span>Checking…</button>
+      {% else %}
       <form method="post" action="/changes/{{ group }}/register" class="inline">
         {% if not stepped_up %}
         <label class="inline-code">code
@@ -64,7 +67,11 @@
         {% endif %}
         <button class="button primary" title="Register this name with acme-dns now">Register {{ step.register|length }} name{{ '' if step.register|length == 1 else 's' }} for me</button>
       </form>
+      {% endif %}
       {% elif group and step.kind == 'user' and step.state != 'pending' %}
+      {% if busy %}
+      <button class="button primary" disabled><span class="spinner" aria-hidden="true"></span>Checking…</button>
+      {% else %}
       <form method="post" action="/changes/{{ group }}/recheck" class="inline">
         {% if not stepped_up %}
         <label class="inline-code">code
@@ -74,6 +81,7 @@
         {% endif %}
         <button class="button primary" title="I have created the record — check again">Done</button>
       </form>
+      {% endif %}
       {% endif %}
       {% if step.note %}<p class="muted small">{{ step.note }}</p>{% endif %}
     </div>

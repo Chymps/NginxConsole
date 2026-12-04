@@ -76,15 +76,19 @@ def _confirm(request: Request, config: Config, change: ChangeRequest, form,
 
 
 async def _start_run(request: Request, request_obj: ChangeRequest, hosts: list[str],
-                     *, after: str | None = None) -> RedirectResponse:
+                     *, after: str | None = None, group: str | None = None) -> RedirectResponse:
     """Begin Process: one chain per host, dry run then real run, in the configured order.
 
     The step-up code was already checked by the caller, so this request is the authorization:
     both jobs are created here, from one validated request, with the real run depending on the
     dry run it was reviewed against.
+
+    `group` reuses an existing group when the change is being *checked again* — after a DNS record
+    was created, or a name registered. Staying in the same group is what keeps the run page one
+    page: the step you were looking at keeps its content and shows a spinner instead of a button.
     """
     principal = auth.require_user(request)
-    group = str(uuid.uuid4())
+    group = group or str(uuid.uuid4())
     # A chain group holds two jobs per host (its dry run and its real run), so a caller that built
     # the host list from the group's rows would ask for the same host twice — the unique index on
     # (source_group, host) then refuses the second apply, which is how this was caught.
@@ -243,28 +247,39 @@ def _adopt_state(row: dict | None) -> str:
 
 
 def _cards(rows: list[dict], change: ChangeRequest, config: Config) -> list[dict]:
-    """One card per host for a chain of (dry run, real run) jobs, in configured host order."""
+    """One card per host for the jobs of this change, in configured host order.
+
+    A group holds every attempt, in `created_at` order: a re-check adds another preview/apply pair
+    rather than starting a new page. So per host we keep the newest row of each kind (for the phase
+    sentence and the link) *and* the newest row that actually has a result (for the steps), which is
+    what lets the timeline keep its content while a fresh check is running.
+    """
     by_host: dict[str, dict] = {}
     order: list[str] = []
     for row in rows:
         host = row["host"]
         if host not in by_host:
-            by_host[host] = {"host": host, "preview": None, "apply": None, "adopt": None}
+            by_host[host] = {"host": host, "preview": None, "apply": None, "adopt": None,
+                             "result_row": None, "jobs": []}
             order.append(host)
         by_host[host][row["kind"]] = row
+        by_host[host]["jobs"].append(row)
+        if row.get("result"):
+            by_host[host]["result_row"] = row
     cards = []
     for host in order:
         card = by_host[host]
-        effective = _effective(card)
+        steps_row = card["result_row"] or _effective(card)
+        busy = any(row["status"] in ("queued", "running") for row in card["jobs"])
+        live = next((row for row in reversed(card["jobs"])
+                     if row["status"] in ("queued", "running")), None)
         cards.append({
-            "host": host, "preview": card["preview"], "apply": card["apply"],
-            "adopt": card["adopt"], "row": effective,
+            "host": host, "busy": busy, "steps_row": steps_row,
+            "row": live or card["result_row"] or (card["jobs"][-1] if card["jobs"] else None),
             "state": _adopt_state(card["adopt"]) or _run_state(card["preview"], card["apply"]),
-            "steps": steps_for(effective, change, config) if effective else [],
-            # Something is in flight on this host: the page spins a spinner next to the heading and
-            # keeps refreshing, so "it is doing something" never has to be guessed.
-            "busy": any(row and row["status"] in ("queued", "running")
-                        for row in (card["preview"], card["apply"], card["adopt"])),
+            "steps": steps_for(steps_row, change, config) if steps_row else [],
+            "failed": any(row["status"] == "failed" for row in card["jobs"]),
+            "succeeded": bool(card["apply"] and card["apply"]["status"] == "succeeded"),
         })
     return cards
 
@@ -278,13 +293,30 @@ async def change_page(request: Request, group: str):
         raise HTTPException(status_code=404, detail="no such change group")
     config: Config = request.app.state.config
     change = ChangeRequest.from_args(rows[0]["args"])
+    cards = _cards(rows, change, config)
+    pending = any(row["status"] in ("queued", "running") for row in rows)
+    # Everything finished on every host: the change is over, so send the operator to what it made.
+    done_url = ""
+    if not pending and cards and all(card["succeeded"] for card in cards):
+        site_key = _site_key(change)
+        if site_key:
+            done_url = "/sites/%s" % site_key
     return _render(request, "change.html", {
-        "group": group, "cards": _cards(rows, change, config), "change": change,
+        "group": group, "cards": cards, "change": change,
         "apply_title": "Register" if change.action == "register" else "Apply",
         "stepped_up": principal.stepped_up if principal else False,
-        "pending": any(row["status"] in ("queued", "running") for row in rows),
+        "pending": pending, "done_url": done_url,
         "crumbs_here": "run",
     })
+
+
+def _site_key(change: ChangeRequest) -> str:
+    """The site page this change belongs to, for the redirect once it finishes."""
+    if change.action in ("add-block", "add-names", "issue-cert"):
+        return change.site or ""
+    if change.action == "add" and change.names:
+        return change.names[0]
+    return ""
 
 
 @router.post("/changes/{group}/recheck")
@@ -307,7 +339,7 @@ async def change_recheck(request: Request, group: str):
     await auth.audit(request, "change.recheck",
                      detail={"group": group, "action": request_obj.action,
                              "names": request_obj.names, "hosts": hosts})
-    return await _start_run(request, request_obj, hosts)
+    return await _start_run(request, request_obj, hosts, group=group)
 
 
 def _unregistered(rows: list[dict]) -> list[str]:
@@ -395,7 +427,7 @@ async def change_register(request: Request, group: str):
     await auth.audit(request, "change.register",
                      detail={"group": group, "names": names, "registered_here": fresh,
                              "adopted_here": known, "copied_to": elsewhere})
-    return await _start_run(request, change, hosts, after=adopt_last)
+    return await _start_run(request, change, hosts, after=adopt_last, group=group)
 
 
 def _helper_message(run, fallback: str) -> str:

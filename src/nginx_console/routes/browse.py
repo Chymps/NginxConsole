@@ -80,6 +80,17 @@ async def render_site(request: Request, site_key: str, *, open_add: str | bool |
     if site is None:
         raise HTTPException(status_code=404, detail="no site called %r" % site_key)
     domains = [row for row in model.domains if row.site_key == site_key]
+    # Newest first: a managed change appends a new name at the end of its `server_name` and a new
+    # block at the end of the file, so "later in the file" is the closest thing to "added later" the
+    # data holds. Name position leads, block position breaks the tie — so a name you just added is
+    # the first row, and a block you just added comes before the older blocks' names.
+    order = {}
+    for host, blocks in site.blocks.items():
+        for block_index, block in enumerate(blocks):
+            for name_index, name in enumerate(block.names):
+                order.setdefault((name, host), (name_index, block_index))
+    far = (-1 << 16, -1 << 16)
+    domains.sort(key=lambda row: tuple(-n for n in order.get((row.domain, row.host), far)))
     open_add = _open_block_name(site, open_add, add_form)
     return _render(request, "site.html", model, {
         "site": site, "domains": domains, "crumbs_here": site.label,

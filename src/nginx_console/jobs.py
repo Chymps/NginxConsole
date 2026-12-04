@@ -82,7 +82,10 @@ async def enqueue_run(pool, *, group_id: str, hosts: list[str], user_id: str,
             await chain(pool, last, preview)
         elif after:
             await chain(pool, after, preview)
-        apply_id = await enqueue(pool, group_id=group_id, source_group=group_id, host=host,
+        # `source_group` is the preview this run belongs to, not the group: a change can be
+        # re-checked in the same group (after a DNS record was created), and the unique index
+        # (source_group, host) must then allow a second run rather than refuse it.
+        apply_id = await enqueue(pool, group_id=group_id, source_group=preview, host=host,
                                  user_id=user_id, kind="apply", request=request)
         await chain(pool, preview, apply_id)
         last = apply_id

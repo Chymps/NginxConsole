@@ -376,3 +376,5 @@ pre.cmd { background: #0d0d0f; margin: 0 0 8px; max-height: 220px; }
 @media (prefers-reduced-motion: reduce) {
   .spinner { animation: none; border-right-color: currentColor; opacity: .5; }
 }
+/* A disabled button while a check is running: the spinner carries the message, not a label. */
+.button[disabled] { opacity: .65; cursor: default; }

@@ -3,12 +3,18 @@
 {% from "_icons.html" import ico %}
 {% from "_timeline.html" import timeline %}
 {% block content %}
-{% if pending %}<meta http-equiv="refresh" content="3">{% endif %}
+{% if pending %}<meta http-equiv="refresh" content="3">
+{% elif done_url %}<meta http-equiv="refresh" content="2; url={{ done_url }}">{% endif %}
 <div class="page-head">
   <h1>{{ 'Registering names' if apply_title == 'Register' else 'Run' }}</h1>
   <p class="sub">One chain per host: a check first, then the change itself. What each step ran is
     in its details; the helper's raw output is in the host's job log.</p>
 </div>
+
+{% if done_url %}
+<p class="ok">Finished on every host. <a href="{{ done_url }}">Open the site</a> — taking you there
+  now.</p>
+{% endif %}
 
 {% for card in cards %}
 <section class="card hostcard">
@@ -20,13 +26,8 @@
     {% endif %}
   </div>
   <p class="run-state">{{ card.state }}</p>
-  {% if card.apply and card.preview %}
-  <p class="muted small">Two jobs on this host: the dry run
-    <a class="mono" href="/jobs/{{ card.preview.id }}">{{ card.preview.id[:8] }}</a> and the real run
-    <a class="mono" href="/jobs/{{ card.apply.id }}">{{ card.apply.id[:8] }}</a>.</p>
-  {% endif %}
 
-  {{ timeline(card.steps, group=group, stepped_up=stepped_up) }}
+  {{ timeline(card.steps, group=group, stepped_up=stepped_up, busy=card.busy) }}
 
   {% if card.row and card.row.output %}
   <details><summary>Helper output for {{ card.host }}</summary><pre>{{ card.row.output }}</pre></details>

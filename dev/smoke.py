@@ -280,7 +280,7 @@ def main() -> int:
         run_page = wait_for_run(group)
         assert "followed automatically" in run_page, "the real run did not follow the dry run"
         assert 'class="step-mark done"' in run_page, "finished steps must show the tick"
-        assert "Two jobs on this host" in run_page, "the chain must have a dry run and a real run"
+
         assert "Job log" in run_page, "the job log link must say what it is"
         assert run_page.count('class="step ') == 6, "the run page lost a step"
         for key in ("prereqs", "cert", "vhost", "test", "reload", "probe"):
@@ -320,6 +320,8 @@ def main() -> int:
         started = client.post("/changes/%s/register" % blocked_group, data={"totp": code()})
         show("POST register (inline)", started, expect=303)
         after_group = started.headers["location"].rsplit("/", 1)[-1]
+        assert after_group == blocked_group, \
+            "a re-check must stay on the same page, not start a second one"
         after = wait_for_run(after_group, want="followed automatically", tries=60)
         assert "followed automatically" in after, "Register must be enough to get the change through"
         registrations = (FAKE / "letsencrypt" / "acme-dns" / "registrations.json").read_text(
@@ -335,7 +337,9 @@ def main() -> int:
         assert site_file.exists(), "the vhost the run should have written is not there"
         assert "server_name demo.planckly.com;" in site_file.read_text(encoding="utf-8")
         assert 'class="step-mark done"' in after
-        print("    registered demo.planckly.com: the chain ran and wrote the vhost")
+        assert 'http-equiv="refresh" content="2; url=/sites/demo.planckly.com"' in after, \
+            "a finished change must take the operator to the site page"
+        print("    registered demo.planckly.com: same page, chain ran, then the site page")
 
         # A record pointing somewhere else still stops it, and Done is the way through: this is the
         # operator loop, exercised end to end in the harness.
@@ -403,7 +407,19 @@ def main() -> int:
             "the review does not say what an add-names change affects"
         names_run = wait_for_run(group2, tries=40)
         assert "followed automatically" in names_run, "the added name was never applied"
-        print("    add-names ran through the same one-click chain")
+        orders = []
+        for _ in range(30):
+            page = client.get("/sites/%s" % NEW_SITE).text
+            table = page[page.find("<h2>Domains"):]
+            orders = _re.findall(r'<td class="mono">([^<]+)</td>', table)
+            if "api.planckly.com" in orders:
+                break
+            time.sleep(1)
+        assert orders and orders[0] == "api.planckly.com", \
+            "the name just added must be the first row, not wherever the alphabet puts it"
+        assert orders.index("shop.app.planckly.com") < orders.index(str(NEW_SITE)), \
+            "a newer block must come before an older one"
+        print("    add-names ran through the one-click chain; domains are newest first")
 
         response = client.post("/logout")
         show("POST /logout", response, expect=303)
