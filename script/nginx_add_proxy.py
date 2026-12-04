@@ -1596,6 +1596,215 @@ def action_issue_cert(ctx: Context, args: argparse.Namespace, log: Log) -> dict:
             result["warnings"].append("no response on loopback for https://%s/" % item["name"])
     return result
 
+
+# --------------------------------------------------------------------- extract a block
+#
+# Move one server block into a site file of its own, keeping its body byte for byte (its locations,
+# headers and comments are the reason it was hand-written) and giving it the managed metadata header
+# so the console can maintain it from then on.
+#
+# Downtime: none, by construction. nginx keeps serving the config it loaded, so the two files are
+# written, gated through `nginx -t` and only then reloaded once. If the gate fails, both files are
+# put back exactly as they were and the reload never happens — the running config never changed.
+
+def find_any_site(ctx: Context, key: str) -> "Site":
+    """Like find_site, but a hand-written file is welcome — extraction is how it becomes managed."""
+    for site in sites(ctx):
+        stem = os.path.basename(site.path)
+        if site.primary == key or key in site.names or stem == key or stem.rpartition(".")[0] == key:
+            return site
+    raise Fail(EXIT_PREREQ, "site_missing", "no site file matches %r" % key)
+
+
+def _block_bytes(site: "Site", block: dict) -> str:
+    """The block's own text, with the `# block:`/`# names:` lines that belong to it.
+
+    For the first block those lines are the *file* header, so they are left behind — the new file
+    gets its own header instead, and the old file keeps its identity.
+    """
+    start = block["start"] if block["index"] == 0 else block["header_start"]
+    return site.raw[start:block["end"]]
+
+
+def _retarget_cert(text: str, ctx: Context, cert_name: str) -> str:
+    """Point the moved block at `${cert_name}`'s lineage, touching only the two ssl_certificate lines."""
+    fullchain, key = ctx.live_paths(cert_name)
+    out = []
+    for line in text.splitlines(keepends=True):
+        stripped = line.strip()
+        if stripped.startswith("ssl_certificate_key"):
+            # a lambda, not a replacement string: a Windows path is full of backslash escapes
+            line = re.sub(r"\S+;", lambda _match: key + ";", line, count=1)
+        elif stripped.startswith("ssl_certificate "):
+            line = re.sub(r"\S+;", lambda _match: fullchain + ";", line, count=1)
+        out.append(line)
+    return "".join(out)
+
+
+def _managed_header(primary: str, block: dict, cert_name: str) -> str:
+    return (MARKER + "\n"
+            "# site: %s\n"
+            "# names: %s\n"
+            "# upstream: %s:%s\n"
+            "# max-body: %s\n"
+            "# cert-name: %s\n" % (
+                primary, " ".join(block["names"]), block["upstream_host"],
+                block["upstream_port"], block["max_body"], cert_name))
+
+
+def _rewrite_file_header(raw: str, block: dict) -> str:
+    """Refresh the file header's block facts from the block that is now first.
+
+    `blocks_meta` reads everything before the first `server {` as that block's metadata, so
+    removing the first block would otherwise leave the next one described by the old names.
+    """
+    cut = raw.find("server {")
+    if cut < 0:
+        return raw
+    head, tail = raw[:cut], raw[cut:]
+    values = {"names": " ".join(block["names"]),
+              "upstream": "%s:%s" % (block["upstream_host"], block["upstream_port"]),
+              "max-body": block["max_body"],
+              "cert-name": block["cert_name"]}
+    for key, value in values.items():
+        head = re.sub(r"(?m)^# %s: .*$" % re.escape(key), "# %s: %s" % (key, value), head)
+    return head + tail
+
+
+def action_extract_block(ctx: Context, args: argparse.Namespace, log: Log) -> dict:
+    site = find_any_site(ctx, args.site)
+    block = _target_block(site, args.block)
+    names = list(block["names"])
+    if not names:
+        raise Fail(EXIT_USAGE, "usage", "that block has no server_name")
+    for name in names:
+        validate_name(name)
+    primary = names[0]
+    new_path = ctx.site_path(primary)
+    if os.path.exists(new_path):
+        raise Fail(EXIT_CONFLICT, "site_exists",
+                   "%s already exists — the block cannot move there" % new_path)
+
+    # A name may only be served from one *file*: inside this file the operator already had the
+    # overlap (certbot writes a `listen 80` redirect block with the same server_name), and splitting
+    # the file does not create a new conflict — nginx resolves by listen address, not by file.
+    for other in sites(ctx):
+        if os.path.realpath(other.path) == os.path.realpath(site.path):
+            continue
+        for candidate in other.blocks_meta:
+            clash = [name for name in names if name in candidate["names"]]
+            if clash:
+                raise Fail(EXIT_CONFLICT, "name_in_use",
+                           "%s already appears in %s" % (clash[0], other.path))
+
+    owner_cert = block["cert_name"] or ""
+    owned = _cert_owned_by_block(ctx, site, block)
+    if owned and owner_cert == primary:
+        mode = "reuse"          # the lineage is already named after the site it is moving to
+    elif getattr(args, "keep_cert", False):
+        mode = "keep"           # share it on purpose; the console flags the double coverage
+    else:
+        mode = "issue"          # give the extracted site a certificate of its own
+
+    remaining = [b for b in site.blocks_meta if b["index"] != block["index"]]
+    result: dict = {
+        "schema": SCHEMA, "ok": True, "error": None, "action": "extract-block",
+        "dry_run": bool(getattr(args, "dry_run", False)), "applied": False,
+        "site": site.primary, "block": block["block"], "new_site": primary,
+        "names": {"before": [], "after": names, "added": names},
+        "upstream": {"host": block["upstream_host"], "port": int(block["upstream_port"] or 0),
+                     "reachable": upstream_reachable(block["upstream_host"],
+                                                     int(block["upstream_port"] or 0))},
+        "cert": {"mode": mode, "cert_name": primary if mode == "issue" else owner_cert,
+                 "foreign": None if mode != "issue" else bool(owner_cert)},
+        "prereqs": [],
+        "vhost": {"path": new_path, "action": "create", "diff": ""},
+        "removed": {"path": site.path,
+                    "blocks_before": len(site.blocks_meta),
+                    "blocks_after": len(remaining),
+                    "enabled_after": site.enabled,
+                    "diff": ""},
+        "warnings": [], "nginx_test": None, "reload": None, "probes": [], "archived": None,
+    }
+
+    block_text = _block_bytes(site, block)
+    if mode == "issue":
+        block_text = _retarget_cert(block_text, ctx, primary)
+        result["prereqs"] = check_prereqs(ctx, names, registrations(ctx))
+        require_prereqs(result["prereqs"], dict(result, ok=True, error=None))
+        if not result["dry_run"]:
+            issue(ctx, names, primary, log)
+            result["cert"]["cert_name"] = primary
+    if mode in ("keep", "issue"):
+        # Harmless overlap, but the operator should see it: the old lineage still lists these names.
+        result["warnings"].append(
+            "the certificate %s still covers %s; the extracted site uses %s"
+            % (owner_cert or "?", ", ".join(names), result["cert"]["cert_name"]))
+
+    new_content = _managed_header(primary, dict(block, names=names),
+                                  result["cert"]["cert_name"]) + "\n" + block_text.lstrip("\n")
+    if not new_content.endswith("\n"):
+        new_content += "\n"
+    cut = block["start"] if block["index"] == 0 else block["header_start"]
+    old_raw = re.sub(r"\n{3,}", "\n\n", site.raw[:cut] + site.raw[block["end"]:])
+    if remaining:
+        old_raw = _rewrite_file_header(old_raw, remaining[0])
+    result["vhost"]["diff"] = new_content
+    result["removed"]["diff"] = unified_diff(site.raw, old_raw, site.path)
+    if not remaining:
+        result["warnings"].append(
+            "%s has no server blocks left; it is still valid and enabled — remove it when you are "
+            "ready" % os.path.basename(site.path))
+
+    if result["dry_run"]:
+        log("would move block %s of %s into %s" % (block["block"], site.path, new_path))
+        return result
+
+    # --- the write, with one nginx -t gate and one reload -----------------------------
+    backup_dir = os.path.join(ctx.archive_dir, "extract-%s" % _stamp())
+    os.makedirs(backup_dir, exist_ok=True)
+    shutil.copy2(site.path, os.path.join(backup_dir, os.path.basename(site.path)))
+    result["archived"] = backup_dir
+
+    write_atomic(new_path, new_content)
+    enable(ctx, os.path.basename(new_path), new_path)
+    try:
+        write_atomic(site.path, old_raw)
+    except BaseException:
+        write_atomic(site.path, site.raw)
+        disable(ctx, os.path.basename(new_path))
+        if os.path.exists(new_path):
+            os.unlink(new_path)
+        raise
+
+    test = nginx_test(ctx)
+    result["nginx_test"] = test
+    if not test["ok"]:
+        # Put both files back exactly as they were: nginx is still serving the old config, so
+        # nothing was ever down, and nothing is left half-moved.
+        rejected = os.path.join(backup_dir, "rejected-%s" % os.path.basename(new_path))
+        shutil.move(new_path, rejected)
+        disable(ctx, os.path.basename(new_path))
+        write_atomic(site.path, site.raw)
+        result["rejected"] = rejected
+        raise Fail(EXIT_NGINX_TEST, "nginx_test_failed",
+                   "nginx -t rejected the moved config; both files were restored, the rejected "
+                   "one is in %s" % rejected, data=result)
+
+    loaded = reload_nginx(ctx)
+    result["reload"] = loaded
+    if not loaded["ok"]:
+        raise Fail(EXIT_RELOAD, "reload_failed",
+                   "the config is valid but reloading nginx failed: %s" % loaded["output"],
+                   data=result)
+    result["applied"] = True
+    log("moved block %s from %s into %s" % (block["block"], site.path, new_path))
+    result["probes"] = [probe(ctx, name) for name in names]
+    for item in result["probes"]:
+        if item["status"] == "000":
+            result["warnings"].append("no response on loopback for https://%s/" % item["name"])
+    return result
+
 def action_inventory(ctx: Context) -> dict:
     all_sites = sites(ctx)
     certs = lineages(ctx)
@@ -1631,6 +1840,15 @@ def _site_payload(site: Site) -> dict:
         "raw_bytes": len(body.encode("utf-8", "replace")),
         "raw_truncated": len(body.encode("utf-8", "replace")) > MAX_RAW_BYTES,
         "managed_info": None,
+        # Every block, for a hand-written file too: it is how the console can offer to move one
+        # into a file of its own (which is also how a hand-written file becomes managed).
+        "block_list": [
+            {"block": block["block"], "names": list(block["names"]),
+             "cert_name": block["cert_name"], "has_cert": bool(block.get("has_cert")),
+             "upstream_host": block["upstream_host"],
+             "upstream_port": block["upstream_port"] or None,
+             "max_body": block["max_body"]}
+            for block in site.blocks_meta if block["names"]],
         "servers": [],
     }
     if site.managed:
@@ -1765,6 +1983,14 @@ def build_parser() -> argparse.ArgumentParser:
     iss.add_argument("--block", required=True, help="which server block")
     iss.add_argument("--dry-run", action="store_true")
     iss.add_argument("--json", action="store_true")
+
+    ext = sub.add_parser("extract-block",
+                         help="move one server block into a managed site file of its own")
+    ext.add_argument("site")
+    ext.add_argument("block")
+    ext.add_argument("--dry-run", action="store_true")
+    ext.add_argument("--keep-cert", action="store_true")
+    ext.add_argument("--json", action="store_true")
 
     reg = sub.add_parser("register",
                          help="register names with acme-dns and print the CNAME to create")
@@ -1919,6 +2145,9 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "issue-cert":
             with Lock(ctx.lock_file):
                 result = action_issue_cert(ctx, args, log)
+        elif args.command == "extract-block":
+            with Lock(ctx.lock_file):
+                result = action_extract_block(ctx, args, log)
         elif args.command == "register":
             with Lock(ctx.lock_file):
                 result = action_register(ctx, args, log)

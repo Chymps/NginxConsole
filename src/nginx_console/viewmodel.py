@@ -214,6 +214,26 @@ def build(snapshots: dict[str, dict], config: Config, cards: list[dict],
                         "cert_owned": bool(info.get("cert_owned")),
                         "missing_in_cert": list(info.get("missing_in_cert") or []),
                     }]
+            if not site.managed_blocks:
+                # A hand-written file still has blocks, and they are exactly what "move this block
+                # into its own file" needs. `block_list` comes from the helper for every site; the
+                # managed path above is the richer one when the file has the header.
+                for item in row.get("block_list") or []:
+                    known = next((b for b in site.managed_blocks
+                                  if b["block"] == item["block"]), None)
+                    if known is None:
+                        site.managed_blocks.append({
+                            "block": item["block"], "names": list(item["names"]),
+                            "upstream_host": item.get("upstream_host"),
+                            "upstream_port": item.get("upstream_port"),
+                            "max_body": item.get("max_body"),
+                            "cert_name": item.get("cert_name"),
+                            "cert_owned": item.get("cert_name") == item["block"],
+                            "missing_in_cert": [], "has_cert": bool(item.get("has_cert")),
+                            "seen_on": [host], "hand_written": not site.managed,
+                        })
+                    elif host not in known.get("seen_on", []):
+                        known.setdefault("seen_on", []).append(host)
 
 
     # names, upstream and certificate for files the bash tool wrote (no header)
@@ -241,6 +261,7 @@ def build(snapshots: dict[str, dict], config: Config, cards: list[dict],
         # table is where a silent host shows up.
         site.missing_hosts = [host for host in reporting if host not in site.hosts]
         site.flags = _site_flags(site)
+        _mark_shared_coverage(site, certs)
     # hand-written files get the same cards, from their own server blocks; the console
     # shows them read-only because the helper will not edit a file it did not write
     for site in sites.values():
@@ -376,3 +397,23 @@ async def load(app) -> "Model":
         if card.get("queued") and not card.get("stale"):
             alerts.append("%s has %d queued job(s)" % (card["host"], card["queued"]))
     return build(snapshots, config, cards, alerts)
+
+def _mark_shared_coverage(site: SiteView, certs: dict[str, list[dict]]) -> None:
+    """Flag names another certificate also lists — harmless, but worth seeing.
+
+    Extracting a block gives it its own certificate and leaves the old lineage alone: its SANs still
+    cover the moved names even though nothing serves them from it any more. Nothing breaks (two
+    valid certificates may cover one name), so this only marks it on the block, with the certificate
+    named in a tooltip — no warning, no action.
+    """
+    for block in site.managed_blocks:
+        names = block.get("names") or []
+        own = block.get("cert_name") or ""
+        others: list[str] = []
+        for host in site.hosts:
+            for cert in certs.get(host, []):
+                if cert.get("name") == own or cert.get("name") in others:
+                    continue
+                if any(name in (cert.get("names") or []) for name in names):
+                    others.append(cert["name"])
+        block["also_covered_by"] = others

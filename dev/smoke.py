@@ -169,8 +169,8 @@ def main() -> int:
             "a hand-written site needs its block cards"
         assert 'data-dialog="add-names-1"' not in hand, \
             "a hand-written file must not offer edits"
-        assert "shared certificate" not in hand, \
-            "a hand-written block must not claim a shared certificate it cannot know about"
+        assert 'class="tag">shared certificate' not in hand, \
+            "a hand-written block must not carry the managed 'shared certificate' tag"
         assert "add blocks with the CLI" in hand and 'id="cli-blocks-help"' in hand, \
             "a hand-written file needs the CLI note and the dialog behind its ?"
         assert 'data-dialog="add-block-dialog"' not in hand, \
@@ -420,6 +420,38 @@ def main() -> int:
         assert orders.index("shop.app.planckly.com") < orders.index(str(NEW_SITE)), \
             "a newer block must come before an older one"
         print("    add-names ran through the one-click chain; domains are newest first")
+
+        # extract a block out of the hand-written `planckly` file: it must move byte for byte,
+        # become managed, and leave the old file valid
+        site_page = show("GET /sites/planckly", client.get("/sites/planckly"))
+        assert 'action="/sites/planckly/extract-block"' in site_page, \
+            "every block must offer to move into its own file"
+        assert "Move To Its Own File" in site_page, "the button must be title case"
+        extract = client.post("/sites/planckly/extract-block",
+                              data={"block": "loyalty.game.planckly.com"})
+        show("POST extract-block (review)", extract, expect=200)
+        assert "Move block loyalty.game.planckly.com" in extract.text, \
+            "the review page must say which block moves"
+        started = client.post("/sites/planckly/extract-block",
+                              data={"block": "loyalty.game.planckly.com", "confirmed": "1",
+                                    "totp": code()})
+        show("POST extract-block (begin)", started, expect=303)
+        extract_group = started.headers["location"].rsplit("/", 1)[-1]
+        moved = wait_for_run(extract_group, want="followed automatically", tries=60)
+        assert "Move the block into its own file" in moved, "the plan must name the step"
+        new_file = FAKE / "nginx" / "sites-available" / "loyalty.game.planckly.com"
+        old_file = FAKE / "nginx" / "sites-available" / "planckly"
+        assert new_file.exists(), "the block was not moved into its own file"
+        new_text = new_file.read_text(encoding="utf-8")
+        assert new_text.startswith("# managed-by: nginx-add-proxy\n"), \
+            "the extracted file must be managed"
+        assert "server_name loyalty.game.planckly.com;" in new_text
+        assert "proxy_pass http://127.0.0.1:4173;" in new_text, "the body must survive byte for byte"
+        old_text = old_file.read_text(encoding="utf-8")
+        assert "loyalty.game.planckly.com" not in old_text, "the block must leave the old file"
+        assert "nginx.planckly.com" in old_text, "the other block must stay"
+        assert "map $http_upgrade" in old_text, "and so must everything above the blocks"
+        print("    extracted loyalty.game.planckly.com into a managed file of its own")
 
         response = client.post("/logout")
         show("POST /logout", response, expect=303)

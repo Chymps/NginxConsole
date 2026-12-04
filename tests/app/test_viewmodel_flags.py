@@ -123,3 +123,22 @@ def test_host_cards_mark_a_host_stale_after_three_intervals():
     cards = {card["host"]: card for card in inventory.host_cards(snapshots, cfg, {})}
     assert cards["api01"]["stale"] is False
     assert cards["api02"]["stale"] is True, "3 x 300s = 900s is the stale threshold"
+
+# ------------------------------------------------ the extracted block's flag
+
+def test_a_certificate_that_still_covers_a_block_is_flagged_not_warned():
+    """Extraction leaves the old lineage alone: it keeps the SANs, which is harmless but visible."""
+    from nginx_console import viewmodel
+
+    site = viewmodel.SiteView(key="planckly", label="planckly", file="planckly", managed=True,
+                              hosts=["api01"])
+    site.managed_blocks = [{"block": "chat2.planckly.com", "names": ["chat2.planckly.com"],
+                            "cert_name": "chat2.planckly.com"}]
+    certs = {"api01": [
+        {"name": "chat2.planckly.com", "names": ["chat2.planckly.com"]},
+        {"name": "api2.planckly.com-0001",
+         "names": ["api2.planckly.com", "chat2.planckly.com"]},
+        {"name": "unrelated.planckly.com", "names": ["unrelated.planckly.com"]},
+    ]}
+    viewmodel._mark_shared_coverage(site, certs)
+    assert site.managed_blocks[0]["also_covered_by"] == ["api2.planckly.com-0001"]

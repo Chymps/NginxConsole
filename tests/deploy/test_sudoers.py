@@ -35,6 +35,10 @@ REQUESTS = {
     # acme-dns, `--adopt` on the other one. Both must still match the single `register *` pattern.
     "register-share": ChangeRequest(action="register", names=["demo.planckly.com"], share=True),
     "register-adopt": ChangeRequest(action="register-adopt", names=["demo.planckly.com"]),
+    "extract-block": ChangeRequest(action="extract-block", names=[], site="planckly",
+                                   block="chat2.planckly.com"),
+    "extract-block-keep": ChangeRequest(action="extract-block", names=[], site="planckly",
+                                        block="chat2.planckly.com", keep_cert=True),
 }
 
 
@@ -78,9 +82,10 @@ def test_nothing_else_is_permitted():
         ("add-block", "*"),
         ("add-names", "*"),
         ("issue-cert", "*"),
+        ("extract-block", "*"),
         ("register", "*"),
         ("inventory", "--json"),
-    }, "deploy/sudoers allows more or less than the six subcommands the code can emit"
+    }, "deploy/sudoers allows more or less than the seven subcommands the code can emit"
 
 
 def test_destructive_and_human_commands_are_unreachable():

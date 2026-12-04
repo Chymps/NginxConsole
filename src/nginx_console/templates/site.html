@@ -119,10 +119,60 @@
       {% else %}
       <span class="muted small">hand-written file — add names with the CLI</span>
       {% endif %}
+      <a class="button ghost" href="/sites/{{ site.key }}?extract={{ block.block|urlencode }}"
+         data-dialog="extract-{{ loop.index }}"
+         title="Copy this block, byte for byte, into a managed file of its own and remove it from here. The new site gets its own certificate when it can.">{{ ico('arrow') }}Move To Its Own File</a>
+      {% for other in block.also_covered_by or [] %}
+      <span class="muted small" title="{{ other }} also lists these names, and no longer serves them — harmless, and nothing is removed.">also covered by {{ other }}</span>
+      {% endfor %}
     </footer>
   </article>
   {% endfor %}
 </div>
+
+{% for block in site.managed_blocks %}
+<dialog id="extract-{{ loop.index }}"{{ ' open' if open_extract == block.block }}>
+  <form method="post" action="/sites/{{ site.key }}/extract-block">
+    <input type="hidden" name="block" value="{{ block.block }}">
+    <div class="dialog-head">
+      <h2>Move {{ block.block }} to its own file</h2>
+      <button type="button" class="dialog-x" data-close aria-label="close">×</button>
+    </div>
+    <div class="dialog-body">
+      {% if extract_error %}<p class="bad">{{ extract_error }}</p>{% endif %}
+      <p>The block is copied <strong>byte for byte</strong> — its locations, headers and comments
+        stay exactly as they are — into <span class="mono">{{ block.names[0] if block.names else block.block }}</span>,
+        with a managed header, and removed from <span class="mono">{{ site.file }}</span>.</p>
+      <p class="muted small">
+        {% if site.managed %}The file keeps its other blocks.{% else %}
+        This file is hand-written: after the move it is still yours, and the extracted block becomes
+        a managed site.{% endif %}
+        About {% if site.hosts|length > 1 %}each host{% else %}the host{% endif %}: both files are
+        written, tested with <span class="mono">nginx -t</span> and reloaded once — nginx keeps
+        serving the old config until that reload, and a failed test puts both files back.
+      </p>
+      <p class="muted small">
+        {% if block.cert_owned and block.cert_name == block.block %}
+        The certificate <span class="mono">{{ block.cert_name }}</span> is already named after the new
+        file, so it moves with the block.
+        {% else %}
+        This block shares the certificate <span class="mono">{{ block.cert_name or '(none)' }}</span>
+        with another block, so the new file gets a certificate of its own (the name must be
+        registered with acme-dns and its CNAME must resolve, or the change stops at the DNS step).
+        The old certificate is left alone: it keeps listing these names, which is harmless, and the
+        site page shows that overlap.
+        {% endif %}
+      </p>
+      <label class="check"><input type="checkbox" name="keep_cert" value="1">
+        Keep the shared certificate instead (no new certificate; the overlap is flagged)</label>
+    </div>
+    <div class="dialog-foot">
+      <button type="button" class="button ghost" data-close>{{ ico('x') }}Cancel</button>
+      <button class="button primary">{{ ico('arrow') }}Review And Move</button>
+    </div>
+  </form>
+</dialog>
+{% endfor %}
 
 <section class="panel">
   <div class="panel-head"><h2>Configuration</h2><span class="muted small">from the file header</span></div>

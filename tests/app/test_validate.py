@@ -185,3 +185,34 @@ def test_a_site_that_is_not_a_file_name_is_refused(site):
 def test_a_block_is_still_validated_as_a_domain():
     with pytest.raises(Invalid):
         build_add_names("app.planckly.com", "shop.planckly.com", config(), block="not a domain")
+
+# ------------------------------------------------ extracting a block (the request type)
+
+def test_extract_block_is_a_site_and_an_opaque_block():
+    from nginx_console.validate import build_extract_block, helper_argv
+
+    change = build_extract_block("planckly", "chat2.planckly.com", False, config())
+    assert change.action == "extract-block"
+    assert change.site == "planckly" and change.block == "chat2.planckly.com"
+    argv = helper_argv(change, "/usr/local/sbin/nginx-add-proxy", dry_run=False)
+    tail = [part for part in argv if part != "--json"]
+    assert tail[-3:] == ["extract-block", "planckly", "chat2.planckly.com"], argv
+
+
+def test_extract_block_keep_cert_is_a_flag_in_the_argv():
+    from nginx_console.validate import build_extract_block, helper_argv
+
+    change = build_extract_block("planckly", "chat2.planckly.com", True, config())
+    argv = helper_argv(change, "/usr/local/sbin/nginx-add-proxy", dry_run=False)
+    assert "--keep-cert" in argv, argv
+    assert change.args_hash() != build_extract_block("planckly", "chat2.planckly.com", False,
+                                                     config()).args_hash()
+
+
+def test_extract_block_accepts_the_default_server_block_and_refuses_junk():
+    from nginx_console.validate import Invalid, build_extract_block
+
+    assert build_extract_block("planckly", "_", False, config()).block == "_"
+    for bad in ("", "  ", "a b", "a\nb", "-x", "x" * 300):
+        with pytest.raises(Invalid):
+            build_extract_block("planckly", bad, False, config())

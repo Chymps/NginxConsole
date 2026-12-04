@@ -235,3 +235,24 @@ refuses; it never edits the contents and never touches a name that already has n
 - Add `ProtectSystem`, `ProtectHome`, `ReadOnlyPaths`, `RestrictAddressFamilies` or
   `NoNewPrivileges` to the unit: the sudo'd helper inherits the sandbox and will fail mid-apply.
 - Deploy while a job is running. `install.sh` refuses; do not work around it.
+
+## 7. Move a block into its own file
+
+Use it to untangle a file that has grown too many blocks, and to turn one hand-written block into a
+managed site. **Blocks** on the site page → **Move To Its Own File** on the block you want.
+
+What happens, in order:
+
+1. A review page: the block, the file it leaves, and whether the certificate moves with it or a new
+   one is issued.
+2. **Begin Process**. On each host the helper writes the new file (header plus the block's bytes),
+   removes the block from the old one, tests with `nginx -t`, and reloads **once**. nginx keeps
+   serving the old config until that reload; a failed test restores both files and reloads nothing.
+3. If the block was sharing a certificate, the new site gets its own (so the name must be registered
+   with acme-dns and its CNAME must resolve — the DNS step will say so). The old certificate is left
+   alone: it still lists the moved names, which is harmless. The site page shows
+   "also covered by &lt;lineage&gt;" on that block so the overlap is visible.
+4. Tick **Keep the shared certificate** to skip the new certificate entirely; the same flag is shown.
+
+The old file is never deleted, even when the move leaves it with no blocks: it stays valid and
+enabled, and removing it is a deliberate CLI act.

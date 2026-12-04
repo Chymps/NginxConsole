@@ -73,7 +73,8 @@ async def overview(request: Request):
 async def render_site(request: Request, site_key: str, *, open_add: str | bool | None = None,
                       add_error: str | None = None, add_form: dict | None = None,
                       open_block: bool = False, block_error: str | None = None,
-                      block_form: dict | None = None, status_code: int = 200):
+                      block_form: dict | None = None, open_extract: str | bool | None = None,
+                      extract_error: str | None = None, status_code: int = 200):
     """The site page, also used when one of its dialogs comes back with an error."""
     model = await viewmodel.load(request.app)
     site = model.site(site_key)
@@ -98,6 +99,9 @@ async def render_site(request: Request, site_key: str, *, open_add: str | bool |
         "open_block": open_block, "block_error": block_error,
         "block_form": block_form or {}, "upstreams": request.app.state.config.upstream_hosts,
         "open_issue": request.query_params.get("issue"),
+        "open_extract": open_extract if open_extract is not None
+        else request.query_params.get("extract"),
+        "extract_error": extract_error,
         "open_rename": request.query_params.get("rename"),
         "open_cli": request.query_params.get("cli"),
     }, status_code=status_code)

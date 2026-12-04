@@ -40,7 +40,7 @@ Non-goals (v1)
 | Dependencies on hosts | pre-built wheels vendored into `/opt/nginx-console/vendor`; no pip, venv or compiler on hosts | `/home/nginxadmin/.nvm` (~150 MB) |
 | Helper | `nginx-add-proxy` ported to **one stdlib-only Python file**; adds multi-name, `add-names`, `inventory`, `--json` | bash script |
 | Reads | via helper `inventory --json` (root, sudo) | `setfacl` on `/etc/nginx` and `/etc/letsencrypt` (also exposed `privkey*.pem`) |
-| Sudoers | one binary, six fixed patterns | three binaries |
+| Sudoers | one binary, seven fixed patterns | three binaries |
 | Reload button | removed; `add`/`add-names` already test and reload with rollback | `POST /api/nginx/reload` |
 | Roles | `operator`, `admin` (no `viewer`) | viewer / operator / admin |
 | Health endpoints | none; the static `/healthz` in both vhosts is never touched | a DB-status `/healthz` route and an "add liveness to monitoring" task |
@@ -224,7 +224,7 @@ The helper is the privileged seam, so it is the most carefully specified part.
 | `add-block SITE NAME PORT [--alias NAME]... [--host ADDR] [--max-body SIZE] [--dry-run] [--json]` | Another server block **inside an existing managed file**, with its own certificate lineage. Existing blocks keep their exact text. |
 | `add-names SITE [--block BLOCK] NAME [NAME]... [--dry-run] [--json]` | Adds names to one block and expands **that block's** certificate. `--block` is required once a file holds more than one block. |
 | `issue-cert SITE --block BLOCK [--dry-run] [--json]` | Issue the certificate a block's existing names need, without touching the vhost. |
-| `register NAME [NAME]... [--dry-run] [--json] [--share] [--adopt]` | **Additive**: register names with acme-dns and return the CNAME target to create. Writes only `registrations.json` (atomic, 0600, one backup); no nginx write, no certificate, no reload. `--share` adds the credentials to the JSON for the console to copy to the other host; `--adopt` writes the registrations read from **stdin**, which is how the second host gets the same account without a second API call or a password in argv. |
+| `extract-block SITE BLOCK [--dry-run] [--keep-cert] [--json]` | **Moves one block**: writes it byte for byte into a managed file of its own and removes it from the old one, with one `nginx -t` gate and one reload, rolling both files back on failure. Issues a certificate for the moved block when it was sharing one (§6.10). |`n| `register NAME [NAME]... [--dry-run] [--json] [--share] [--adopt]` | **Additive**: register names with acme-dns and return the CNAME target to create. Writes only `registrations.json` (atomic, 0600, one backup); no nginx write, no certificate, no reload. `--share` adds the credentials to the JSON for the console to copy to the other host; `--adopt` writes the registrations read from **stdin**, which is how the second host gets the same account without a second API call or a password in argv. |
 | `inventory --json` | Read-only snapshot of nginx, certs, sites (§5.8). |
 | `test [--json]` | `nginx -t`, for a human; not reachable from the console (§4). |
 | `list` | human text, unchanged. |
@@ -824,3 +824,30 @@ the host. Nothing is written to `/root/db_backup`.
 - A database dump inside the backup job, once a client on the hosts is acceptable; today the database is
   restored by re-inviting users.
 - An off-site copy of `/root/work/nginx-console/backups` (the archive currently never leaves the host).
+### 6.10 Extracting a block into its own file
+
+A file that grew too many blocks can be untangled one block at a time, and a hand-written file can
+become managed the same way. `extract-block SITE BLOCK [--dry-run] [--keep-cert]`:
+
+- **The block's bytes move; they are not re-rendered.** Its locations, headers, `if` blocks and
+  comments are the reason it was hand-written, so the new file is a managed header plus the block
+  exactly as it was. Only the two `ssl_certificate` lines are rewritten, and only when the block gets
+  a certificate of its own.
+- **Zero downtime, by construction.** nginx serves the config it loaded, so both files are written
+  first and the reload happens once, after `nginx -t` passes. If the test fails, both files are put
+  back byte for byte, the new file and its `sites-enabled` link are removed, the rejected file is
+  archived, and nothing was ever reloaded — a change that fails leaves the running config untouched.
+  The whole operation takes the helper lock, so it cannot interleave with another change on the host.
+- **The certificate** is decided before anything is written: a block whose lineage is already named
+  after it takes that lineage with it (`reuse`); a block sharing somebody else's gets a certificate of
+  its own (`issue`, which needs the same prerequisites as any issue — a registration and a resolving
+  CNAME, or the change stops at the DNS step); `--keep-cert` shares it deliberately.
+- **The old certificate is left alone.** Its SANs still cover the moved names even though nothing
+  serves them from it. That is harmless — two valid certificates may cover one name, and browsers do
+  not care which was presented — so nothing re-issues it. The console flags it instead: the block on
+  the site page shows "also covered by `<lineage>`", with a tooltip saying nothing is removed.
+- **The old file stays.** Its other blocks stay where they were, its header is rewritten from the
+  block that is now first (that is what `blocks_meta` reads), and if it has no blocks left it stays
+  valid and enabled. Deleting a file is still a CLI act, never the console's.
+- A name served by another *file* is refused (`name_in_use`); the same name twice inside one file is
+  fine, because certbot already writes a `listen 80` redirect block beside every TLS block.

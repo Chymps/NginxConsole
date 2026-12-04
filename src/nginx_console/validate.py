@@ -124,7 +124,7 @@ def check_body(value: str) -> str:
 
 @dataclass(frozen=True)
 class ChangeRequest:
-    action: str            # add | add-block | add-names | issue-cert | register | register-adopt
+    action: str   # add | add-block | add-names | issue-cert | extract-block | register | register-adopt
     names: list[str]
     upstream_host: str | None = None
     port: int | None = None
@@ -132,10 +132,14 @@ class ChangeRequest:
     site: str | None = None          # the managed file to change
     block: str | None = None         # the server block to change (add-names)
     share: bool = False              # register: include the credentials so another host can adopt
+    keep_cert: bool = False          # extract-block: move the block but keep its current lineage
     extra: dict = field(default_factory=dict, compare=False)
 
     def as_args(self) -> dict:
         payload: dict = {"action": self.action, "names": self.names}
+        if self.action == "extract-block":
+            payload.update({"site": self.site, "block": self.block,
+                            "keep_cert": bool(getattr(self, "keep_cert", False))})
         if self.action in ("add", "add-block"):
             payload.update({"upstream_host": self.upstream_host, "port": self.port,
                             "max_body": self.max_body})
@@ -171,6 +175,7 @@ class ChangeRequest:
             site=args.get("site"),
             block=args.get("block"),
             share=bool(args.get("share")),
+            keep_cert=bool(args.get("keep_cert")),
         )
 
 
@@ -255,9 +260,26 @@ def helper_argv(request: ChangeRequest, helper: str, *, dry_run: bool) -> list[s
             argv += ["--block", request.block]
     elif request.action == "issue-cert":
         argv = cmd + ["issue-cert", str(request.site), "--block", str(request.block)]
+    elif request.action == "extract-block":
+        argv = cmd + ["extract-block", str(request.site), str(request.block)]
+        if getattr(request, "keep_cert", False):
+            argv += ["--keep-cert"]
     else:
         raise Invalid("action", "unknown action %r" % request.action)
     if dry_run:
         argv.append("--dry-run")
     argv.append("--json")
     return argv
+
+def build_extract_block(site: str, block: str, keep_cert: bool, config: Config) -> ChangeRequest:
+    """Move one server block into its own file.
+
+    The block is an opaque identifier the helper resolves against the file it parses (a domain, or
+    `_` for a default server), so it is not validated as a domain here — only as something that
+    cannot escape the file: no whitespace, no newlines, nothing that starts with `-`.
+    """
+    text = (block or "").strip()
+    if not text or len(text) > 253 or any(ch.isspace() for ch in text) or text.startswith("-"):
+        raise Invalid("block", "invalid block name: %r" % block)
+    return ChangeRequest(action="extract-block", names=[], site=check_site(site), block=text,
+                         keep_cert=bool(keep_cert))

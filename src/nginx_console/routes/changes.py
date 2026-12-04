@@ -17,6 +17,7 @@ from ..validate import (
     build_add,
     build_add_block,
     build_add_names,
+    build_extract_block,
     build_issue_cert,
     helper_argv,
 )
@@ -48,6 +49,10 @@ def _summary(change: ChangeRequest) -> str:
     if change.action == "add-names":
         return "Add %s to block %s of %s" % (
             ", ".join(change.names), change.block or "(its only block)", change.site)
+    if change.action == "extract-block":
+        return "Move block %s out of %s into a file of its own%s" % (
+            change.block, change.site,
+            ", keeping the certificate it shares" if getattr(change, "keep_cert", False) else "")
     return "Issue the certificate that block %s of %s needs" % (change.block, change.site)
 
 
@@ -65,9 +70,17 @@ def _confirm(request: Request, config: Config, change: ChangeRequest, form,
                          "output": "", "id": "plan"}, change, config)
         for host in hosts
     }
+    if change.action == "extract-block":
+        # The two files are computed by the helper from the file it is about to change; rendering
+        # them here would be a second implementation. The steps after the dry run show both diffs.
+        preview = {"text": "", "kind": "none", "path": "",
+                   "note": "The new file and the old file's diff appear on the run page: the dry run "
+                           "computes them from the files as they are on each host."}
+    else:
+        preview = vhostrender.preview_text(config, change)
     return _render(request, "confirm.html", {
         "change": change, "summary": _summary(change),
-        "preview": vhostrender.preview_text(config, change),
+        "preview": preview,
         "action": request.url.path, "cancel": cancel,
         "hosts": hosts, "hosts_selected": hosts, "steps": steps,
         "stepped_up": principal.stepped_up if principal else False,
@@ -155,6 +168,26 @@ async def site_issue_cert_submit(request: Request, site: str, block: str):
         change = build_issue_cert(site, block, config)
     except Invalid as bad:
         return await render_site(request, site, open_issue=block, block_error=bad.message,
+                                 status_code=422)
+    if form.get("confirmed") != "1":
+        return _confirm(request, config, change, form, cancel="/sites/%s" % site)
+    principal = auth.require_user(request)
+    await auth.require_stepup(request, principal, form.get("totp"))
+    return await _start_run(request, change, _selected_hosts(form, config))
+
+
+@router.post("/sites/{site}/extract-block")
+async def site_extract_block_submit(request: Request, site: str):
+    """Review, then start the chain that moves one block into a managed file of its own."""
+    auth.require_user(request)
+    config: Config = request.app.state.config
+    form = await request.form()
+    block = form.get("block") or ""
+    try:
+        change = build_extract_block(site, block, bool(form.get("keep_cert")), config)
+    except Invalid as bad:
+        from .browse import render_site
+        return await render_site(request, site, open_extract=block, extract_error=bad.message,
                                  status_code=422)
     if form.get("confirmed") != "1":
         return _confirm(request, config, change, form, cancel="/sites/%s" % site)

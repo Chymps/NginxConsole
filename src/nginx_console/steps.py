@@ -25,6 +25,8 @@ FAILURE_STEP = {
     "nothing_to_issue": "prereqs",
     "name_in_use": "prereqs",
     "site_exists": "prereqs",
+    "block_not_found": "extract",
+    "site_missing": "extract",
     "certbot_failed": "cert",
     "lineage_conflict": "cert",
     "cert_not_owned": "cert",
@@ -44,6 +46,7 @@ TITLES = {
     "vhost": "Write the vhost",
     "test": "Test the configuration",
     "reload": "Reload nginx",
+    "extract": "Move the block into its own file",
     "probe": "Probe every name on this host",
     "check": "Check what is already registered",
     "register": "Register with acme-dns",
@@ -132,7 +135,10 @@ def _prereqs(context, result: dict, request: ChangeRequest) -> dict:
 
 def _cert(context, config: Config, result: dict, request: ChangeRequest) -> dict:
     cert = result.get("cert") or {}
-    mode = cert.get("mode") or ("issue" if request.action == "add" else "expand")
+    if request.action == "extract-block":
+        mode = cert.get("mode") or ("keep" if getattr(request, "keep_cert", False) else "issue")
+    else:
+        mode = cert.get("mode") or ("issue" if request.action == "add" else "expand")
     cert_name = cert.get("cert_name") or (request.names[0] if request.names else "")
     names = (result.get("names") or {}).get("after") or list(request.names)
     rows = [("mode", mode), ("lineage", cert_name), ("covers", ", ".join(names))]
@@ -163,6 +169,30 @@ def _vhost(result: dict, request: ChangeRequest) -> dict:
     return _step("vhost", state="done" if result else "pending",
                  summary="%s %s" % ("Create" if action == "create" else "Update", path),
                  rows=[("path", path), ("action", action)], body=diff)
+
+
+def _extract(result: dict, request: ChangeRequest) -> dict:
+    """What moves where: the new file, and what is left in the old one."""
+    removed = result.get("removed") or {}
+    vhost = result.get("vhost") or {}
+    new_path = vhost.get("path") or ""
+    left = removed.get("blocks_after")
+    if new_path:
+        summary = "The block moves out of %s into %s, byte for byte." % (
+            removed.get("path") or request.site, new_path)
+    else:
+        summary = ("The block moves out of %s into a managed file named after it, byte for byte."
+                   % request.site)
+    return _step(
+        "extract",
+        state="done" if result.get("applied") else ("pending" if not result else "done"),
+        summary=summary,
+        rows=[("new file", new_path), ("old file", removed.get("path") or request.site)],
+        body=vhost.get("diff") or "",
+        note=("The old file keeps its other blocks and stays enabled."
+              if left is None or left else
+              "The old file has no server blocks left; it stays valid and enabled."),
+        lines=[])
 
 
 def _after(result: dict, context) -> list[dict]:
@@ -231,6 +261,28 @@ def steps_for(row: dict, request: ChangeRequest, config: Config) -> list[dict]:
     running = not row.get("result") and row.get("status") in ("queued", "running")
     error = (result.get("error") or {})
     code = (error or {}).get("code") or ""
+
+    if request.action == "extract-block":
+        # The DNS step only exists when the block is getting a certificate of its own: with
+        # `--keep-cert` nothing is issued, so there is nothing to check first.
+        mode = (result.get("cert") or {}).get("mode")
+        steps = [] if mode in ("keep", "reuse") else [_prereqs(context, result, request)]
+        steps.append(_cert(context, config, result, request))
+        steps.append(_extract(result, request))
+        steps += _after(result, context)
+        failed = FAILURE_STEP.get(code)
+        if failed:
+            seen = False
+            for step in steps:
+                if step["key"] == failed:
+                    step["state"] = "failed"
+                    seen = True
+                elif seen:
+                    step["state"] = "skipped"
+        if running:
+            for step in steps:
+                step["state"] = "pending"
+        return decorate(steps)
 
     if request.action == "register":
         steps = _register_steps(result, request, context)

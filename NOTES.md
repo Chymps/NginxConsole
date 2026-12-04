@@ -940,3 +940,35 @@ two kernels.
 Evidence: `docker compose up -d --build` + `twins.py` green (6 sections), the helper suite includes
 the two new regressions (block naming, certificate ownership), 291 tests, `ruff` clean, single-host
 smoke still green.
+
+## Extracting a block into its own file (2026-12-04)
+
+New verb `extract-block SITE BLOCK [--dry-run] [--keep-cert]`, a button on every block card (a
+hand-written file's blocks are listed now too), and the whole thing through the chain.
+
+- **The block's bytes move, not a re-render.** Its locations, `if` blocks, headers and comments are
+  the reason it was hand-written; the new file is a managed header plus that text verbatim. Only the
+  two `ssl_certificate` lines change, and only when the block gets its own certificate.
+- **No downtime by construction.** Both files are written, `nginx -t` gates them, and the reload
+  happens once. On a failed test both files are restored byte for byte, the new file and its enabled
+  link are removed, the rejected file is archived — and the reload never happened, so the running
+  config was never touched. The helper's lock covers the whole operation.
+- **Certificates:** owned lineage → it moves with the block (`reuse`); shared → the new site gets its
+  own (`issue`, which needs the usual registration + CNAME, so the DNS step appears); `--keep-cert`
+  shares it deliberately. The old lineage is never re-issued: its SANs keep covering the moved names,
+  which is harmless, and the console flags it as "also covered by <lineage>".
+- **The old file stays**, header rewritten from the block that is now first (that is what
+  `blocks_meta` reads, and getting it wrong would have described the wrong block). With no blocks
+  left it is still valid and enabled — deleting a file remains a CLI act.
+- `inventory` now reports every block for every site (`block_list`), not only for managed ones, which
+  is what lets the console show a hand-written file's blocks and offer to move one; `blocks_meta`
+  records whether a block has a certificate, which is what the ownership rule needed.
+
+Evidence: nine helper tests (body preserved, header rebuilt, `--keep-cert`, unready name stops before
+writing, `nginx -t` rejection restores both files, the last block leaves a valid file, name served
+elsewhere refused, existing file refused, dry run writes nothing); app tests for the request type,
+argv, validation and the overlap flag; the sudoers replay covers `extract-block` with and without
+`--keep-cert`; smoke takes the dev host's hand-written `planckly` apart and checks the new file is
+managed and the body survived. It also caught three wiring mistakes of mine (a route that was never
+added, a missing import, and a summary that fell through to the issue-cert text), which is what the
+smoke is for. 304 tests, `ruff` clean, smoke green.
