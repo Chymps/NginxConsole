@@ -26,6 +26,7 @@ FAILURE_STEP = {
     "name_in_use": "prereqs",
     "site_exists": "prereqs",
     "block_not_found": "extract",
+    "shared_definition": "extract",
     "site_missing": "extract",
     "certbot_failed": "cert",
     "lineage_conflict": "cert",

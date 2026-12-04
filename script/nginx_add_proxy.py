@@ -1698,6 +1698,48 @@ def _retarget_cert(text: str, ctx: Context, cert_name: str) -> str:
     return "".join(out)
 
 
+def _global_config_text(ctx: Context) -> str:
+    """The http-level config a moved block can still rely on: nginx.conf and conf.d/*.conf."""
+    texts = []
+    for path in [os.path.join(ctx.nginx_dir, "nginx.conf")]:
+        if os.path.isfile(path):
+            with open(path, "r", encoding="utf-8", errors="replace") as handle:
+                texts.append(handle.read())
+    confd = os.path.join(ctx.nginx_dir, "conf.d")
+    if os.path.isdir(confd):
+        for name in sorted(os.listdir(confd)):
+            if name.endswith(".conf"):
+                with open(os.path.join(confd, name), "r", encoding="utf-8",
+                          errors="replace") as handle:
+                    texts.append(handle.read())
+    return "\n".join(texts)
+
+
+def _shared_definitions(ctx: Context, site: "Site", block: dict) -> list[str]:
+    """Directives the block uses that the rest of its file defines at http level.
+
+    `log_format chatserver` and `map $http_upgrade $connection_upgrade` live at the top of a site
+    file but are http-level: a block moved out of that file keeps referring to them and the split
+    file fails `nginx -t` with "unknown log format". Copying them would collide with the original, so
+    the move is refused with the name of the directive instead.
+    """
+    text = site.raw[block["start"]:block["end"]]
+    outside = site.raw[:block["start"]] + site.raw[block["end"]:]
+    global_text = _global_config_text(ctx)
+    missing: list[str] = []
+    for name in sorted(set(re.findall(r"(?m)^\s*log_format\s+(\S+)", outside))):
+        if re.search(r"(?m)^\s*log_format\s+%s\b" % re.escape(name), global_text):
+            continue
+        if re.search(r"access_log\s+\S+\s+%s\b" % re.escape(name), text):
+            missing.append("log_format %s" % name)
+    for var in sorted(set(re.findall(r"(?m)^\s*map\s+\S+\s+(\$\w+)", outside))):
+        if re.search(r"(?m)^\s*map\s+\S+\s+%s\b" % re.escape(var), global_text):
+            continue
+        if var in text:
+            missing.append("map %s" % var)
+    return missing
+
+
 def _managed_header(primary: str, block: dict, cert_name: str) -> str:
     return (MARKER + "\n"
             "# site: %s\n"
@@ -1762,6 +1804,14 @@ def action_extract_block(ctx: Context, args: argparse.Namespace, log: Log) -> di
         mode = "keep"           # share it on purpose; the console flags the double coverage
     else:
         mode = "issue"          # give the extracted site a certificate of its own
+
+    shared = _shared_definitions(ctx, site, block)
+    if shared:
+        raise Fail(EXIT_CONFLICT, "shared_definition",
+                   "block %s uses %s, which %s defines outside the block — move that directive to "
+                   "the http block (nginx.conf or a conf.d snippet) before extracting it, or the new "
+                   "file cannot load it" % (block["block"], ", ".join(shared),
+                                            os.path.basename(site.path)))
 
     remaining = [b for b in site.blocks_meta if b["index"] != block["index"]]
     result: dict = {
@@ -1924,6 +1974,7 @@ def _site_payload(site: Site) -> dict:
             "blocks": [
                 {"block": block["block"], "names": block["names"],
                  "custom": list(block.get("custom") or []),
+                 "has_cert": bool(block.get("has_cert")),
                  "upstream_host": block["upstream_host"],
                  "upstream_port": block["upstream_port"] or None,
                  "max_body": block["max_body"], "cert_name": block["cert_name"],

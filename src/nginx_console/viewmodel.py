@@ -262,6 +262,16 @@ def build(snapshots: dict[str, dict], config: Config, cards: list[dict],
         # table is where a silent host shows up.
         site.missing_hosts = [host for host in reporting if host not in site.hosts]
         site.flags = _site_flags(site)
+    # A block with no `ssl_certificate` (certbot's `listen 80` redirect) must not claim the site's
+    # certificate: `cert_name` falls back to the block name for identification, which is not the
+    # same as the block using it. This runs after every block list is built, or the hand-written
+    # pass below would put the fallback back.
+    for site in sites.values():
+        for block in site.managed_blocks:
+            if block.get("has_cert") is False:
+                block["cert_name"] = ""
+                block["cert_owned"] = False
+                block["missing_in_cert"] = []
         _mark_shared_coverage(site, certs)
     # hand-written files get the same cards, from their own server blocks; the console
     # shows them read-only because the helper will not edit a file it did not write

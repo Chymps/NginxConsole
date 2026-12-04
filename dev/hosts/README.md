@@ -82,3 +82,13 @@ Or delete the file and the check falls back to each host's registration, which i
   every `add-names` on the file.
 - **A finished host still said "press Done".** The adopt job's sentence overrode the run's, so a host
   whose chain had completed asked the operator to check again.
+
+## Browser walkthrough (Playwright)
+
+    docker compose -f dev/hosts/docker-compose.yml down -v --remove-orphans
+    docker compose -f dev/hosts/docker-compose.yml up -d --build
+    E2E=1 .venv/Scripts/python.exe -m pytest -q tests/e2e/test_two_hosts.py -s
+
+It logs in on both consoles, extracts a block through its dialog, goes through the DNS step, checks
+the overview against both hosts, and expands the certificate over a new name. The test does not reset
+the rig itself (this process may not talk to the Docker API), so run the two lines above first.

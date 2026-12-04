@@ -1001,3 +1001,33 @@ smoke is for. 304 tests, `ruff` clean, smoke green.
 Evidence: helper tests for the bespoke-body preservation and the feature flags, app tests unchanged
 and green, smoke asserts `class="diff"`, a green `class="add"` line and the added name in the review
 page, plus the extraction from the previous change. 311 tests, `ruff` clean, smoke green.
+
+## The browser walkthrough, and what it caught (2026-12-04)
+
+`tests/e2e/test_two_hosts.py` drives the two-host rig through Playwright: log in on both consoles,
+open the production site, extract a block from its dialog, go through the DNS/registration step, land
+on the new site, check the overview against both hosts, then add a name and watch the certificate
+expand. It is skipped unless `E2E=1` (it needs Docker, a browser and ~20 s once the rig is warm).
+
+Running the real UI found four things a request-level test could not:
+
+1. **Extraction finished but never navigated.** `done_url` was empty for `extract-block` because the
+   new site's name is the helper's choice (the block's primary), known only once the run has a
+   result. The run page now reads `new_site` from the result and redirects to it.
+2. **A block using its file's `log_format`/`map` cannot be moved.** `chat2` in the production file
+   uses `log_format chatserver` and `$connection_upgrade`, both defined at the top of that file; the
+   split file failed `nginx -t` with "unknown log format". Copying the definitions would collide with
+   the original, so the move is now refused before anything is written, with the directive named
+   (`shared_definition`), unless nginx.conf or a `conf.d` snippet already defines it.
+3. **A `listen 80` redirect block claimed the site's certificate.** `cert_name` falls back to the
+   block name for identification, and the card rendered that as "SSL certificate … covers every
+   name" for a block with no `ssl_certificate` at all. `has_cert` now reaches the console in both
+   payloads and such a block says "no certificate set on this block".
+4. **The E2E process cannot talk to Docker** (the API is a named pipe, which this sandbox refuses to
+   child processes), so the test verifies through the consoles — which is the point of a browser
+   test anyway — and says in its docstring that resetting the rig is the caller's job.
+
+Also learned and documented: playwright installs into `.playwright/` and needs `TEMP` pointed inside
+the workspace on this machine, both of which the test sets up itself.
+
+Evidence: the walkthrough passes (21 s warm), 316 tests, `ruff` clean, the single-host smoke green.

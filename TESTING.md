@@ -47,7 +47,7 @@ docker compose -f dev/hosts/docker-compose.yml up -d --build
 .venv/Scripts/python.exe dev/hosts/twins.py
 ```
 
-See [dev/hosts/README.md](dev/hosts/README.md). It found four real bugs the single-host harness could
+See [dev/hosts/README.md](dev/hosts/README.md). The browser walkthrough is E2E=1 pytest tests/e2e/test_two_hosts.py (Playwright, skipped unless E2E=1). It found four real bugs the single-host harness could
 not (one of them broke the review step of every change on a real host).
 
 ## 2. A staging issuance — a real certificate, off production

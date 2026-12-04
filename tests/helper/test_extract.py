@@ -211,3 +211,56 @@ def test_a_dry_run_writes_nothing_and_shows_both_sides(env):
     assert read(env, "planckly") == before
     assert not os.path.exists(os.path.join(env.nginx, "sites-available", "chat.planckly.com"))
     assert env.calls("certbot") == []
+
+def test_a_block_using_the_files_log_format_is_not_moved(env):
+    """Moving it would leave `access_log … chatserver` referring to a format that is not there.
+
+    nginx refuses the split file with "unknown log format", which the gate catches — but a refusal
+    should come with the reason, and before anything is written.
+    """
+    env.add_cert("chat.planckly.com", ["chat.planckly.com"])
+    env.write_site("planckly", """\
+# managed-by: nginx-add-proxy
+# site: planckly
+log_format chatserver '$remote_addr "$request"';
+
+server {
+    listen 443 ssl;
+    server_name chat.planckly.com;
+    access_log /var/log/nginx/chatserver.log chatserver;
+    ssl_certificate /etc/letsencrypt/live/chat.planckly.com/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/chat.planckly.com/privkey.pem;
+    location / { proxy_pass http://127.0.0.1:8091; }
+}
+""", filename="planckly")
+    before = read(env, "planckly")
+    result = env.run("extract-block", "planckly", "chat.planckly.com", "--dry-run", "--json")
+    assert result.rc == 6, result
+    assert result.json["error"]["code"] == "shared_definition"
+    assert "log_format chatserver" in result.json["error"]["message"]
+    assert read(env, "planckly") == before
+    assert not os.path.exists(os.path.join(env.nginx, "sites-available", "chat.planckly.com"))
+
+
+def test_a_global_log_format_does_not_block_the_move(env):
+    """If nginx.conf already defines it, the moved block still loads, so the move is allowed."""
+    env.add_cert("chat.planckly.com", ["chat.planckly.com"])
+    with open(os.path.join(env.nginx, "nginx.conf"), "a", encoding="utf-8") as handle:
+        handle.write("\nhttp {\n    log_format chatserver '$remote_addr';\n}\n")
+    env.write_site("planckly", """\
+# managed-by: nginx-add-proxy
+# site: planckly
+log_format chatserver '$remote_addr "$request"';
+
+server {
+    listen 443 ssl;
+    server_name chat.planckly.com;
+    access_log /var/log/nginx/chatserver.log chatserver;
+    ssl_certificate /etc/letsencrypt/live/chat.planckly.com/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/chat.planckly.com/privkey.pem;
+    location / { proxy_pass http://127.0.0.1:8091; }
+}
+""", filename="planckly")
+    result = env.run("extract-block", "planckly", "chat.planckly.com", "--json")
+    assert result.rc == 0, result
+    assert result.json["applied"] is True

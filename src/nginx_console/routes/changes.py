@@ -380,6 +380,13 @@ async def change_page(request: Request, group: str):
     done_url = ""
     if not pending and cards and all(card["succeeded"] for card in cards):
         site_key = _site_key(change)
+        if not site_key and change.action == "extract-block":
+            # The new site's name is the one the helper chose (the block's primary), so it is only
+            # known once the run has a result.
+            for card in cards:
+                site_key = ((card.get("steps_row") or {}).get("result") or {}).get("new_site") or ""
+                if site_key:
+                    break
         if site_key:
             done_url = "/sites/%s" % site_key
     return _render(request, "change.html", {
