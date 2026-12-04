@@ -1,0 +1,13 @@
+#!/bin/sh
+# systemctl, for a test host: a container has no PID 1 to ask, so the one call the helper makes
+# ("reload nginx", also as certbot's deploy hook) becomes nginx itself.
+case "${1:-}" in
+    reload|restart|start)
+        nginx -t >/dev/null 2>&1 || exit 1
+        nginx -s reload >/dev/null 2>&1 || nginx
+        ;;
+    is-active|status)
+        echo active
+        ;;
+esac
+exit 0

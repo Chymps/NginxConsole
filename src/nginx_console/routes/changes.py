@@ -276,12 +276,26 @@ def _cards(rows: list[dict], change: ChangeRequest, config: Config) -> list[dict
         cards.append({
             "host": host, "busy": busy, "steps_row": steps_row,
             "row": live or card["result_row"] or (card["jobs"][-1] if card["jobs"] else None),
-            "state": _adopt_state(card["adopt"]) or _run_state(card["preview"], card["apply"]),
+            # The adopt sentence is about the *copy*, not the change: it may say "press Done" while
+            # the re-armed chain behind it is already running. So it only wins while the real run has
+            # not started or is waiting behind it — otherwise the card reports the run.
+            "state": _card_state(card),
             "steps": steps_for(steps_row, change, config) if steps_row else [],
             "failed": any(row["status"] == "failed" for row in card["jobs"]),
             "succeeded": bool(card["apply"] and card["apply"]["status"] == "succeeded"),
         })
     return cards
+
+
+def _card_state(card: dict) -> str:
+    run_state = _run_state(card["preview"], card["apply"])
+    adopt_state = _adopt_state(card["adopt"])
+    if not adopt_state:
+        return run_state
+    apply_row = card["apply"]
+    if apply_row is None or apply_row["status"] in ("queued", "cancelled"):
+        return adopt_state
+    return run_state
 
 
 @router.get("/changes/{group}", response_class=HTMLResponse)

@@ -1,0 +1,34 @@
+#!/bin/sh
+# certbot, for a test host: the CLI surface the helper uses, with openssl behind it.
+#
+# The helper calls `certbot certonly --manual --preferred-challenges dns --manual-auth-hook …
+# --deploy-hook "systemctl reload nginx" --non-interactive --cert-name <name> -d <names…>` and then
+# reads /etc/letsencrypt/live/<name>/{fullchain,privkey}.pem. So that is what this has to produce:
+# a self-signed pair whose SANs are exactly the names asked for, because `expand` reads them back
+# with openssl to keep every name in the lineage.
+set -eu
+
+cert_name=""
+sans=""
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --cert-name) cert_name="$2"; shift 2 ;;
+        -d)          sans="$sans${sans:+,}DNS:$2"; shift 2 ;;
+        --server|--manual-auth-hook|--deploy-hook|--preferred-challenges) shift 2 ;;
+        *)           shift ;;
+    esac
+done
+
+primary="${cert_name:-$(printf '%s' "$sans" | sed 's/^DNS://; s/,DNS:.*//')}"
+[ -n "$primary" ] || { echo "certbot: no names given" >&2; exit 2; }
+
+dir="/etc/letsencrypt/live/$primary"
+mkdir -p "$dir"
+openssl req -x509 -nodes -newkey rsa:2048 -days 3650 \
+    -keyout "$dir/privkey.pem" -out "$dir/fullchain.pem" \
+    -subj "/CN=$primary" -addext "subjectAltName=$sans" >/dev/null 2>&1
+chmod 0644 "$dir/fullchain.pem"
+chmod 0600 "$dir/privkey.pem"
+echo "Successfully received certificate."
+echo "Certificate is saved at: $dir/fullchain.pem"
+echo "Key is saved at:        $dir/privkey.pem"

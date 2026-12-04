@@ -532,13 +532,24 @@ class Site:
                 path = server.get("ssl_certificate") or ""
                 found = re.search(r"live/([^/]+)/", path.replace("\\", "/"))
                 cert = found.group(1) if found else (names[0] if names else "")
+            # `# site:` names the block in the legacy per-block header (`# site -> upstream`), but at
+            # the top of a file it names the *file* — so it only counts as the block's name when it
+            # is one of the block's names. A hand-written block in a managed file is then called
+            # after its own server_name instead of after the site (`planckly`), which is what the
+            # console's "Add names to …" dialogs key on.
+            legacy_site = meta.get("site") if meta.get("site") in names else ""
             out.append({
-                "block": meta.get("block") or meta.get("site") or (names[0] if names else ""),
+                "block": meta.get("block") or legacy_site or (names[0] if names else ""),
                 "names": names,
                 "upstream_host": host,
                 "upstream_port": int(port) if str(port).isdigit() else 0,
                 "max_body": meta.get("max-body") or server.get("client_max_body_size") or "64m",
                 "cert_name": cert,
+                # Whether this block really has a certificate. certbot's HTTP→HTTPS redirect block
+                # has none, and its cert_name falls back to the block name — so without this it
+                # looked like a second user of the lineage it shares a name with, and the ownership
+                # rule then refused every add-names on that file.
+                "has_cert": bool(server.get("ssl_certificate")),
                 "index": index,
                 "start": start,
                 "end": end,
@@ -1333,6 +1344,8 @@ def _cert_owned_by_block(ctx: Context, site: "Site", block: dict) -> bool:
         return False
     for other in sites(ctx):
         for candidate in other.blocks_meta:
+            if not candidate.get("has_cert"):
+                continue  # an HTTP-only block (certbot's redirect) uses no certificate
             same = other.path == site.path and candidate["index"] == block["index"]
             if candidate["cert_name"] == name and not same:
                 return False

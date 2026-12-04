@@ -1,0 +1,354 @@
+# managed-by: nginx-add-proxy
+# site: planckly
+# The production file from api-server01, byte for byte, with only these three comment lines added so
+# the console reads it as a managed site. It is here to be the *hard* case: many blocks, a default
+# server, certbot's own comments, and certificates shared across blocks.
+
+# Define connection upgrade mapping for WebSockets
+map $http_upgrade $connection_upgrade {
+    default upgrade;
+    ''      close;
+}
+
+# Log format
+log_format chatserver '$remote_addr - $remote_user [$time_local] '
+                      '"$request" $status $body_bytes_sent '
+                      '"$http_referer" "$host" "$proxy_add_x_forwarded_for"';
+
+# ==========================================================
+# Chat Frontend + Chat API Proxy (chat.planckly.com)
+# ==========================================================
+server {
+    server_name chat2.planckly.com;
+    access_log /var/log/nginx/chatserver.log chatserver;
+    client_max_body_size 15M;
+
+    location /api {
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header Host $host;
+        proxy_pass http://localhost:8091/api;
+        proxy_http_version 1.1;
+    }
+
+    location / {
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header Host $host;
+        proxy_pass http://localhost:8091;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "Upgrade";
+    }
+
+    location /mp3/transcode {
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header Host $host;
+        proxy_pass http://localhost:3000/transcode;
+        proxy_http_version 1.1;
+
+        add_header 'Access-Control-Allow-Origin' '*' always;
+        add_header 'Access-Control-Allow-Methods' 'GET, POST, OPTIONS, PUT, DELETE' always;
+        add_header 'Access-Control-Allow-Headers' 'DNT,User-Agent,X-Requested-With,If-Modified-Since,Cache-Control,Content-Type,Range,Authorization' always;
+
+        if ($request_method = 'OPTIONS') {
+            add_header 'Access-Control-Allow-Origin' '*';
+            add_header 'Access-Control-Allow-Methods' 'GET, POST, OPTIONS, PUT, DELETE';
+            add_header 'Access-Control-Allow-Headers' 'DNT,User-Agent,X-Requested-With,If-Modified-Since,Cache-Control,Content-Type,Range,Authorization';
+            add_header 'Access-Control-Max-Age' 1728000;
+            add_header 'Content-Type' 'text/plain; charset=utf-8';
+            add_header 'Content-Length' 0;
+            return 204;
+        }
+    }
+
+    location /resize-image {
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header Host $host;
+        proxy_pass http://localhost:3000/resize-image;
+        proxy_http_version 1.1;
+
+        add_header 'Access-Control-Allow-Origin' '*' always;
+        add_header 'Access-Control-Allow-Methods' 'GET, POST, OPTIONS, PUT, DELETE' always;
+        add_header 'Access-Control-Allow-Headers' 'DNT,User-Agent,X-Requested-With,If-Modified-Since,Cache-Control,Content-Type,Range,Authorization' always;
+
+        if ($request_method = 'OPTIONS') {
+            add_header 'Access-Control-Allow-Origin' '*';
+            add_header 'Access-Control-Allow-Methods' 'GET, POST, OPTIONS, PUT, DELETE';
+            add_header 'Access-Control-Allow-Headers' 'DNT,User-Agent,X-Requested-With,If-Modified-Since,Cache-Control,Content-Type,Range,Authorization';
+            add_header 'Access-Control-Max-Age' 1728000;
+            add_header 'Content-Type' 'text/plain; charset=utf-8';
+            add_header 'Content-Length' 0;
+            return 204;
+        }
+    }
+
+    listen 443 ssl; # managed by Certbot
+    ssl_certificate /etc/letsencrypt/live/api2.planckly.com-0001/fullchain.pem; # managed by Certbot
+    ssl_certificate_key /etc/letsencrypt/live/api2.planckly.com-0001/privkey.pem; # managed by Certbot
+    include /etc/letsencrypt/options-ssl-nginx.conf; # managed by Certbot
+    ssl_dhparam /etc/letsencrypt/ssl-dhparams.pem; # managed by Certbot
+
+}
+
+# ==========================================================
+# API Server (api.planckly.com)
+# ==========================================================
+server {
+    server_name api2.planckly.com;
+    proxy_http_version 1.1;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection 'upgrade';
+    proxy_set_header Host $host;
+    client_max_body_size 15M;
+
+    location /api {
+        proxy_buffer_size 128k;
+        proxy_buffers 4 256k;
+        proxy_busy_buffers_size 256k;
+        rewrite ^/api(.*) $1 break;
+        proxy_pass http://localhost:8090;
+        proxy_connect_timeout 600s;
+        proxy_send_timeout 600s;
+        proxy_read_timeout 600s;
+        send_timeout 600s;
+
+        # Only add CORS headers if they're not already set by backend
+        proxy_hide_header 'Access-Control-Allow-Origin';
+        proxy_hide_header 'Access-Control-Allow-Methods';
+        proxy_hide_header 'Access-Control-Allow-Headers';
+
+        # Add CORS headers
+        add_header 'Access-Control-Allow-Origin' '*' always;
+        add_header 'Access-Control-Allow-Methods' 'GET, POST, OPTIONS, PUT, PATCH, DELETE' always;
+        add_header 'Access-Control-Allow-Headers' 'DNT,User-Agent,X-Requested-With,If-Modified-Since,Cache-Control,Content-Type,Range,Authorization,captcha-response' always;
+
+        if ($request_method = 'OPTIONS') {
+            add_header 'Access-Control-Allow-Origin' '*';
+            add_header 'Access-Control-Allow-Methods' 'GET, POST, OPTIONS, PUT, PATCH, DELETE';
+            add_header 'Access-Control-Allow-Headers' 'DNT,User-Agent,X-Requested-With,If-Modified-Since,Cache-Control,Content-Type,Range,Authorization,captcha-response';
+            add_header 'Access-Control-Max-Age' 1728000;
+            add_header 'Content-Type' 'text/plain; charset=utf-8';
+            add_header 'Content-Length' 0;
+            return 204;
+        }
+    }
+
+    location /api-node {
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header Host $host;
+        rewrite ^/api-node(.*) $1 break;
+        proxy_pass http://localhost:3001;
+        proxy_http_version 1.1;
+    }
+
+    # Status page
+    location /status {
+        proxy_pass http://localhost:8090/planckly-shopping-service/status;
+        access_log /var/log/nginx/status.log chatserver;
+    }
+
+    listen 443 ssl; # managed by Certbot
+    ssl_certificate /etc/letsencrypt/live/api2.planckly.com-0001/fullchain.pem; # managed by Certbot
+    ssl_certificate_key /etc/letsencrypt/live/api2.planckly.com-0001/privkey.pem; # managed by Certbot
+    include /etc/letsencrypt/options-ssl-nginx.conf; # managed by Certbot
+    ssl_dhparam /etc/letsencrypt/ssl-dhparams.pem; # managed by Certbot
+
+}
+
+server {
+    listen 443 ssl;
+    server_name captcha.planckly.com;
+
+    ssl_certificate /etc/letsencrypt/live/api2.planckly.com-0001/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/api2.planckly.com-0001/privkey.pem;
+    include /etc/letsencrypt/options-ssl-nginx.conf;
+    ssl_dhparam /etc/letsencrypt/ssl-dhparams.pem;
+
+    proxy_http_version 1.1;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection 'upgrade';
+    proxy_set_header Host $host;
+    client_max_body_size 15M;
+
+    location / {
+        proxy_buffer_size 128k;
+        proxy_buffers 4 256k;
+        proxy_busy_buffers_size 256k;
+        proxy_pass http://localhost:3002;
+    }
+}
+
+server {
+    server_name arcane.planckly.com;
+
+    proxy_http_version 1.1;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection 'upgrade';
+    proxy_set_header Host $host;
+    client_max_body_size 15M;
+
+    location / {
+        proxy_buffer_size 128k;
+        proxy_buffers 4 256k;
+        proxy_busy_buffers_size 256k;
+        proxy_pass http://localhost:3552;
+    }
+
+    listen 443 ssl; # managed by Certbot
+    ssl_certificate /etc/letsencrypt/live/arcane.planckly.com/fullchain.pem; # managed by Certbot
+    ssl_certificate_key /etc/letsencrypt/live/arcane.planckly.com/privkey.pem; # managed by Certbot
+    include /etc/letsencrypt/options-ssl-nginx.conf; # managed by Certbot
+    ssl_dhparam /etc/letsencrypt/ssl-dhparams.pem; # managed by Certbot
+
+}
+
+server {
+    server_name promocue.planckly.com;
+
+    proxy_http_version 1.1;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection 'upgrade';
+    proxy_set_header Host $host;
+    client_max_body_size 15M;
+
+    location / {
+        proxy_buffer_size 128k;
+        proxy_buffers 4 256k;
+        proxy_busy_buffers_size 256k;
+        proxy_pass http://localhost:8080;
+    }
+
+    listen 443 ssl; # managed by Certbot
+    ssl_certificate /etc/letsencrypt/live/promocue.planckly.com/fullchain.pem; # managed by Certbot
+    ssl_certificate_key /etc/letsencrypt/live/promocue.planckly.com/privkey.pem; # managed by Certbot
+    include /etc/letsencrypt/options-ssl-nginx.conf; # managed by Certbot
+    ssl_dhparam /etc/letsencrypt/ssl-dhparams.pem; # managed by Certbot
+
+}
+
+server {
+    server_name loyalty.game.planckly.com;
+
+    proxy_http_version 1.1;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection 'upgrade';
+    proxy_set_header Host $host;
+    client_max_body_size 15M;
+
+    location / {
+        proxy_buffer_size 128k;
+        proxy_buffers 4 256k;
+        proxy_busy_buffers_size 256k;
+        proxy_pass http://localhost:4173;
+    }
+
+    listen 443 ssl; # managed by Certbot
+    ssl_certificate /etc/letsencrypt/live/loyalty.game.planckly.com/fullchain.pem; # managed by Certbot
+    ssl_certificate_key /etc/letsencrypt/live/loyalty.game.planckly.com/privkey.pem; # managed by Certbot
+    include /etc/letsencrypt/options-ssl-nginx.conf; # managed by Certbot
+    ssl_dhparam /etc/letsencrypt/ssl-dhparams.pem; # managed by Certbot
+
+}
+
+# ==========================================================
+# HTTP Server (all domains)
+# ==========================================================
+
+server {
+    listen 443 ssl default_server;
+    server_name _;
+
+    # Self-signed fallback cert (or use your main cert if you prefer)
+    ssl_certificate /etc/letsencrypt/live/api2.planckly.com-0001/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/api2.planckly.com-0001/privkey.pem;
+    include /etc/letsencrypt/options-ssl-nginx.conf;
+    ssl_dhparam /etc/letsencrypt/ssl-dhparams.pem;
+
+    # Status endpoint for ANY hostname
+    location /status {
+        proxy_pass http://localhost:8090/planckly-shopping-service/status;
+        access_log /var/log/nginx/status.log chatserver;
+    }
+
+    # Everything else: optional 404
+    location / {
+        return 404;
+    }
+}
+
+server {
+    listen 80 default_server;
+    server_name _;
+
+    # This allows Let's Encrypt to verify the domain
+    location /.well-known/acme-challenge/ {
+        root /var/www/certbot;
+    }
+
+    # Status page
+    location /status {
+        proxy_pass http://localhost:8090/planckly-shopping-service/status;
+        access_log /var/log/nginx/status.log chatserver;
+    }
+}
+
+server {
+    #if ($host = api2.planckly.com) {
+    #    return 301 https://$host$request_uri;
+    #} # managed by Certbot
+
+    server_name api2.planckly.com;
+
+    listen 80;
+    # Status page
+    location /status {
+        proxy_pass http://localhost:8090/planckly-shopping-service/status;
+        access_log /var/log/nginx/status.log chatserver;
+    }
+
+    return 404; # managed by Certbot
+
+}
+
+server {
+    if ($host = chat2.planckly.com) {
+        return 301 https://$host$request_uri;
+    } # managed by Certbot
+
+    server_name chat2.planckly.com;
+    listen 80;
+    return 404; # managed by Certbot
+
+}
+
+server {
+    if ($host = promocue.planckly.com) {
+        return 301 https://$host$request_uri;
+    } # managed by Certbot
+
+    server_name promocue.planckly.com;
+    listen 80;
+    return 404; # managed by Certbot
+
+}
+
+server {
+    if ($host = arcane.planckly.com) {
+        return 301 https://$host$request_uri;
+    } # managed by Certbot
+
+    server_name arcane.planckly.com;
+    listen 80;
+    return 404; # managed by Certbot
+
+}
+
+server {
+    if ($host = loyalty.game.planckly.com) {
+        return 301 https://$host$request_uri;
+    } # managed by Certbot
+
+    server_name loyalty.game.planckly.com;
+    listen 80;
+    return 404; # managed by Certbot
+
+}

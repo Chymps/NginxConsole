@@ -899,3 +899,44 @@ step pending and a number.
 Evidence: smoke asserts the re-check keeps the group id, that a finished change carries the refresh
 to `/sites/demo.planckly.com`, and that the site page lists `api.planckly.com` — added last — as the
 first domain row with the newer block above the older one. 289 tests, `ruff` clean, smoke green.
+
+## A two-host rig, and the four bugs it found (2026-12-04)
+
+The two-host behaviours could not be proved on one host, so `dev/hosts/` is now a real pair:
+two Ubuntu containers, each with nginx, the console as `nginxadmin` and the helper as a root-owned
+binary behind `deploy/sudoers`, sharing one Postgres and one "DNS" file. The site is the production
+`planckly` file from api-server01, byte for byte plus three header comments so it parses as managed —
+eight blocks, a default server, certbot's own comments, and a certificate shared by three blocks.
+Only three things are stubbed: `certbot` (self-signed, real SANs), `dig` (a shared map) and
+`systemctl` (reload nginx directly). The acme-dns stand-in mints a **new uuid per call**, because a
+stub with a stable target would hide the very bug the rig exists to catch.
+
+`dev/hosts/twins.py` drives it: review → Begin → the DNS step → Register on api01 → the adopt job on
+api02 → both hosts finished → the new name in both hosts' domains table → every job comparing against
+one target → and a shared certificate refused rather than taken over.
+
+Four bugs, all fixed, three of which could not have been found any other way:
+
+1. **The review page 500'd on a real host.** `vhostrender` used `spec_from_file_location`, which
+   returns `None` when the path has no `.py` suffix — and the installed helper is
+   `/usr/local/sbin/nginx-add-proxy`. The dev harness never noticed because its helper *is* a `.py`
+   file, so the review step of **every** change was broken in production. Now an explicit
+   `SourceFileLoader`; a test loads a helper copied to a suffix-less path.
+2. **A hand-written block was named after the file.** The `# site: planckly` header made the first
+   block's key `planckly`, so the console offered "Add names to planckly" and the server refused it
+   as an invalid domain. `# site:` now only names a block when it is one of that block's names.
+3. **A redirect block looked like a second owner of the certificate.** certbot's `listen 80` block
+   has no `ssl_certificate`, so its cert name fell back to the block name and
+   `_cert_owned_by_block` concluded the lineage was shared — refusing every `add-names` on the file.
+   Blocks now record whether they actually have a certificate, and only those count as owners.
+4. **A finished host still said "press Done".** The adopt job's sentence overrode the run's, so
+   api02 reported "the registration is on this host now — press Done" while its chain had already
+   finished. The adopt sentence now only wins while the real run has not started.
+
+Also in this batch: `docs` for the rig (`dev/hosts/README.md`, what is real vs stubbed, how to reset,
+how to fake a DNS record), and `TESTING.md` points at it as level 1.5 — the first level that exercises
+two kernels.
+
+Evidence: `docker compose up -d --build` + `twins.py` green (6 sections), the helper suite includes
+the two new regressions (block naming, certificate ownership), 291 tests, `ruff` clean, single-host
+smoke still green.

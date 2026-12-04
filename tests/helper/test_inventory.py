@@ -1,5 +1,7 @@
 """inventory --json: one read-only snapshot of nginx, certificates and sites."""
 
+import os
+
 
 def sites_by_file(env):
     return {row["file"]: row for row in env.run("inventory", "--json").json["sites"]}
@@ -138,3 +140,31 @@ def test_a_managed_block_carries_its_routes(env):
     block = sites["plain"]["managed_info"]["blocks"][0]
     assert block["routes"] == [{"modifier": "", "path": "/", "kind": "proxy_pass",
                                 "target": "http://127.0.0.1:8080"}]
+
+# ---------------------------------------------- a hand-written block in a managed file
+
+def test_a_handwritten_block_is_named_after_its_own_server_name(env):
+    """`# site:` at the top names the file; it must not become the first block's name.
+
+    Found with the production `planckly` file adopted as managed: the first (hand-written) block was
+    called `planckly`, so the console offered "Add names to planckly" and refused it as an invalid
+    domain. The block key is what every per-block route is addressed by.
+    """
+    path = os.path.join(env.nginx, "sites-available", "planckly")
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as handle:
+        handle.write(
+            "# managed-by: nginx-add-proxy\n"
+            "# site: planckly\n"
+            "server {\n"
+            "    listen 443 ssl;\n"
+            "    server_name chat2.planckly.com;\n"
+            "    ssl_certificate /etc/letsencrypt/live/chat2.planckly.com/fullchain.pem;\n"
+            "    ssl_certificate_key /etc/letsencrypt/live/chat2.planckly.com/privkey.pem;\n"
+            "    location / { proxy_pass http://localhost:8091; }\n"
+            "}\n")
+    result = env.run("inventory", "--json")
+    assert result.rc == 0, result
+    site = [s for s in result.json["sites"] if s["file"].endswith("planckly")][0]
+    blocks = site["managed_info"]["blocks"]
+    assert [b["block"] for b in blocks] == ["chat2.planckly.com"], blocks

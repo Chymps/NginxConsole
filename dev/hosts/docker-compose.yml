@@ -1,0 +1,83 @@
+# The two-host test rig: api01, api02, one Postgres, one fake acme-dns, one shared "DNS".
+#
+#   docker compose -f dev/hosts/docker-compose.yml up -d --build
+#   (then) python dev/hosts/twins.py
+#
+# Console on http://127.0.0.1:9101 (api01) and :9102 (api02) — admin / dev-password-123,
+# TOTP JBSWY3DPEHPK3PXP. Both containers share the database and the /shared volume (the DNS
+# provider and the acme-dns call log), and nothing else: separate filesystems, separate nginx,
+# separate helper runs.
+name: nginx-console-twins
+
+x-host: &host
+  build:
+    context: ../..
+    dockerfile: dev/hosts/Dockerfile
+  depends_on:
+    postgres:
+      condition: service_healthy
+    acmedns:
+      condition: service_started
+  volumes:
+    - shared:/shared
+  restart: unless-stopped
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: nginx_console
+      POSTGRES_PASSWORD: ncdev
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d nginx_console"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    ports: ["55433:5432"]
+
+  acmedns:
+    image: python:3.12-alpine
+    command: ["python", "/opt/acmedns_stub.py"]
+    volumes:
+      - ./acmedns_stub.py:/opt/acmedns_stub.py:ro
+      - shared:/shared
+    restart: unless-stopped
+
+  api01:
+    <<: *host
+    container_name: nc-api01
+    hostname: api01
+    environment:
+      HOST_ID: api01
+      LISTEN: 0.0.0.0:9100
+      DATABASE_URL: postgresql://postgres:ncdev@postgres/nginx_console
+      SECRET_KEY: 5-koC4n-6RQ_-ny9DFlhLYrQlcdfGZnhiTI3qtO5y68=
+      NAP_ACME_REGISTER: http://acmedns:8053/register
+    ports: ["9101:9100"]
+    networks:
+      default:
+        ipv4_address: 172.30.50.11
+
+  api02:
+    <<: *host
+    container_name: nc-api02
+    hostname: api02
+    environment:
+      HOST_ID: api02
+      LISTEN: 0.0.0.0:9100
+      DATABASE_URL: postgresql://postgres:ncdev@postgres/nginx_console
+      SECRET_KEY: 5-koC4n-6RQ_-ny9DFlhLYrQlcdfGZnhiTI3qtO5y68=
+      NAP_ACME_REGISTER: http://acmedns:8053/register
+    ports: ["9102:9100"]
+    networks:
+      default:
+        ipv4_address: 172.30.50.12
+
+volumes:
+  shared:
+
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: 172.30.50.0/24

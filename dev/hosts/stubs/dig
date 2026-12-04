@@ -1,0 +1,42 @@
+#!/bin/sh
+# dig, for a test host: the DNS provider is a file shared by every container, so "creating the
+# record" is editing one JSON map and both hosts see the same answer — which is the whole point of
+# a two-host test. With no entry there, the answer comes from this host's own acme-dns
+# registrations, so Register followed by Done works without touching the file.
+set -eu
+
+name=""
+for arg in "$@"; do
+    case "$arg" in
+        _acme-challenge.*) name="${arg#_acme-challenge.}" ;;
+    esac
+done
+[ -n "$name" ] || exit 0
+
+shared="${NAP_SHARED_DNS:-/shared/dns.json}"
+if [ -f "$shared" ]; then
+    python3 - "$shared" "$name" <<'PY'
+import json, sys
+path, name = sys.argv[1], sys.argv[2]
+try:
+    mapping = json.load(open(path))
+except (OSError, ValueError):
+    mapping = {}
+print(mapping.get(name, ""))
+PY
+    exit 0
+fi
+
+reg=/etc/letsencrypt/acme-dns/registrations.json
+if [ -f "$reg" ]; then
+    python3 - "$reg" "$name" <<'PY'
+import json, sys
+path, name = sys.argv[1], sys.argv[2]
+try:
+    entry = json.load(open(path)).get(name) or {}
+except (OSError, ValueError):
+    entry = {}
+print(entry.get("fulldomain", ""))
+PY
+fi
+exit 0

@@ -1,0 +1,4 @@
+#!/bin/sh
+# The certbot DNS-01 auth hook the helper passes along; the stub certbot never runs it, so it only
+# has to exist and be executable.
+exit 0

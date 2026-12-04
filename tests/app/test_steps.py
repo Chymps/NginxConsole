@@ -346,3 +346,18 @@ def test_the_run_state_says_which_part_of_the_chain_you_are_looking_at():
     assert "The real run was cancelled" in _run_state(preview_failed, apply_cancelled)
     assert "Cancelled: an earlier host" in _run_state(None, apply_cancelled)
     assert "Queued" in _run_state(None, None)
+
+# ------------------------------------------------ the helper is not a .py file on a host
+
+def test_the_helper_loads_from_a_path_without_a_py_suffix(tmp_path):
+    """`/usr/local/sbin/nginx-add-proxy` has no suffix; spec_from_file_location refuses that path."""
+    import shutil
+
+    from nginx_console.validate import build_add
+
+    helper = tmp_path / "nginx-add-proxy"          # deliberately no .py
+    shutil.copy(os.path.join(ROOT, "script", "nginx_add_proxy.py"), str(helper))
+    cfg = config(helper='"%s"' % helper)  # a path with spaces must be quoted, as on a host
+    change = build_add(["load.planckly.com"], "localhost", "8080", "64m", cfg)
+    text = vhostrender.preview_text(cfg, change)
+    assert "server_name load.planckly.com;" in text["text"]

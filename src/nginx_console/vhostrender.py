@@ -15,11 +15,14 @@ from __future__ import annotations
 import importlib.util
 import os
 import sys
+from importlib.machinery import SourceFileLoader
 
 from .config import Config
 from .validate import ChangeRequest, split_command
 
 _cache: dict[tuple[str, float], object] = {}
+
+MODULE_NAME = "nginx_add_proxy_rendering"
 
 
 def helper_path(config: Config) -> str:
@@ -33,12 +36,17 @@ def helper_module(config: Config):
     key = (path, stamp)
     module = _cache.get(key)
     if module is None:
-        spec = importlib.util.spec_from_file_location("nginx_add_proxy_rendering", path)
-        if spec is None or spec.loader is None:
+        # An explicit loader, because the installed helper is `/usr/local/sbin/nginx-add-proxy` —
+        # no `.py` suffix, which makes `spec_from_file_location` return None and this page fail.
+        # (Found by the two-host rig: on a real host the review page of every change returned 500,
+        # while the dev harness — whose helper *is* a .py file — never noticed.)
+        loader = SourceFileLoader(MODULE_NAME, path)
+        spec = importlib.util.spec_from_loader(MODULE_NAME, loader)
+        if spec is None:
             raise RuntimeError("cannot load the helper from %s" % path)
         module = importlib.util.module_from_spec(spec)
         sys.modules[spec.name] = module
-        spec.loader.exec_module(module)
+        loader.exec_module(module)
         _cache.clear()  # one entry is enough; a redeploy invalidates it by mtime
         _cache[key] = module
     return module

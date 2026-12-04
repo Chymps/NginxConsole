@@ -141,3 +141,26 @@ def test_dry_run_shows_a_diff_and_writes_nothing(env):
     assert "+    server_name diff.planckly.com diff2.planckly.com;" in diff
     assert open(env.site("diff.planckly.com"), encoding="utf-8").read() == before
     assert env.calls("certbot") == []
+
+def test_a_redirect_block_is_not_a_second_owner_of_the_certificate(env):
+    """certbot's HTTP redirect block has no certificate, so it must not block an expand.
+
+    Found with the production `planckly` file: the block that owns a lineage also has a `listen 80`
+    redirect block with the same server_name, whose cert_name falls back to the block name — which
+    made `add-names` refuse with `cert_not_owned` for the block that does own it.
+    """
+    env.register("owned.planckly.com", "second.planckly.com")
+    text = env.managed_text("owned.planckly.com") + (
+        "\nserver {\n"
+        "    listen 80;\n"
+        "    server_name owned.planckly.com;\n"
+        "    if ($host = owned.planckly.com) {\n"
+        "        return 301 https://$host$request_uri;\n"
+        "    }\n"
+        "    return 404;\n"
+        "}\n")
+    env.write_site("owned.planckly.com", text)
+    result = env.run("add-names", "owned.planckly.com", "second.planckly.com",
+                     "--block", "owned.planckly.com", "--dry-run", "--json")
+    assert result.rc == 0, result
+    assert result.json["cert"]["mode"] == "expand"

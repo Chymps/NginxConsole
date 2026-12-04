@@ -37,6 +37,15 @@ step goes green locally and would fail on a host that asks the real resolver.
 
 Use this level for: does my change render, does the chain run, do the steps and buttons appear.
 
+## 1.5 Two hosts in containers — dev/hosts/`n
+Two Ubuntu containers, one database: the only level that exercises a second kernel, the adopt job and
+the sealed registration. docker compose -f dev/hosts/docker-compose.yml up -d --build then
+
+    .venv/Scripts/python.exe dev/hosts/twins.py
+
+See dev/hosts/README.md. It found four real bugs the single-host harness could not (one of them
+would have broken the review step of every change on a host).
+
 ## 2. A staging issuance — a real certificate, off production
 
 Everything is real except the CA: real acme-dns, real DNS, real certbot, real nginx, and a
