@@ -55,7 +55,7 @@ async def login(request: Request):
     async with pool.connection() as conn:
         async with conn.cursor() as cur:
             await cur.execute(
-                "SELECT id, password_hash, disabled, failed_count, locked_until "
+                "SELECT id, password_hash, disabled, failed_count, locked_until, totp_enrolled_at "
                 "FROM users WHERE username = %s", (username,))
             row = await cur.fetchone()
             if not row:
@@ -66,7 +66,7 @@ async def login(request: Request):
                 return _render(request, "login.html",
                                {"error": "Invalid username or password", "username": username},
                                status_code=401)
-            user_id, password_hash, disabled, failed_count, locked_until = row
+            user_id, password_hash, disabled, failed_count, locked_until, enrolled_at = row
             now = datetime.datetime.now(datetime.timezone.utc)
             if locked_until and locked_until > now:
                 await auth.audit(request, "login.locked", ok=False, detail={"username": username})
@@ -94,6 +94,18 @@ async def login(request: Request):
                     error = "Too many failures — try again in %d seconds" % wait
                 return _render(request, "login.html", {"error": error, "username": username},
                                status_code=401 if not wait else 429)
+            if enrolled_at is None:
+                # The password is right but the authenticator was never proved (the invite's
+                # confirm step): no session until it is, or the account could sign in with a
+                # second factor nobody has shown works (VERIFY A4). Checked after the password,
+                # so it says nothing to someone who does not know it.
+                await conn.commit()
+                await auth.audit(request, "login.unenrolled", ok=False,
+                                 detail={"username": username})
+                return _render(request, "login.html",
+                               {"error": "Finish setting up your authenticator first: open your "
+                                         "invite link again and enter a code from the app",
+                                "username": username}, status_code=403)
         await conn.commit()
 
     token = await auth.create_session(request, str(user_id))
@@ -236,8 +248,18 @@ async def invite_confirm(request: Request, token: str):
             if expires and expires < datetime.datetime.now(datetime.timezone.utc):
                 raise HTTPException(status_code=410, detail="invite expired")
             secret = totp.decrypt(secret_enc)
+            wait = await auth.locked_for(request, str(user_id))
+            if wait:
+                return _invite_page(request, token, username, role, secret=secret,
+                                    error="Too many wrong codes — try again in %d seconds" % wait,
+                                    status_code=429)
             step = totp.verify(secret, code, int(last_step or 0))
             if step is None:
+                # Wrong codes here count toward the same lockout as a wrong password, so the
+                # six digits cannot be walked through by whoever holds the link.
+                wait = await auth.record_failure(request, str(user_id))
+                await auth.audit(request, "invite.confirm_fail", ok=False,
+                                 detail={"username": username, "locked_s": wait or None})
                 return _invite_page(request, token, username, role, secret=secret,
                                     error="That code is not valid — try the next one",
                                     status_code=403)

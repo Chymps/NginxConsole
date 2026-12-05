@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import difflib
 import json
+import re
 import uuid
 
 from fastapi import APIRouter, HTTPException, Request
@@ -87,7 +88,11 @@ def _summary(change: ChangeRequest) -> str:
     if change.action == "enable":
         return "Enable %s: restore its sites-enabled entry from sites-available" % change.site
     if change.action == "restore":
-        return "Restore %s from %s" % (change.site, change.archive)
+        archive = change.archive or ""
+        if re.fullmatch(r"[0-9a-f]{64}", archive):
+            # Each host restores its own identical copy of this version (named by content).
+            return "Restore %s to archived version %s on every host" % (change.site, archive[:10])
+        return "Restore %s from %s" % (change.site, archive)
     return "Issue the certificate that block %s of %s needs" % (change.block, change.site)
 
 

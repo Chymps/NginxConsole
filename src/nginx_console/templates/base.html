@@ -1,6 +1,6 @@
 {% set tz = tz_mode %}
 {% set nav_sites = request.state.nav_sites if request.state.nav_sites is defined else [] %}
-{% set counts = request.state.nav_counts if request.state.nav_counts is defined else {} %}
+{% set nav_count_map = request.state.nav_counts if request.state.nav_counts is defined and request.state.nav_counts else {} %}
 {% from "_icons.html" import ico %}
 <!doctype html>
 <html lang="en">
@@ -27,7 +27,7 @@
         <div class="switcher-list" id="switcher-list">
           <a class="sw-item" href="/" data-search="all sites overview">
             <span class="sw-name">All sites</span>
-            <span class="sw-meta">{% set site_count = counts.get('sites', nav_sites|length) %}{{ site_count }} site{{ '' if site_count == 1 else 's' }}</span>
+            <span class="sw-meta">{% set site_count = nav_count_map.get('sites', nav_sites|length) %}{{ site_count }} site{{ '' if site_count == 1 else 's' }}</span>
           </a>
           {% for item in nav_sites %}
           <a class="sw-item" href="/sites/{{ item.key }}"

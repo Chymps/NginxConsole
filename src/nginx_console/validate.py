@@ -88,15 +88,15 @@ def check_site(value: str) -> str:
 
 
 def check_archive(value: str) -> str:
-    """An archive path from the inventory. The helper checks containment; this only refuses junk.
+    """A version to restore, named by the sha256 of its content.
 
-    Spaces are allowed (the archive lives under a path that may contain one); the value reaches
-    the helper as one argv element, never a shell string.
+    The console never restores by path: archive paths carry a per-host timestamp, so a path names
+    one host's copy and restoring it would leave the other host serving a different file
+    (VERIFY A2). The hash names the version; each host restores its own identical copy.
     """
-    text = (value or "").strip()
-    if (not text or len(text) > 1024 or text.startswith("-")
-            or any(ch in text for ch in "\x00\r\n\t")):
-        raise Invalid("archive", "invalid archive path")
+    text = (value or "").strip().lower()
+    if not re.fullmatch(r"[0-9a-f]{64}", text):
+        raise Invalid("archive", "choose a version from the Previous versions list")
     return text
 
 

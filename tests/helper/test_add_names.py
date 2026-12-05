@@ -187,9 +187,15 @@ def test_a_bespoke_block_keeps_everything_but_its_server_name(env):
     assert result.rc == 0, result
     after = open(env.site("rich.planckly.com"), encoding="utf-8").read()
     assert "server_name rich.planckly.com new.planckly.com;" in after
-    changed = [(old, new) for old, new in zip(before.splitlines(), after.splitlines(), strict=True)
+    old_lines = before.splitlines()
+    new_lines = after.splitlines()
+    changed = [(old, new) for old, new in zip(old_lines, new_lines[:len(old_lines)], strict=True)
                if old != new]
     assert len(changed) == 1, "only the server_name line may change: %r" % (changed,)
+    # Nothing answered http:// for these names, so a port-80 redirect is appended after the block
+    # (VERIFY A3) — appended, never spliced into the hand-written body.
+    tail = "\n".join(new_lines[len(old_lines):])
+    assert "listen 80;" in tail and "server_name rich.planckly.com new.planckly.com;" in tail
     assert "location /mp3 {" in after
     assert "add_header 'Access-Control-Allow-Origin' '*' always;" in after
     assert "if ($request_method = 'OPTIONS') {" in after

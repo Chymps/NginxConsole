@@ -100,6 +100,49 @@ class SiteView:
         return [host for host in self.hosts if not self.enabled_on(host)]
 
     @property
+    def drift_hosts(self) -> list[str]:
+        """Hosts whose copy of this file differs from the first host's — [] when they agree.
+
+        The two hosts are meant to serve the same file. A one-host restore, a hand edit or a run
+        that stopped half-way can leave them apart, and the cards (built from the first host)
+        would not show it (VERIFY A2).
+        """
+        reported = [host for host in self.hosts if host in self.raw_by_host]
+        if len(reported) < 2:
+            return []
+        first = reported[0]
+        reference = (self.raw_by_host[first], self.size_by_host.get(first))
+        differ = [host for host in reported[1:]
+                  if (self.raw_by_host[host], self.size_by_host.get(host)) != reference]
+        return [first] + differ if differ else []
+
+    @property
+    def versions(self) -> list[dict]:
+        """Archived versions grouped by content, newest first, with the hosts that hold each.
+
+        A version is restorable only when every host the site is on has an identical copy: the
+        restore is then one chain across all of them, and no host is left behind.
+        """
+        groups: dict[str, dict] = {}
+        for host in self.hosts:
+            for row in self.archives_by_host.get(host, []):
+                sha = row.get("sha256") or ""
+                key = sha or "%s:%s" % (host, row.get("path"))
+                group = groups.setdefault(key, {
+                    "sha256": sha, "file": row.get("file"), "size": row.get("size"),
+                    "mtime": row.get("mtime") or "", "hosts": []})
+                if host not in group["hosts"]:
+                    group["hosts"].append(host)
+                if (row.get("mtime") or "") > group["mtime"]:
+                    group["mtime"] = row.get("mtime") or ""
+        versions = []
+        for group in groups.values():
+            group["missing"] = [host for host in self.hosts if host not in group["hosts"]]
+            group["restorable"] = bool(group["sha256"]) and not group["missing"]
+            versions.append(group)
+        return sorted(versions, key=lambda item: item["mtime"], reverse=True)
+
+    @property
     def domains(self) -> list[str]:
         return self.names
 
@@ -386,6 +429,11 @@ def build(snapshots: dict[str, dict], config: Config, cards: list[dict],
                 name for name in (block.get("names") or [])
                 if all(_covering_lineage(certs.get(host, []), name) is None
                        for host in (site.hosts or []))]
+
+    for site in ordered:
+        drift = site.drift_hosts
+        if drift:
+            alerts.append("%s differs between %s" % (site.label, " and ".join(drift)))
 
     domains = _domains(ordered, certs)
     counts = {

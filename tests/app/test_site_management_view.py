@@ -95,7 +95,7 @@ def site_page(site, **extra) -> str:
 
 ARCHIVE = {"path": "/root/nginx-add-proxy/pre-20260101000000-app.planckly.com",
            "file": "pre-20260101000000-app.planckly.com", "size": 1234,
-           "mtime": "2026-12-05T10:00:00Z"}
+           "mtime": "2026-12-05T10:00:00Z", "sha256": "abababababababababababababababababababababababababababababababab"}
 
 
 def test_a_disabled_site_shows_its_tag_and_an_enable_button():
@@ -132,7 +132,7 @@ def test_previous_versions_lists_the_archive_and_opens_a_restore_dialog():
     assert "1234 B" in page
     assert "Review And Restore" in page
     assert 'action="/sites/app.planckly.com/restore"' in page
-    assert 'name="archive" value="%s"' % ARCHIVE["path"] in page
+    assert 'name="archive" value="%s"' % ARCHIVE["sha256"] in page
     assert 'name="host_api01" value="1"' in page
 
 

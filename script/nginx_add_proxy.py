@@ -1363,11 +1363,33 @@ def site_archives(ctx: Context, filename: str) -> list[dict]:
         # `mtime` is what the console renders; `time` is kept as the plain "when" field for the
         # CLI/JSON reader, so neither name is a surprise.
         rows.append({"path": path, "file": os.path.basename(path), "size": stat.st_size,
-                     "mtime": stamp, "time": stamp, "mtime_epoch": stat.st_mtime})
+                     "mtime": stamp, "time": stamp, "mtime_epoch": stat.st_mtime,
+                     "sha256": _file_sha256(path)})
     rows.sort(key=lambda row: (row["mtime_epoch"], row["path"]), reverse=True)
     for row in rows:
         row.pop("mtime_epoch", None)
     return rows
+
+
+def _file_sha256(path: str) -> str:
+    """The content hash of an archived vhost: how two hosts name *the same* version.
+
+    Archive file names carry a per-host timestamp, so a path from one host means nothing on the
+    other. The hash does: the console restores a version by hash, and each host copies back its
+    own identical file, so the hosts cannot end up serving different configs (VERIFY A2).
+    """
+    import hashlib
+    digest = hashlib.sha256()
+    try:
+        with open(path, "rb") as handle:
+            for chunk in iter(lambda: handle.read(65536), b""):
+                digest.update(chunk)
+    except OSError:
+        return ""
+    return digest.hexdigest()
+
+
+SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 
 
 def resolve_archive(ctx: Context, value: str, filename: str) -> str:
@@ -1379,6 +1401,13 @@ def resolve_archive(ctx: Context, value: str, filename: str) -> str:
     text = (value or "").strip()
     if not text or text.startswith("-") or any(ch in text for ch in "\x00\r\n\t"):
         raise Fail(EXIT_USAGE, "invalid_archive", "invalid archive path")
+    if SHA256_RE.match(text):
+        # A version named by content: this host's own copy of it, whatever it is called here.
+        for row in site_archives(ctx, filename):
+            if row.get("sha256") == text:
+                return os.path.realpath(row["path"])
+        raise Fail(EXIT_PREREQ, "archive_missing",
+                   "no archived copy of %s with that content on this host" % filename)
     candidate = text if os.path.isabs(text) else os.path.join(ctx.archive_dir, text)
     root = os.path.realpath(ctx.archive_dir)
     real = os.path.realpath(candidate)
@@ -1733,6 +1762,52 @@ def _update_http_redirects(raw: str, old_names: list[str], new_names: list[str])
     return raw
 
 
+PORT80_LISTEN = re.compile(r"(?m)^\s*listen\s+(?:\S*:)?80\b")
+
+
+def _port80_names(raw: str) -> set[str]:
+    """Names some server block in this text answers on port 80: a block with no certificate (a
+    redirect or a plain-http site) or a TLS block that also listens on 80."""
+    site = Site("<memory>", enabled=True, raw=raw)
+    found: set[str] = set()
+    for block in site.blocks_meta:
+        text = raw[block["start"]:block["end"]]
+        if not block.get("has_cert") or PORT80_LISTEN.search(strip_comments(text)):
+            found.update(block["names"])
+    return found
+
+
+def _ensure_http_redirect(ctx: Context, raw: str, path: str, names: list[str],
+                          pending: dict[str, str] | None = None) -> tuple[str, list[str]]:
+    """Append a port-80 redirect for the names nothing answers on port 80 for.
+
+    `_update_http_redirects` only extends a redirect the file already has. A block extracted into a
+    file of its own leaves its redirect behind in the old file (where it still works for the old
+    names), so a name added later had no HTTP listener anywhere and `http://name` fell through to
+    the default server (VERIFY A3). Names some other file already redirects are left alone: a
+    second `listen 80` for the same name would only make nginx warn and pick one.
+
+    `pending` holds files this same command is rewriting, by path, so they count as they will be.
+    """
+    pending = pending or {}
+    covered = _port80_names(raw)
+    mine = os.path.realpath(path)
+    seen: set[str] = set()
+    for other in available_sites(ctx):
+        real = os.path.realpath(other.path)
+        if real == mine:
+            continue
+        seen.add(real)
+        covered |= _port80_names(pending.get(other.path, other.raw))
+    for other_path, other_raw in pending.items():
+        if os.path.realpath(other_path) not in seen and os.path.realpath(other_path) != mine:
+            covered |= _port80_names(other_raw)
+    missing = [name for name in names if name not in covered]
+    if not missing:
+        return raw, []
+    return raw.rstrip("\n") + "\n\n" + render_redirect(missing), missing
+
+
 def block_features(text: str) -> list[str]:
     """What a block has that the simple proxy template cannot express.
 
@@ -1810,6 +1885,9 @@ def action_add_names(ctx: Context, args: argparse.Namespace, log: Log) -> dict:
                + site.raw[block["end"]:])
     new_raw = _update_names_header(new_raw, block, new_names)
     new_raw = _update_http_redirects(new_raw, current, new_names)
+    new_raw, redirected = _ensure_http_redirect(ctx, new_raw, site.path, new_names)
+    if redirected:
+        result["warnings"].append("added a port-80 redirect for %s" % ", ".join(redirected))
     result["vhost"]["diff"] = unified_diff(site.raw, new_raw, site.path)
 
     if result["cert"]["mode"] in ("issue", "expand"):
@@ -2722,6 +2800,10 @@ def action_extract_block(ctx: Context, args: argparse.Namespace, log: Log) -> di
     old_raw = re.sub(r"\n{3,}", "\n\n", site.raw[:cut] + site.raw[block["end"]:])
     if remaining:
         old_raw = _rewrite_file_header(old_raw, remaining[0])
+    new_content, redirected = _ensure_http_redirect(ctx, new_content, new_path, names,
+                                                    pending={site.path: old_raw})
+    if redirected:
+        result["warnings"].append("added a port-80 redirect for %s" % ", ".join(redirected))
     result["vhost"]["diff"] = new_content
     result["removed"]["diff"] = unified_diff(site.raw, old_raw, site.path)
     if not remaining:

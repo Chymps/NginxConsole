@@ -26,6 +26,16 @@
   {% endif %}
 </div>
 
+{% set drift = site.drift_hosts %}
+{% if drift %}
+<div class="banner" id="host-drift">
+  <b>The hosts disagree:</b> {{ drift[1:]|join(', ') }} {{ 'serves' if drift|length == 2 else 'serve' }}
+  a different <span class="mono">{{ site.file }}</span> from {{ drift[0] }}. The cards below show
+  {{ drift[0] }}'s copy; <b>File contents</b> shows each host's. Restore one version on every host,
+  or repeat the change, to bring them back together.
+</div>
+{% endif %}
+
 {% if site.managed and not site.disabled %}
 <dialog id="disable-site"{{ ' open' if open_disable }}>
   <form method="post" action="/sites/{{ site.key }}/disable">
@@ -415,71 +425,65 @@
 <summary><b>Advanced</b> — previous versions</summary>
 <section class="panel" id="versions">
   <div class="panel-head"><h2>Previous versions</h2>
-    <span class="muted small">archived copies on each host — restoring copies one back</span></div>
+    <span class="muted small">one row per version — restoring puts it back on every host</span></div>
   {% if not site.managed %}
   <p class="muted small">This file is hand-written and has no managed archives, so the console will
     not restore over it.</p>
   {% else %}
-  {% set archive_total = site.archives_by_host.values()|map('length')|sum %}
-  {% if not archive_total %}
+  {% set versions = site.versions %}
+  {% if not versions %}
   <p class="muted small">No archived versions of this file yet. The helper archives a copy when a
     site is disabled, before a change, and when nginx rejects a change.</p>
+  {% else %}
+  <table class="tight">
+    <tr><th>version</th><th>size</th><th>time (UTC)</th><th>on</th><th></th></tr>
+    {% for row in versions %}
+    <tr>
+      <td class="mono wrap">{{ row.file }}{% if row.sha256 %} <span class="muted small">{{ row.sha256[:10] }}</span>{% endif %}</td>
+      <td class="muted">{{ row.size }} B</td>
+      <td class="muted">{{ row.mtime }}</td>
+      <td class="small">{{ row.hosts|join(', ') }}</td>
+      <td>
+        {% if site.disabled %}
+        <span class="muted small">enable the site first</span>
+        {% elif row.restorable %}
+        <a class="button ghost" href="/sites/{{ site.key }}?restore={{ row.sha256 }}"
+           data-dialog="restore-{{ row.sha256[:12] }}"
+           title="Review this version and copy it back over the live file on every host.">{{ ico('arrow') }}Restore</a>
+        {% elif not row.sha256 %}
+        <span class="muted small">waiting for the next inventory</span>
+        {% else %}
+        <span class="muted small" title="Restoring it on some hosts only would leave them serving different files.">not on {{ row.missing|join(', ') }}</span>
+        {% endif %}
+      </td>
+    </tr>
+    {% endfor %}
+  </table>
   {% endif %}
-  {% for host in site.hosts %}
-  {% set rows = site.archives_by_host.get(host, []) %}
-  <div class="sharedhost">
-    <div class="sharedhost-head">
-      <b class="mono">{{ host }}</b>
-      <span class="muted small">{{ rows|length }} archive{{ '' if rows|length == 1 else 's' }}</span>
-    </div>
-    {% if rows %}
-    <table class="tight">
-      <tr><th>archived file</th><th>size</th><th>time (UTC)</th><th></th></tr>
-      {% for row in rows %}
-      <tr>
-        <td class="mono wrap">{{ row.file }}</td>
-        <td class="muted">{{ row.size }} B</td>
-        <td class="muted">{{ row.mtime }}</td>
-        <td>
-          {% if not site.disabled %}
-          <a class="button ghost" href="/sites/{{ site.key }}?restore={{ row.path|urlencode }}&amp;host={{ host }}"
-             data-dialog="restore-{{ host }}-{{ loop.index }}"
-             title="Review this version and copy it back over the live file.">{{ ico('arrow') }}Restore</a>
-          {% else %}
-          <span class="muted small">enable the site first</span>
-          {% endif %}
-        </td>
-      </tr>
-      {% endfor %}
-    </table>
-    {% else %}
-    <p class="muted small">none on this host</p>
-    {% endif %}
-  </div>
-  {% endfor %}
   {% endif %}
 </section>
 </details>
 
 {% if site.managed %}
-{% for host in site.hosts %}
-{% for row in site.archives_by_host.get(host, []) %}
-<dialog id="restore-{{ host }}-{{ loop.index }}"{{ ' open' if open_restore == row.path and restore_host == host else '' }}>
+{% for row in site.versions if row.restorable %}
+<dialog id="restore-{{ row.sha256[:12] }}"{{ ' open' if open_restore == row.sha256 else '' }}>
   <form method="post" action="/sites/{{ site.key }}/restore">
-    <input type="hidden" name="archive" value="{{ row.path }}">
+    <input type="hidden" name="archive" value="{{ row.sha256 }}">
     <input type="hidden" name="hosts_requested" value="1">
-    <input type="hidden" name="host_{{ host }}" value="1">
+    {% for host in site.hosts %}<input type="hidden" name="host_{{ host }}" value="1">{% endfor %}
     <div class="dialog-head">
-      <h2>Restore {{ site.file }} on {{ host }}</h2>
+      <h2>Restore {{ site.file }}</h2>
       <button type="button" class="dialog-x" data-close aria-label="close">×</button>
     </div>
     <div class="dialog-body">
       {% if restore_error %}<p class="bad">{{ restore_error }}</p>{% endif %}
-      <p>Copy <span class="mono">{{ row.file }}</span> ({{ row.size }} bytes, archived
-        {{ row.mtime }}) back over <span class="mono">sites-available/{{ site.file }}</span>.</p>
+      <p>Copy <span class="mono">{{ row.file }}</span> ({{ row.size }} bytes, {{ row.mtime }})
+        back over <span class="mono">sites-available/{{ site.file }}</span> on
+        {{ site.hosts|join(' and ') }}. Each host has an identical copy, so they end up serving
+        the same file.</p>
       <p class="muted small">The review page shows the exact diff, then one
-        <span class="mono">nginx -t</span> and one reload. A failed test puts the current file back:
-        nothing is lost by trying.</p>
+        <span class="mono">nginx -t</span> and one reload per host. A failed test puts the current
+        file back: nothing is lost by trying.</p>
     </div>
     <div class="dialog-foot">
       <button type="button" class="button ghost" data-close>{{ ico('x') }}Cancel</button>
@@ -487,7 +491,6 @@
     </div>
   </form>
 </dialog>
-{% endfor %}
 {% endfor %}
 {% endif %}
 

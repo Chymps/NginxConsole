@@ -369,7 +369,7 @@ def test_disable_enable_and_restore_run_only_the_vhost_gate():
 
     for change in (build_disable("app.planckly.com", config()),
                    build_enable("app.planckly.com", config()),
-                   build_restore("app.planckly.com", "/root/nginx-add-proxy/pre-x-app", config())):
+                   build_restore("app.planckly.com", "ab" * 32, config())):
         action = change.action
         payload = result(action=action, site="app.planckly.com", enabled=action != "disable",
                          vhost={"path": "/etc/nginx/sites-available/app.planckly.com",

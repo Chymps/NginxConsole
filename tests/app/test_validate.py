@@ -233,19 +233,21 @@ def test_disable_and_enable_are_site_only_requests():
 def test_restore_carries_the_archive_in_argv_and_the_job_row():
     from nginx_console.validate import build_restore
 
-    archive = "/root/nginx-add-proxy/pre-20260101000000-app.planckly.com"
+    archive = "abababababababababababababababababababababababababababababababab"
     change = build_restore("app.planckly.com", archive, config())
     assert change.action == "restore" and change.archive == archive
     argv = helper_argv(change, "/usr/local/sbin/nginx-add-proxy", dry_run=False)
     assert argv[:3] == ["/usr/local/sbin/nginx-add-proxy", "restore", "app.planckly.com"]
     assert argv[3] == archive and "--json" in argv
-    assert ChangeRequest.from_args(change.as_args()) == change, "a queued job must keep the path"
+    assert ChangeRequest.from_args(change.as_args()) == change, "a queued job must keep the version"
 
 
 def test_restore_refuses_an_unsafe_archive_value():
     from nginx_console.validate import build_restore
 
-    for bad in ("", "   ", "-rx", "a\nb", "a\tb", "x" * 1025):
+    # A path names one host's copy, so the console refuses it too: restore is by content (VERIFY A2).
+    for bad in ("", "   ", "-rx", "a\nb", "a\tb", "x" * 1025, "ab" * 31,
+                "/root/nginx-add-proxy/pre-20260101000000-app.planckly.com"):
         with pytest.raises(Invalid):
             build_restore("app.planckly.com", bad, config())
 
