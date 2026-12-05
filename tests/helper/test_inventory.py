@@ -290,3 +290,30 @@ server {
     assert "add_header" in block["custom"]
     assert "if block" in block["custom"]
     assert "return" in block["custom"]
+
+
+def test_the_block_list_does_not_include_redirect_blocks(env):
+    """A `listen 80` redirect is half of a block, not a block card of its own."""
+    env.add_cert("pair.planckly.com", ["pair.planckly.com"])
+    env.write_site("pair.planckly.com", """\
+# managed-by: nginx-add-proxy
+# site: pair.planckly.com
+server {
+    listen 443 ssl;
+    server_name pair.planckly.com;
+    ssl_certificate /etc/letsencrypt/live/pair.planckly.com/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/pair.planckly.com/privkey.pem;
+    location / { proxy_pass http://127.0.0.1:8080; }
+}
+
+server {
+    listen 80;
+    server_name pair.planckly.com;
+    return 301 https://$host$request_uri;
+}
+""")
+    result = env.run("inventory", "--json")
+    assert result.rc == 0, result
+    site = [s for s in result.json["sites"] if s["file"] == "pair.planckly.com"][0]
+    assert [block["block"] for block in site["block_list"]] == ["pair.planckly.com"]
+    assert [block["block"] for block in site["managed_info"]["blocks"]] == ["pair.planckly.com"]

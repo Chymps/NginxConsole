@@ -1835,6 +1835,32 @@ def _update_http_redirects(raw: str, old_names: list[str], new_names: list[str])
     return raw
 
 
+def _remove_http_redirects(raw: str, names: list[str]) -> tuple[str, list[str]]:
+    """Drop the port-80 blocks that serve exactly these names, and say which went.
+
+    Used when a block moves into its own file: its redirect belongs with it, or the old file keeps
+    a block card for a name it no longer serves over TLS and the two files both claim port 80
+    (VERIFY: after extraction, `planckly` still showed a chat2 card and nginx warned about a
+    conflicting server name).
+    """
+    site = Site("<memory>", enabled=True, raw=raw)
+    spans: list[tuple[int, int]] = []
+    removed: list[str] = []
+    for block in site.blocks_meta:
+        body = raw[block["start"]:block["end"]]
+        if block.get("has_cert") or not block["names"]:
+            continue
+        if set(block["names"]) <= set(names) and ("return 301" in body or "if ($host =" in body):
+            spans.append((block["start"], block["end"]))
+            removed.extend(block["names"])
+    for start, end in reversed(spans):
+        # take the blank line that separated the block, so the file does not grow a gap
+        head = raw[:start]
+        head = re.sub(r"\n\n$", "\n", head)
+        raw = head + raw[end:].lstrip("\n")
+    return re.sub(r"\n{3,}", "\n\n", raw), sorted(set(removed))
+
+
 PORT80_LISTEN = re.compile(r"(?m)^\s*listen\s+(?:\S*:)?80\b")
 
 
@@ -2889,15 +2915,24 @@ def action_extract_block(ctx: Context, args: argparse.Namespace, log: Log) -> di
         new_content += "\n"
     cut = block["start"] if block["index"] == 0 else block["header_start"]
     old_raw = re.sub(r"\n{3,}", "\n\n", site.raw[:cut] + site.raw[block["end"]:])
-    if remaining:
-        old_raw = _rewrite_file_header(old_raw, remaining[0])
+    # The block's port-80 redirect moves with it: otherwise the old file still lists the name
+    # (and both files claim port 80, which nginx warns about).
+    old_raw, moved_http = _remove_http_redirects(old_raw, names)
+    after = [item for item in Site("<memory>", enabled=True, raw=old_raw).blocks_meta
+             if item["names"]]
+    if after:
+        old_raw = _rewrite_file_header(old_raw, after[0])
+    result["removed"]["blocks_after"] = len(after)
+    if moved_http:
+        result["warnings"].append("moved the port-80 redirect for %s with the block"
+                                  % ", ".join(moved_http))
     new_content, redirected = _ensure_http_redirect(ctx, new_content, new_path, names,
                                                     pending={site.path: old_raw})
     if redirected:
         result["warnings"].append("added a port-80 redirect for %s" % ", ".join(redirected))
     result["vhost"]["diff"] = new_content
     result["removed"]["diff"] = unified_diff(site.raw, old_raw, site.path)
-    if not remaining:
+    if not after:
         result["warnings"].append(
             "%s has no server blocks left; it is still valid and enabled — remove it when you are "
             "ready" % os.path.basename(site.path))
@@ -3146,7 +3181,10 @@ def _site_payload(site: Site, ctx: Context,
              "reachable": _upstream_ok(reach if reach is not None else {},
                                        block["upstream_host"],
                                        int(block["upstream_port"] or 0))}
-            for block in logical_blocks(site)],
+            # A block with no ssl_certificate is certbot's port-80 redirect (or another HTTP-only
+            # block): it is not a card. Extraction moves its redirect with the block, and showing
+            # one here made the old file look as if it still had the site (VERIFY A7 demo).
+            for block in logical_blocks(site) if block.get("has_cert")],
         "servers": [],
     }
     if site.managed:
@@ -3178,7 +3216,7 @@ def _site_payload(site: Site, ctx: Context,
                                                                    sans_cache), name)],
                  "routes": (site.servers[block["index"]]["location_list"]
                             if block["index"] < len(site.servers) else [])}
-                for block in meta
+                for block in meta if block.get("has_cert")
             ],
         }
         payload["managed_info"] = info

@@ -313,6 +313,8 @@ def build(snapshots: dict[str, dict], config: Config, cards: list[dict],
                 if info.get("blocks"):
                     by_name = {b["block"]: b for b in site.managed_blocks}
                     for block in info["blocks"]:
+                        if block.get("has_cert") is False:
+                            continue  # HTTP-only (certbot redirect): not a block card
                         known = by_name.get(block["block"])
                         if known is None:
                             block["seen_on"] = [host]
@@ -342,6 +344,8 @@ def build(snapshots: dict[str, dict], config: Config, cards: list[dict],
                 # into its own file" needs. `block_list` comes from the helper for every site; the
                 # managed path above is the richer one when the file has the header.
                 for item in row.get("block_list") or []:
+                    if item.get("has_cert") is False:
+                        continue  # HTTP-only (certbot redirect): not a block card
                     known = next((b for b in site.managed_blocks
                                   if b["block"] == item["block"]), None)
                     if known is None:

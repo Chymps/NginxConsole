@@ -652,3 +652,24 @@ def test_archives_are_pruned_to_the_newest_twenty(env):
     rows = env.run("archives", "app.planckly.com", "--json").json["archives"]
     pre = [row for row in rows if row["file"].startswith("pre-")]
     assert len(pre) == 20, "expected the newest twenty pre-change copies, got %d" % len(pre)
+
+
+def test_extract_moves_the_port_80_redirect_with_the_block(env):
+    """A moved block keeps answering http://, and the old file stops mentioning the name.
+
+    Before this, extraction left chat2's certbot redirect in `planckly`; nginx then warned about a
+    conflicting server name on :80 and the console still showed a chat2 card on the old site.
+    """
+    make_site(env)
+    env.register("shop.planckly.com")
+    added = env.run("add-block", "app.planckly.com", "shop.planckly.com", "9090", "--json")
+    assert added.rc == 0, added
+    result = env.run("extract-block", "app.planckly.com", "shop.planckly.com", "--json")
+    assert result.rc == 0, result
+    old = open(env.site("app.planckly.com"), encoding="utf-8").read()
+    assert "shop.planckly.com" not in old, "the moved name must leave the old file"
+    assert "app.planckly.com" in old, "the other block stays"
+    new = open(env.site("shop.planckly.com"), encoding="utf-8").read()
+    assert "server_name shop.planckly.com;" in new
+    assert new.count("listen 80") == 1, "the redirect moved, and only one was added"
+    assert "return 301 https://$host$request_uri;" in new

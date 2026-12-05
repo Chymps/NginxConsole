@@ -1297,3 +1297,18 @@ rebuilt and `twins.py` green, `http://<name>` → 301 on both hosts, `nginx -t` 
   Its Own Certificate". It is now computed across all sites (with the owning file named), and
   `test_a_shared_lineage_is_detected_across_files` pins it.
 - `twins.py`'s waiters retry a dropped keep-alive instead of aborting the walkthrough.
+## Extraction now takes the port-80 redirect with the block (2026-12-05)
+
+Moving chat2 into its own file left certbot's `listen 80` redirect behind in `planckly`: the old
+file still listed the name, nginx warned about a conflicting server name on :80, and the console
+rendered the leftover HTTP-only block as a card — so planckly still looked as if it had chat2.
+
+- `extract-block` removes the port-80 redirect blocks whose names are exactly the moved ones from
+  the old file, and `_ensure_http_redirect` then writes one in the new file (or leaves it to a file
+  that already answers). The old file ends up with no mention of the moved names.
+- HTTP-only blocks are not cards any more: the helper leaves them out of `block_list` and
+  `managed_info.blocks`, and the viewmodel skips them too (for snapshots taken before this).
+- Checks: `test_extract_moves_the_port_80_redirect_with_the_block`,
+  `test_the_block_list_does_not_include_redirect_blocks`, and twins now asserts the old page has
+  no card (and its file no mention) after extraction. Both hosts: no `conflicting server name`
+  warnings, `http://chat2…` → 301, `nginx -t` OK.

@@ -230,7 +230,19 @@ def main() -> int:
     assert "managed" in chat_page, "extraction is how a hand-written block becomes managed"
     assert "custom config" in chat_card, "the hand-written body must survive the move"
     assert "covers every name" in chat_card, "the new file gets its own certificate"
+    assert "listen 80" in chat_page, "the port-80 redirect moves with the block"
+    old_page = ""
+    for _ in range(90):
+        old_page = clients["api01"].get("/sites/%s" % SITE).text
+        if 'data-block="%s"' % CHAT not in old_page:
+            break
+        time.sleep(1)
+    assert 'data-block="%s"' % CHAT not in old_page, \
+        "the old site must not keep a block card for the moved block"
+    assert "server_name %s;" % CHAT not in old_page, \
+        "and the old file must not mention it at all"
     print("    a managed site with its own certificate, on both hosts")
+    print("    the old file lost the block and its redirect; no card is left behind")
 
     print("\n== add a name to the managed file, and expand its certificate")
     review, group = begin(clients["api01"], "/sites/%s/add-names" % CHAT,

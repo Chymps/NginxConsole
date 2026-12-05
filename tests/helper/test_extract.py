@@ -87,7 +87,8 @@ def test_it_moves_a_hand_written_block_and_keeps_its_body(env):
     assert payload["new_site"] == "chat.planckly.com"
     assert payload["cert"]["mode"] == "issue", "a shared certificate is replaced by its own"
     assert payload["removed"]["blocks_before"] == 3
-    assert payload["removed"]["blocks_after"] == 2
+    assert payload["removed"]["blocks_after"] == 1, \
+        "the TLS block and its port-80 redirect both move, so one block is left"
     assert payload["removed"]["enabled_after"] is True
 
     moved = read(env, "chat.planckly.com")
@@ -106,6 +107,8 @@ def test_it_moves_a_hand_written_block_and_keeps_its_body(env):
     assert "kept.planckly.com" in old
     assert "location /api" not in old, "the moved block must be gone from the old file"
     assert "proxy_pass http://127.0.0.1:8090" not in old
+    assert "chat.planckly.com" not in old, "nor may its port-80 redirect stay behind"
+    assert "listen 80" in moved, "the redirect moves with the block"
     assert env.calls("certbot"), "the extracted site was supposed to get its own certificate"
     assert "-t" in env.calls("nginx")[-1]["argv"], "the config must pass the nginx -t gate"
     assert any(call["tool"] == "systemctl" for call in env.calls()), "nginx must be reloaded once"
