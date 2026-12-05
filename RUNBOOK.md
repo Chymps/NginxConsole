@@ -254,5 +254,19 @@ What happens, in order:
    "also covered by &lt;lineage&gt;" on that block so the overlap is visible.
 4. Tick **Keep the shared certificate** to skip the new certificate entirely; the same flag is shown.
 
+**Before the move, the block may need a lift.** If the block uses a `log_format`, `map`, `geo` or
+`upstream` that its file defines at the top, the block card says **needs lift** and the move dialog
+will not offer the move: the new file cannot load a directive that lives outside the block, and
+copying it would duplicate the definition nginx refuses. The **Shared directives** panel above the
+blocks is where it is fixed — **Lift Them To conf.d** moves each directive once, into
+`conf.d/nginx-console-shared.conf`, which every site already loads. The same panel then shows, per
+host, the file it wrote, what it defines, which blocks use it and its exact text, so you can check
+the lift against the host rather than remember it. If it says **not loaded**, that host's `nginx.conf`
+does not include `conf.d/*.conf` and the lift would not take effect; fix that include first.
+
+A chain that stops is not a dead end: the run page shows the helper's sentence for why, and **Done**
+on that host re-runs the check and the change. Fix the step it points at first — the failed step is
+the one the timeline opens.
+
 The old file is never deleted, even when the move leaves it with no blocks: it stays valid and
 enabled, and removing it is a deliberate CLI act.

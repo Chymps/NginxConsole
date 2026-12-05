@@ -28,3 +28,5 @@ dev/config.json
 .playwright/
 .playwright-tmp/
 
+# the local dev server's own log (dev/devserver.py)
+dev-server.log

@@ -73,6 +73,17 @@ def reset_demo_site() -> None:
                 changed = True
         if changed:
             reg.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    # the walk lifts planckly's http-level map into conf.d; put both back, or the next run starts
+    # with nothing to lift (and its block cards no longer say `needs lift`)
+    shared = fake / "nginx" / "conf.d" / "nginx-console-shared.conf"
+    if shared.is_file():
+        shared.unlink()
+    site = fake / "nginx" / "sites-available" / "planckly"
+    if site.is_file():
+        import devserver
+
+        site.write_text(devserver.PLANCKLY.replace("/etc/letsencrypt",
+                                                   str(fake / "letsencrypt")), encoding="utf-8")
 
 
 def main() -> int:
@@ -95,7 +106,8 @@ def main() -> int:
         # hosts: a table with real columns, and a help dialog that explains the roster
         assert '<table class="hosts">' in home, "the hosts section is not a table"
         for column in ("<th>host</th>", "<th>nginx</th>", "<th>sites</th>", "<th>certificates</th>",
-                       "<th>next expiry</th>", "<th>queue</th>", "<th>last seen</th>"):
+                       "<th>next expiry</th>", "<th>shared conf.d</th>", "<th>queue</th>",
+                       "<th>last seen</th>"):
             assert column in home, "the host table lost the %s column" % column
         assert 'class="help"' in home and 'data-dialog="hosts-help"' in home, \
             "the hosts table has no help trigger"
@@ -107,7 +119,7 @@ def main() -> int:
             "?help=hosts must open the dialog server-side, so it works without JS"
         assert "one host only" not in home, "the old flag wording is back"
         assert home.count('title="') >= 4, "labels must explain themselves on hover"
-        print("    hosts: table with 7 columns, queue and expiry, help dialog opens from the URL")
+        print("    hosts: table with 8 columns, the lifted conf.d file, queue and expiry")
 
         # buttons: one shared base rule, title case, an icon each
         css = show("GET /static/app.css", client.get("/static/app.css"))
@@ -452,6 +464,12 @@ def main() -> int:
         assert "maplink" in site_page, "a proxied target needs its mapping tooltip"
         assert "Shared directives" in site_page, "the site page must offer to lift them"
         assert "map $connection_upgrade" in site_page, "the panel must name what it would lift"
+        assert "nothing lifted" in site_page, "before the lift, the page must say the file is absent"
+        assert "still in this file" in site_page, "and that the site file still defines them"
+        assert "needs lift" in site_page, \
+            "a block that uses a file-level directive must warn before the move is attempted"
+        assert "button primary disabled" in site_page, \
+            "and its Move dialog must not offer a move that would fail"
         lifted = client.post("/sites/planckly/lift-shared", data={"confirmed": "1", "totp": code()})
         show("POST lift-shared", lifted, expect=303)
         lift_group = lifted.headers["location"].rsplit("/", 1)[-1]
@@ -466,6 +484,22 @@ def main() -> int:
         assert "proxy_set_header Connection $connection_upgrade;" in planckly_text, \
             "the block keeps using it — that is the point of lifting"
         assert "server {" in planckly_text, "the blocks must be left alone"
+        # the lift has to be visible afterwards: the panel used to disappear, which made "I
+        # already lifted it" impossible to check from the console. The apply triggers its own
+        # inventory, so wait for that snapshot instead of racing it.
+        for _ in range(30):
+            site_page = client.get("/sites/planckly").text
+            if "nothing lifted" not in site_page:
+                break
+            time.sleep(1)
+        site_page = show("GET /sites/planckly (after the lift)", client.get("/sites/planckly"))
+        assert "lifted" in site_page, "the page must show that the lift happened"
+        assert "nginx-console-shared.conf" in site_page, "with the file it wrote"
+        assert "map $http_upgrade $connection_upgrade {" in site_page, \
+            "and the file's own text, so it can be checked against the host"
+        assert "nothing lifted" not in site_page, "one line per host, and the file is there on dev"
+        assert "needs lift" not in site_page, \
+            "with the directive at http level the move is no longer refused"
         print("    lifted the map into conf.d once; the blocks were untouched")
 
         # extract a block out of the hand-written `planckly` file: it must move byte for byte,

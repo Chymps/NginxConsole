@@ -107,6 +107,7 @@
   <table class="hosts">
     <tr>
       <th>host</th><th>nginx</th><th>sites</th><th>certificates</th><th>next expiry</th>
+      <th>shared conf.d</th>
       <th>queue</th><th>last seen</th>
     </tr>
     {% for card in model.cards %}
@@ -129,6 +130,16 @@
       {% else %}
       <td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td>
       {% endif %}
+      {# The http-level file a lift writes: how many directives it defines, or a dash. #}
+      <td class="mono">
+        {% if card.seen %}
+        {% set sf = card.shared_file %}
+        {% if sf and sf.exists %}
+        <span title="{{ sf.path }} — {{ sf.definitions|length }} directive(s){% if sf.definitions %}: {% for d in sf.definitions %}{{ d.kind }} {{ d.name }}{% if not loop.last %}, {% endif %}{% endfor %}{% endif %}">{{ sf.definitions|length }}</span>
+        {% if not sf.included %}{{ tag('not loaded', 'bad') }}{% endif %}
+        {% else %}<span class="muted">—</span>{% endif %}
+        {% else %}<span class="muted">—</span>{% endif %}
+      </td>
       <td>
         {% if card.running %}{{ card.running }} running{% if card.queued %} · {{ card.queued }} queued{% endif %}
         {% elif card.queued %}{{ card.queued }} queued
@@ -186,6 +197,12 @@ sudo systemctl restart nginx-console</pre>
         claims them, so a growing queue next to a stale row is a host problem, not a stuck job.</dd>
       <dt>next expiry</dt>
       <dd>the soonest certificate expiry on that host; amber under 30 days, red once expired.</dd>
+      <dt>shared conf.d</dt>
+      <dd>how many http-level directives <span class="mono">conf.d/nginx-console-shared.conf</span>
+        defines on that host — the file a Lift writes, and the reason a block that uses one can move
+        into a file of its own. The site page shows the file itself. <b>not loaded</b> means the
+        file exists but <span class="mono">nginx.conf</span> does not include
+        <span class="mono">conf.d/*.conf</span>, so nothing in it counts.</dd>
     </dl>
   </div>
   <div class="dialog-foot">

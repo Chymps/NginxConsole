@@ -4,9 +4,10 @@
  * no JavaScript the whole plan is still readable. This file collapses it to one pane, keeps the
  * step that is *current* open across the page's self-refresh, and lets a click move between steps.
  *
- * "Current" is a state, not a preference: the step waiting on the operator first (that is the task
- * in progress, and it stays open while the check runs and after it fails), then the first step that
- * has not run yet, and only for a finished chain the first step.
+ * "Current" is a state, not a preference: the step that failed first (its reason is what the
+ * operator came to read), then the step waiting on the operator (that is the task in progress, and
+ * it stays open while the check runs and after it fails), then the first step that has not run yet,
+ * and only for a finished chain the first step.
  *
  * This used to look for a `manual` class, which no longer exists — every step rendered as "open the
  * first one", which is the same bug the classes were renamed to avoid.
@@ -14,7 +15,7 @@
 (function () {
   "use strict";
 
-  var ORDER = ["waiting", "running", "pending"];
+  var ORDER = ["failed", "waiting", "running", "pending"];
 
   var lists = document.querySelectorAll(".timeline");
   for (var l = 0; l < lists.length; l += 1) { wire(lists[l]); }

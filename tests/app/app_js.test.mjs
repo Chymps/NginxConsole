@@ -314,6 +314,20 @@ for (const cls of ["step auto done", "step auto pending"]) {
   timeline2Steps.push({ step: step, head: head, body: body });
 }
 
+/* ---------- a third timeline: the chain stopped, and the failed step is not the first ---------- */
+
+const timeline3 = new El("ol", { class: "timeline" });
+const timeline3Steps = [];
+for (const cls of ["step auto done", "step auto done", "step auto failed",
+                   "step auto skipped"]) {
+  const step = new El("li", { class: cls });
+  const head = new El("button", { class: "step-head", type: "button" });
+  const body = new El("div", { class: "step-body" });
+  step.append(head, body);
+  timeline3.append(step);
+  timeline3Steps.push({ step: step, head: head, body: body });
+}
+
 /* ---------- two blocks that share a certificate ---------- */
 
 const shareCards = [];
@@ -478,6 +492,12 @@ check("…and the list records that it is scripted",
 check("with nothing waiting, the first unfinished step is the one opened",
   timeline2Steps[1].body.hidden !== true && timeline2Steps[0].body.hidden === true,
   JSON.stringify([timeline2Steps[0].body.hidden, timeline2Steps[1].body.hidden]));
+
+check("a chain that stopped opens the step that failed, not the first step",
+  timeline3Steps[2].body.hidden !== true && timeline3Steps[0].body.hidden === true,
+  JSON.stringify(timeline3Steps.map((s) => s.body.hidden)));
+check("…so its reason is on screen, and the step after it is collapsed",
+  timeline3Steps[3].body.hidden === true);
 
 /* ---------- the one-time code gate ---------- */
 

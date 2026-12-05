@@ -1898,29 +1898,84 @@ def _global_config_text(ctx: Context) -> str:
     return "\n".join(texts)
 
 
-def _shared_definitions(ctx: Context, site: "Site", block: dict) -> list[str]:
-    """Directives the block uses that the rest of its file defines at http level.
+def _http_names(raw: str) -> tuple[set[str], set[str]]:
+    """The log formats and map variables a piece of config defines at http level.
+
+    Read once per file, not once per block: a big vhost can hold thousands of server blocks, and
+    rebuilding "everything outside this block" for each of them is quadratic in the file size.
+    """
+    entries = top_level_definitions(raw)
+    return ({entry["name"] for entry in entries if entry["kind"] == "log_format"},
+            {entry["name"] for entry in entries if entry["kind"] == "map"})
+
+
+def _block_shared_uses(site: "Site", block: dict, log_names: set[str] | None = None,
+                       map_names: set[str] | None = None) -> list[str]:
+    """Directives the block uses that its own file, or a conf.d file, defines at http level.
 
     `log_format chatserver` and `map $http_upgrade $connection_upgrade` live at the top of a site
-    file but are http-level: a block moved out of that file keeps referring to them and the split
-    file fails `nginx -t` with "unknown log format". Copying them would collide with the original, so
-    the move is refused with the name of the directive instead.
+    file but are http-level: they are not part of any block, so a block moved out of that file keeps
+    referring to them. A definition lifted into conf.d counts too — the block still uses it, and the
+    site page says so after the lift.
     """
+    if log_names is None or map_names is None:
+        log_names, map_names = _http_names(site.raw)
     text = site.raw[block["start"]:block["end"]]
-    outside = site.raw[:block["start"]] + site.raw[block["end"]:]
-    global_text = _global_config_text(ctx)
-    missing: list[str] = []
-    for name in sorted(set(re.findall(r"(?m)^\s*log_format\s+(\S+)", outside))):
-        if re.search(r"(?m)^\s*log_format\s+%s\b" % re.escape(name), global_text):
-            continue
+    uses: list[str] = []
+    for name in sorted(log_names):
         if re.search(r"access_log\s+\S+\s+%s\b" % re.escape(name), text):
-            missing.append("log_format %s" % name)
-    for var in sorted(set(re.findall(r"(?m)^\s*map\s+\S+\s+(\$\w+)", outside))):
-        if re.search(r"(?m)^\s*map\s+\S+\s+%s\b" % re.escape(var), global_text):
-            continue
+            uses.append("log_format %s" % name)
+    for var in sorted(map_names):
         if var in text:
-            missing.append("map %s" % var)
+            uses.append("map %s" % var)
+    return uses
+
+
+def _shared_definitions(ctx: Context, site: "Site", block: dict) -> list[str]:
+    """Those of the block's file-level directives that no http-level file defines yet.
+
+    These are the ones that block a split: a moved block keeps referring to them and the new file
+    fails `nginx -t` with "unknown log format". Copying them would collide with the original, so the
+    move is refused with the name of the directive instead — until `lift-shared` puts it in conf.d.
+    """
+    global_text = _global_config_text(ctx)
+    log_names, map_names = _http_names(site.raw)
+    missing: list[str] = []
+    for item in _block_shared_uses(site, block, log_names, map_names):
+        kind, _, name = item.partition(" ")
+        if kind == "map":
+            # `map <source> $target {`: the variable it defines is the *second* word.
+            pattern = r"(?m)^\s*map\s+\S+\s+%s\b" % re.escape(name)
+        else:
+            pattern = r"(?m)^\s*%s\s+%s\b" % (re.escape(kind), re.escape(name))
+        if re.search(pattern, global_text):
+            continue
+        missing.append(item)
     return missing
+
+
+def _shared_file_payload(ctx: Context) -> dict:
+    """The conf.d file that `lift-shared` writes: whether it is there, and exactly what it says."""
+    path = shared_target(ctx)
+    exists = os.path.isfile(path)
+    raw = ""
+    if exists:
+        with open(path, "r", encoding="utf-8", errors="replace") as handle:
+            raw = handle.read()
+    size = len(raw.encode("utf-8", "replace"))
+    return {
+        "file": SHARED_FILE,
+        "path": path,
+        "exists": exists,
+        # A lifted directive only counts if nginx.conf loads the directory it was moved into.
+        "included": _http_config_included(ctx),
+        "managed": exists and raw.startswith(MARKER),
+        "raw": raw[:MAX_RAW_BYTES],
+        "raw_bytes": size,
+        "raw_truncated": size > MAX_RAW_BYTES,
+        "definitions": [{"kind": entry["kind"], "name": entry["name"]}
+                        for entry in top_level_definitions(raw)],
+    }
 
 
 def _managed_header(primary: str, block: dict, cert_name: str) -> str:
@@ -1991,10 +2046,10 @@ def action_extract_block(ctx: Context, args: argparse.Namespace, log: Log) -> di
     shared = _shared_definitions(ctx, site, block)
     if shared:
         raise Fail(EXIT_CONFLICT, "shared_definition",
-                   "block %s uses %s, which %s defines outside the block — move that directive to "
-                   "the http block (nginx.conf or a conf.d snippet) before extracting it, or the new "
-                   "file cannot load it" % (block["block"], ", ".join(shared),
-                                            os.path.basename(site.path)))
+                   "block %s uses %s, which %s defines outside the block — lift it to http level "
+                   "first (`nginx-add-proxy lift-shared %s`, or the Shared directives panel on the "
+                   "site page), or the new file cannot load it" % (
+                       block["block"], ", ".join(shared), os.path.basename(site.path), site.primary))
 
     remaining = [b for b in site.blocks_meta if b["index"] != block["index"]]
     result: dict = {
@@ -2111,16 +2166,23 @@ def action_inventory(ctx: Context) -> dict:
                   "started_at": None},
         "disk": {"letsencrypt_free_bytes": disk_free},
         "certs": certs,
-        "sites": [_site_payload(site) for site in all_sites],
+        # One per host, not per site: it is the http-level file the console owns.
+        "shared_file": _shared_file_payload(ctx),
+        "sites": [_site_payload(site, ctx) for site in all_sites],
     }
     return payload
 
 
-def _site_payload(site: Site) -> dict:
+def _site_payload(site: Site, ctx: Context) -> dict:
     # The console shows this verbatim: it is the file nginx actually reads. No private
     # key material can be in it (the helper only ever writes paths), but it is capped so
     # a pathological file cannot bloat the snapshot.
     body = site.raw
+    # One pass over this file and over the http-level files; every block then costs only its own
+    # text. Doing it per block was quadratic, and a vhost can hold thousands of server blocks.
+    file_logs, file_maps = _http_names(body)
+    global_logs, global_maps = _http_names(_global_config_text(ctx))
+    uses_logs, uses_maps = file_logs | global_logs, file_maps | global_maps
     payload = {
         "file": os.path.basename(site.path),
         "path": site.path,
@@ -2139,6 +2201,9 @@ def _site_payload(site: Site) -> dict:
             {"block": block["block"], "names": list(block["names"]),
              "cert_name": block["cert_name"], "has_cert": bool(block.get("has_cert")),
              "custom": list(block.get("custom") or []),
+             # http-level directives this block uses that its own file defines: until one is at
+             # http level (lifted), the block cannot move into a file of its own.
+             "shared_uses": _block_shared_uses(site, block, uses_logs, uses_maps),
              "routes": (site.servers[block["index"]]["location_list"]
                         if block["index"] < len(site.servers) else []),
              "upstream_host": block["upstream_host"],
@@ -2163,6 +2228,7 @@ def _site_payload(site: Site) -> dict:
                 {"block": block["block"], "names": block["names"],
                  "custom": list(block.get("custom") or []),
                  "has_cert": bool(block.get("has_cert")),
+                 "shared_uses": _block_shared_uses(site, block, uses_logs, uses_maps),
                  "upstream_host": block["upstream_host"],
                  "upstream_port": block["upstream_port"] or None,
                  "max_body": block["max_body"], "cert_name": block["cert_name"],

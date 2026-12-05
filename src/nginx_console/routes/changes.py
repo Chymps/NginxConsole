@@ -294,13 +294,14 @@ def _run_state(preview: dict | None, apply_row: dict | None) -> str:
         return ("Finished. The dry run passed and the real run followed automatically; these "
                 "are the commands it ran.")
     if apply_row and apply_row["status"] == "failed":
-        return ("The real run stopped at the step marked red — its details carry the reason, "
-                "and nothing after it ran.")
+        return ("The real run stopped at the step marked red — its reason is above, and nothing "
+                "after it ran. Fix that step, then press Done to run the check and the change again.")
     if preview and preview["status"] == "failed":
         if apply_row and apply_row["status"] == "cancelled":
-            return ("Dry run stopped at the step marked red. The real run was cancelled because "
-                    "of it — fix that step, then press Done.")
-        return ("Dry run stopped at the step marked red — its details carry the reason. Nothing "
+            return ("Dry run stopped at the step marked red — its reason is above. Nothing was "
+                    "written. The real run was cancelled because of it — fix that step, then press "
+                    "Done to run the check and the change again.")
+        return ("Dry run stopped at the step marked red — its reason is above. Nothing "
                 "was written, and the real run will not start.")
     if preview and preview["status"] == "queued":
         return "Dry run queued — waiting for this host's console."
@@ -311,6 +312,37 @@ def _run_state(preview: dict | None, apply_row: dict | None) -> str:
     if apply_row and apply_row["status"] == "cancelled":
         return "Cancelled: an earlier host failed first."
     return "Queued — waiting for this host's console."
+
+
+def _failure(card: dict) -> str:
+    """The reason the chain on this host stopped: the helper's own sentence, not a raw log tail."""
+    for row in reversed(card["jobs"]):
+        if row["status"] != "failed":
+            continue
+        message = (((row.get("result") or {}).get("error") or {}).get("message") or "").strip()
+        if message:
+            return message
+        # A helper that died before it could print JSON: its last line is why it exited non-zero.
+        lines = [line.strip() for line in (row.get("output") or "").splitlines() if line.strip()]
+        if lines:
+            return lines[-1]
+    return ""
+
+
+def _fix(card: dict, change: "ChangeRequest") -> dict | None:
+    """The action that unblocks this failure, when the console can name one.
+
+    `shared_definition` means the block uses a directive its own file defines at http level: the
+    lift is the way out, and it is one button away on the site page.
+    """
+    for row in card["jobs"]:
+        if row["status"] != "failed" or row["kind"] == "adopt":
+            continue
+        code = ((row.get("result") or {}).get("error") or {}).get("code") or ""
+        if code == "shared_definition" and change.site:
+            return {"href": "/sites/%s?lift=1" % change.site,
+                    "text": "Lift the shared directives, then press Done"}
+    return None
 
 
 def _effective(card: dict) -> dict | None:
@@ -362,6 +394,7 @@ def _cards(rows: list[dict], change: ChangeRequest, config: Config) -> list[dict
         busy = any(row["status"] in ("queued", "running") for row in card["jobs"])
         live = next((row for row in reversed(card["jobs"])
                      if row["status"] in ("queued", "running")), None)
+        steps = steps_for(steps_row, change, config) if steps_row else []
         cards.append({
             "host": host, "busy": busy, "steps_row": steps_row,
             "row": live or card["result_row"] or (card["jobs"][-1] if card["jobs"] else None),
@@ -369,11 +402,26 @@ def _cards(rows: list[dict], change: ChangeRequest, config: Config) -> list[dict
             # the re-armed chain behind it is already running. So it only wins while the real run has
             # not started or is waiting behind it — otherwise the card reports the run.
             "state": _card_state(card),
-            "steps": steps_for(steps_row, change, config) if steps_row else [],
+            "steps": steps,
             "failed": any(row["status"] == "failed" for row in card["jobs"]),
+            # A failed chain can be run again from here — but only the chain (a failed `adopt` is a
+            # copy of the acme-dns registration, which a re-run would not retry), and only when the
+            # page has no better action of its own. An unregistered name is fixed by the Register
+            # button on the step, not by pressing Done and watching the same check fail again.
+            "retry": (not busy and not _step_acts(steps)
+                      and any(row["status"] == "failed" and row["kind"] != "adopt"
+                              for row in card["jobs"])),
+            "error": _failure(card),
+            "fix": _fix(card, change),
             "succeeded": bool(card["apply"] and card["apply"]["status"] == "succeeded"),
         })
     return cards
+
+
+def _step_acts(steps: list[dict]) -> bool:
+    """True when a step already offers the operator an action: Register, or its own Done."""
+    return any(step.get("register") or (step["kind"] == "user" and step["state"] != "pending")
+               for step in steps)
 
 
 def _card_state(card: dict) -> str:

@@ -262,6 +262,10 @@ dialog[open] {
   margin: 10px 0 4px; max-height: 380px; background: #0b0b0d; border-color: var(--line);
   font-size: 12px; line-height: 1.45;
 }
+/* ---------- shared directives, one line per host (site page) */
+.sharedhost { border-top: 1px solid var(--line); padding: 8px 0 4px; }
+.sharedhost-head { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
+.sharedhost p { margin: 4px 0; }
 /* ---------- block cards (site page) */
 .blocks-head { display: flex; align-items: baseline; justify-content: space-between; margin: 4px 0 10px; }
 .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 14px; margin-bottom: 16px; }
@@ -312,6 +316,10 @@ dialog pre { margin: 0 0 10px; }
 .joblog:hover { color: var(--ink); }
 .joblog .ico { vertical-align: 0; }
 .run-state { color: var(--muted); margin: 0 0 12px; font-size: 12.5px; }
+/* The way out of a stopped chain, above the timeline so it is on the first screenful. */
+.hostcard .retry { display: inline-flex; align-items: center; gap: 8px; margin: 0 0 12px; }
+.hostcard .retry label.inline-code { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; }
+.hostcard .retry input { width: 96px; padding: 5px 8px; }
 .begin {
   display: flex; align-items: center; gap: 12px; margin: 0 0 16px;
   padding: 12px 14px; border: 1px solid var(--line2); border-radius: 10px; background: var(--panel);

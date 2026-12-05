@@ -60,6 +60,12 @@ class SiteView:
     missing_in_cert: list[str] = field(default_factory=list)
     # http-level directives this file defines (log_format, map …): they block a split until lifted
     shared: list[dict] = field(default_factory=list)
+    # the same, per host: a lift is per host, so one copy of the file may still define one
+    shared_by_host: dict[str, list[dict]] = field(default_factory=dict)
+    # the conf.d file a lift writes, per host: {exists, path, included, definitions, raw …}
+    shared_files: dict[str, dict] = field(default_factory=dict)
+    # "log_format chatserver" -> the blocks of this site that use it
+    shared_used_by: dict[str, list[str]] = field(default_factory=dict)
     managed_blocks: list[dict] = field(default_factory=list)
     legacy_suffix: bool = False
     rename_to: str = ""
@@ -162,6 +168,7 @@ def build(snapshots: dict[str, dict], config: Config, cards: list[dict],
             continue
         data = snap["data"] or {}
         certs[host] = data.get("certs", [])
+        shared_file = data.get("shared_file") or {}
         for row in data.get("sites", []):
             info = row.get("managed_info") or None
             key = _site_key(row["file"])
@@ -191,6 +198,9 @@ def build(snapshots: dict[str, dict], config: Config, cards: list[dict],
             for item in row.get("shared") or []:
                 if item not in site.shared:
                     site.shared.append(item)
+            site.shared_by_host[host] = list(row.get("shared") or [])
+            if shared_file:
+                site.shared_files[host] = shared_file
             if info:
                 site.upstream = ("%s:%s" % (info.get("upstream_host"), info.get("upstream_port"))
                                  if info.get("upstream_port") else site.upstream)
@@ -236,6 +246,7 @@ def build(snapshots: dict[str, dict], config: Config, cards: list[dict],
                             "cert_owned": item.get("cert_name") == item["block"],
                             "missing_in_cert": [], "has_cert": bool(item.get("has_cert")),
                             "custom": list(item.get("custom") or []),
+                            "shared_uses": list(item.get("shared_uses") or []),
                             "routes": list(item.get("routes") or []),
                             "seen_on": [host], "hand_written": not site.managed,
                         })
@@ -299,6 +310,21 @@ def build(snapshots: dict[str, dict], config: Config, cards: list[dict],
                     "missing_in_cert": [], "uncovered": [], "routes": block.routes,
                     "seen_on": [host], "read_only": True,
                 })
+
+    # Which block would the lift unblock: a block that uses one of its file's http-level directives
+    # cannot move into a file of its own until that directive is loaded from somewhere else. The
+    # same block on another host may already be unblocked, so the union of the file's copies decides
+    # — if any host still defines the directive in the site file, the move would fail there.
+    for site in sites.values():
+        local = {"%s %s" % (item.get("kind"), item.get("name")) for item in site.shared}
+        usage: dict[str, list[str]] = {}
+        for block in site.managed_blocks:
+            uses = [str(item) for item in (block.get("shared_uses") or [])]
+            block["shared_uses"] = uses
+            for item in uses:
+                usage.setdefault(item, []).append(block["block"])
+            block["lift_needed"] = [item for item in uses if item in local]
+        site.shared_used_by = usage
 
     ordered = sorted(sites.values(), key=lambda s: (not s.managed, s.label))
     # names with no lineage covering them on any host the block lives on

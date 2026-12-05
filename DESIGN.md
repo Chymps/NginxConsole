@@ -367,6 +367,12 @@ the full `prereqs` table with `ok: false`, `error.code: "prereq_missing"`.
   "schema": 1, "ok": true, "error": null, "generated_at": "2026-12-03T10:00:00Z",
   "nginx": {"active": true, "version": "1.18.0", "test_ok": true, "test_output": "", "started_at": "…"},
   "disk": {"letsencrypt_free_bytes": 0},
+  "shared_file": {"file": "nginx-console-shared.conf",
+                  "path": "/etc/nginx/conf.d/nginx-console-shared.conf",
+                  "exists": true, "included": true, "managed": true,
+                  "raw": "# managed-by: …\nmap $http_upgrade $connection_upgrade { … }\n",
+                  "raw_bytes": 240, "raw_truncated": false,
+                  "definitions": [{"kind": "map", "name": "$connection_upgrade"}]},
   "certs": [{
     "name": "app.example.com", "names": ["app.example.com", "www.example.com"],
     "subject": "CN=app.example.com", "issuer": "…", "serial": "…",
@@ -381,10 +387,18 @@ the full `prereqs` table with `ok: false`, `error.code: "prereq_missing"`.
                      "missing_in_cert": []},
     "servers": [{"names": ["…"], "listen": ["443 ssl"], "proxy_pass": "http://127.0.0.1:8080",
                  "root": null, "return": null, "ssl_certificate": "/etc/letsencrypt/live/…/fullchain.pem",
-                 "cert_path_exists": true, "locations": 1}]
+                 "cert_path_exists": true, "locations": 1}],
+    "block_list": [{"block": "app.example.com", "names": ["app.example.com"],
+                    "cert_name": "app.example.com", "has_cert": true, "custom": [],
+                    "shared_uses": ["log_format chatserver"], "routes": []}]
   }]
 }
 ```
+
+`shared_file` is the http-level file a lift writes, read as it is on that host — the site page shows
+it verbatim, which is what makes a lift checkable. `shared` (per site) is the http-level directives
+that site's own file still defines; a block's `shared_uses` is what it *uses* of them (or of the
+lifted file), and the two together are what the console turns into `needs lift`.
 
 Certificates: scan `/etc/letsencrypt/live/*/fullchain.pem` with `openssl x509 -noout -subject -issuer
 -serial -startdate -enddate -ext subjectAltName`; `renew_hook` from `renewal/<name>.conf`. Sites:
@@ -679,6 +693,11 @@ For `add`, the first name is the primary. `upstream_host` must equal one of `con
    button for names with no registration) and, once the names are registered, the record with a
    **Copy** button and **Done**: `POST /changes/{group}/recheck` re-arms the chain with the same
    stored arguments.
+   A chain that *stopped* on a step the helper runs gets the same **Done** on the host card, because
+   the failure is fixed on the host (or by lifting a directive) and then the check and the change have
+   to run again — and the card carries the helper's own sentence for why it stopped, plus a link to the
+   action that unblocks it where the console knows one (`shared_definition` → the lift dialog). The
+   failed step is the one the timeline opens, so its details are on screen without a click.
 5. **A registration is one account for the cluster, not one per host.** Registering independently on
    api01 and api02 yields two different fulldomains for the same name, and DNS can hold only one, so
    `POST /changes/{group}/register` (step-up) does this: a name the cluster already knows is
@@ -873,5 +892,16 @@ or a duplicate-name error). `lift-shared SITE` moves each one, **once**, into
   `nginx -t`, then one reload; a failed test restores both files and removes the conf.d file if it did
   not exist. It refuses outright (`include_missing`) when `nginx.conf` does not include `conf.d/*.conf`,
   because the lifted directives would simply not be loaded.
-- The console offers it from the site page: a panel names the directives the file defines and a
+- **A prerequisite the console names before you hit it.** A block that uses one of its file's
+  http-level directives cannot move until it is lifted, and the console says so on the block card
+  (`needs lift`) and in the move dialog, where the move button is disabled with the reason. The
+  helper still refuses the split itself (`shared_definition`) if it is asked anyway, because the
+  console is not the only caller.
+- The console offers the lift from the site page: a panel names the directives the file defines and a
   dialog explains the move, then the usual review → Begin Process chain.
+- **The lift is visible afterwards, per host.** The panel does not disappear with the site-file
+  directives: it lists, for each host, whether `conf.d/nginx-console-shared.conf` exists, what it
+  defines, which blocks of this file use each definition, and its exact text (the inventory ships the
+  file), and it adds `not loaded` when `nginx.conf` does not include `conf.d/*.conf`. A lift that was
+  never made, or did not survive, is therefore a fact on the page rather than a memory — which is what
+  "I already lifted it" needs in order to be checkable.

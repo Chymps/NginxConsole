@@ -206,6 +206,10 @@ def test_two_hosts_walkthrough():
 
         print("\n== lift the file's http-level directives into conf.d")
         expect(page.get_by_role("heading", name="Shared directives")).to_be_visible()
+        panel = page.locator("#shared")
+        expect(panel.get_by_text("nothing lifted").first).to_be_visible()
+        expect(panel.get_by_text("still in this file").first).to_be_visible()
+        expect(page.get_by_text("needs lift").first).to_be_visible()
         page.get_by_role("link", name="Lift Them To conf.d").click()
         dialog = page.locator("dialog[open]")
         expect(dialog).to_be_visible()
@@ -214,8 +218,23 @@ def test_two_hosts_walkthrough():
         expect(page.locator(".page-head .sub")).to_contain_text("Lift the http-level directives")
         begin(page)
         finish_chain(page, "/sites/%s" % SITE)
-        expect(page.get_by_role("heading", name="Shared directives")).to_have_count(0)
-        print("   the map/log_format now live once, in conf.d, and the file no longer defines them")
+        # The lift is a fact about the host, so the page has to keep showing it: the panel used to
+        # vanish with the site-file directives, which made "I already lifted it" unverifiable.
+        # Both hosts publish their own snapshot after their own apply, so wait for the second one.
+        for _ in range(30):
+            page.goto(base + "/sites/%s" % SITE)
+            if page.get_by_text("nothing lifted").count() == 0:
+                break
+            page.wait_for_timeout(1000)
+        expect(page.get_by_role("heading", name="Shared directives")).to_be_visible()
+        panel = page.locator("#shared")
+        expect(panel.get_by_text("lifted", exact=True)).to_have_count(2)
+        expect(panel.get_by_text("still in this file")).to_have_count(0)
+        expect(panel.get_by_text("nothing lifted")).to_have_count(0)
+        expect(panel.locator("pre.file").first).to_contain_text("log_format chatserver")
+        expect(panel.get_by_text("used by").first).to_be_visible()
+        expect(page.get_by_text("needs lift")).to_have_count(0)
+        print("   the map/log_format now live once, in conf.d — and the page shows that file on both hosts")
 
         print("\n== extract chat2 into its own file, with a certificate of its own")
         target_card = page.locator(".blockcard", has=page.locator('.blockname', has_text=NEW_SITE))

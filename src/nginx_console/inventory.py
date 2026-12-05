@@ -111,6 +111,8 @@ def host_cards(snapshots: dict[str, dict], config: Config,
             "nginx": data.get("nginx", {}),
             "certs": len(certs),
             "sites": len(data.get("sites", [])),
+            # The http-level file a lift writes: present on this host, and does nginx.conf load it.
+            "shared_file": data.get("shared_file") or {},
             "soonest_days": soonest,
             "version": snap["app_version"],
             "config_hash": snap["config_hash"],

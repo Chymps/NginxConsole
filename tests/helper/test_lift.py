@@ -82,6 +82,52 @@ def test_after_lifting_a_block_can_be_extracted(env):
     assert "log_format" not in moved, "it is defined once, in conf.d, for everyone"
 
 
+def test_the_inventory_says_whether_it_is_lifted(env):
+    """What the console shows about the lift comes from here: the file itself, read on the host.
+
+    Before it, the site's copy defines the directives and the block uses them — the pair the site
+    page needs to say "this block cannot move yet". After it, the same page has to be able to show
+    the file, its path and its text, or an operator who lifted yesterday cannot tell whether the
+    lift survived.
+    """
+    env.add_cert("chat.planckly.com", ["chat.planckly.com"])
+    write(env, "planckly", SITE)
+
+    before = env.run("inventory", "--json")
+    assert before.rc == 0, before
+    shared = before.json["shared_file"]
+    assert shared["exists"] is False
+    assert shared["path"] == shared_path(env)
+    assert shared["included"] is True, "the fixture nginx.conf includes conf.d"
+    assert shared["definitions"] == []
+    site = next(row for row in before.json["sites"] if row["file"] == "planckly")
+    assert {(item["kind"], item["name"]) for item in site["shared"]} == {
+        ("log_format", "chatserver"), ("map", "$connection_upgrade")}
+    block = site["block_list"][0]
+    assert block["block"] == "chat.planckly.com"
+    assert block["shared_uses"] == ["log_format chatserver"], \
+        "this block uses the log format; it does not use the map"
+
+    assert env.run("lift-shared", "planckly", "--json").rc == 0
+
+    after = env.run("inventory", "--json")
+    assert after.rc == 0, after
+    shared = after.json["shared_file"]
+    assert shared["exists"] is True
+    assert shared["file"] == "nginx-console-shared.conf"
+    assert shared["managed"] is True
+    assert shared["included"] is True
+    assert {(item["kind"], item["name"]) for item in shared["definitions"]} == {
+        ("log_format", "chatserver"), ("map", "$connection_upgrade")}
+    assert "log_format chatserver" in shared["raw"], "the console shows the file, not a summary"
+    assert shared["raw_bytes"] == len(shared["raw"].encode("utf-8"))
+    site = next(row for row in after.json["sites"] if row["file"] == "planckly")
+    assert site["shared"] == [], "the site file no longer defines them"
+    # The block still *uses* the directive — that is the point of lifting — but there is nothing
+    # left for it to carry, so the move is no longer refused.
+    assert site["block_list"][0]["shared_uses"] == ["log_format chatserver"]
+
+
 def test_it_refuses_when_conf_d_is_not_included(env):
     env.add_cert("chat.planckly.com", ["chat.planckly.com"])
     write(env, "planckly", SITE)

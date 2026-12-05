@@ -1141,3 +1141,43 @@ Evidence: a unit test pins the attention list's selection and order; the smoke a
 on the dev file and that a covered name leaves the table; the walkthrough asserts chat2 and captcha
 are listed while api2 and promocue are not, that File contents is not inside the cards grid, and the
 existing lift/extract/expand story. 336 tests, `ruff` clean, smoke green, walkthrough green (26 s).
+
+## "I already lifted it" — and nothing on the page to check it with (2026-12-05)
+
+The report was a dry run stopped on *Move the block into its own file* with `shared_definition`,
+"there is no done button", and "I already lifted the config". Three separate facts, one shape:
+
+- **The lift was real but had been wiped.** The two-host rig had been rebuilt since (`down -v`), so
+  `planckly` was byte-for-byte the production file again and `conf.d/` was empty. Nothing in the
+  console recorded the lift, and the Shared directives panel *disappeared* when the site file stopped
+  defining the directives — so the one moment the page should have said "not lifted any more" was the
+  moment it went silent. The panel is now always on: per host, the path of
+  `conf.d/nginx-console-shared.conf`, whether it exists, what it defines, which blocks of this file
+  use each directive, and the file's own text inside a `<details>` (the inventory now ships the
+  file). A file that exists but is not included by `nginx.conf` is called out — that is the case
+  where "lifted" and "loaded" differ.
+- **A failure the card already knew about was only discovered at apply time.** The block card now
+  says **needs lift** when the block uses a directive its file defines at the top, and the move
+  dialog explains it with the move button disabled; the helper still refuses (`shared_definition`)
+  because the console is not the only caller. `shared_uses` is reported per block by the helper, and
+  the viewmodel turns `uses ∩ still-defined-in-the-file` into that flag — the union across hosts, so
+  a host that has not been lifted keeps the block blocked.
+- **"Press Done" pointed at a button that did not exist for this kind of step.** Done belonged to
+  the operator's own DNS step; a failed automatic step had no control at all. The host card now
+  carries Done whenever the chain stopped on a step the helper runs — it re-arms the same group
+  through `/changes/{group}/recheck`, which is what the sentence always promised — plus the
+  helper's sentence for the reason (not a log tail) and a link to the lift dialog when the code is
+  `shared_definition`. The timeline's "current" step now includes the failed one, so the details are
+  open on load instead of behind a click. Done is *not* offered while a step already has an action of
+  its own: an unregistered name is fixed by the step's Register button, and a second Done beside it
+  would only re-run the same failing check (the smoke asserted exactly that and caught it).
+
+One performance bug fell out of this: the first `shared_uses` implementation rebuilt "everything
+outside this block" per block, which is quadratic in the file — a 1 MB, 2000-block vhost fixture took
+the inventory test from 1.4 s to a hang. It now reads the file's http-level names once per site.
+
+Evidence: helper tests pin the inventory's `shared_file` before/after a lift and the per-block
+`shared_uses`; `tests/app/test_shared_view.py` pins the panel's three states (nothing lifted, lifted
+with the file text and "used by", lifted but not included) and the failed-run page's Done/reason/fix;
+the JS harness opens the failed step; the smoke and the two-host walkthrough assert the panel before
+and after the lift. 343 tests, `ruff` clean, smoke green, walkthrough green.
