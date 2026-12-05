@@ -1,34 +1,52 @@
 # Two hosts, as close to production as a container can get: real nginx, real sudo, real files,
 # real separate processes — one shared Postgres, exactly like api01/api02.
 #
+# The console tree is built from the real release tarball (`deploy/bundle.sh`), on Ubuntu 22.04
+# with Python 3.10 and the vendored wheels — the host's exact runtime, not the dev venv. So a
+# 3.10-only import or a packaging mistake fails here instead of on api01/api02.
+#
 # Three things are stubbed, and only three, because they need a network the test has no business
 # having: certbot (self-signed certs via openssl), dig (a shared "DNS provider" file) and
 # systemctl (reloads nginx directly). Everything else is the production code path: the helper is
 # root-owned and reached through sudo with deploy/sudoers, the console runs as nginxadmin, the
 # config is /etc/nginx-console/config.json, and the site file is the real one from api-server01.
-FROM ubuntu:24.04
+FROM ubuntu:22.04 AS bundle
 
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends \
-        python3 python3-venv python3-pip nginx openssl sudo curl ca-certificates \
+        python3 python3-pip ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+
+# Only what bundle.sh reads: the code, the helper, the lock and the migration runner's SQL.
+WORKDIR /build
+COPY src/ /build/src/
+COPY script/ /build/script/
+COPY deploy/ /build/deploy/
+COPY migrations/ /build/migrations/
+COPY reference/ /build/reference/
+COPY NOTES.md /build/NOTES.md
+RUN OUT_DIR=/out VERSION=rig bash deploy/bundle.sh
+
+FROM ubuntu:22.04
+
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        python3 nginx openssl sudo curl ca-certificates \
         postgresql-client dnsutils procps \
     && rm -rf /var/lib/apt/lists/*
 
-# The console's own tree, installed the way deploy/install.sh installs it.
-COPY src/ /opt/nginx-console/src/
-COPY migrations/ /opt/nginx-console/migrations/
-COPY script/nginx_add_proxy.py /opt/nginx-console/script/nginx_add_proxy.py
-COPY script/nginx_rename_site.py /opt/nginx-console/script/nginx_rename_site.py
-COPY deploy/sudoers /opt/nginx-console/deploy/sudoers
-COPY dev/hosts/ /opt/nginx-console/dev/hosts/
+# The release tarball, exactly as `deploy/install.sh` unpacks it on a host: src/, vendor/ (the
+# cp310 wheels), migrations/, script/ and deploy/. No pip, no network, no dev venv.
+COPY --from=bundle /out/nginx-console-rig.tar.gz /tmp/nginx-console.tar.gz
+RUN mkdir -p /opt/nginx-console \
+    && tar -xzf /tmp/nginx-console.tar.gz -C /opt/nginx-console --strip-components=1 \
+    && rm /tmp/nginx-console.tar.gz \
+    && test -f /opt/nginx-console/src/nginx_console/__main__.py \
+    && test -d /opt/nginx-console/vendor/fastapi \
+    && test -f /opt/nginx-console/migrations/0001_init.sql \
+    && /usr/bin/python3 -c 'import sys; assert sys.version_info[:2] == (3, 10), sys.version'
 
-RUN python3 -m venv /opt/nginx-console/venv \
-    && /opt/nginx-console/venv/bin/pip install --no-cache-dir --quiet \
-        'fastapi==0.115.6' 'uvicorn==0.34.0' 'psycopg[binary,pool]==3.2.3' \
-        'argon2-cffi==23.1.0' 'cryptography==44.0.0' 'Jinja2==3.1.5' \
-        'python-multipart==0.0.20' 'pyotp==2.9.0' 'segno==1.6.6'
-
-# The privilege seam: one root-owned helper, the six verbs in deploy/sudoers, and the service user.
+# The privilege seam: one root-owned helper, the eight verbs in deploy/sudoers, and the service user.
 RUN useradd -r -U -M -s /usr/sbin/nologin nginxadmin \
     && install -o root -g root -m 0755 /opt/nginx-console/script/nginx_add_proxy.py \
         /usr/local/sbin/nginx-add-proxy \
@@ -43,7 +61,7 @@ RUN useradd -r -U -M -s /usr/sbin/nologin nginxadmin \
     && visudo -c -q
 
 # The three stubs, at the paths the helper already looks for.
-COPY dev/hosts/stubs/ /opt/nginx-console/dev/hosts/stubs/
+COPY dev/hosts/ /opt/nginx-console/dev/hosts/
 RUN install -m 0755 /opt/nginx-console/dev/hosts/stubs/certbot /usr/local/bin/certbot \
     && install -m 0755 /opt/nginx-console/dev/hosts/stubs/dig /usr/local/bin/dig \
     && install -m 0755 /opt/nginx-console/dev/hosts/stubs/systemctl /usr/local/bin/systemctl \
@@ -60,6 +78,7 @@ RUN mkdir -p /etc/letsencrypt && openssl dhparam -out /etc/letsencrypt/ssl-dhpar
         'ssl_prefer_server_ciphers off;' \
         > /etc/letsencrypt/options-ssl-nginx.conf
 
+# The production file, verbatim: hand-written, no managed header (REVIEW 1.8).
 COPY dev/hosts/sites/planckly /etc/nginx/sites-available/planckly
 COPY dev/hosts/entrypoint.sh /usr/local/sbin/host-entrypoint
 RUN chmod 0755 /usr/local/sbin/host-entrypoint

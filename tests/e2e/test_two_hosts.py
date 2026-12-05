@@ -187,9 +187,10 @@ def test_two_hosts_walkthrough():
         expect(page.locator(".cards").get_by_role(
             "heading", name="File contents")).to_have_count(0)
         expect(page.get_by_role("heading", name="File contents")).to_be_visible()
-        expand = custom_card.get_by_text("Expand Certificate")
-        expect(expand).to_be_visible()
-        expect(expand).to_have_attribute("aria-disabled", "true")
+        # the file is hand-written: its cards are read-only, with no managed-only buttons — not
+        # even a disabled Expand. Extracting the block is how it becomes manageable.
+        expect(custom_card.get_by_text("hand-written file — add names with the CLI")).to_be_visible()
+        expect(page.get_by_text("Expand Certificate")).to_have_count(0)
         # promocue owns its lineage and it covers the name: the green outline
         expect(page.locator(".blockcard.perfect",
                             has=page.locator('.blockname', has_text="promocue.planckly.com"))

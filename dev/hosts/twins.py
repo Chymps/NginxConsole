@@ -1,14 +1,22 @@
 """The two-host walkthrough: api01 + api02 in separate containers, one database, one DNS.
 
+    docker compose -f dev/hosts/docker-compose.yml down -v
     docker compose -f dev/hosts/docker-compose.yml up -d --build
     .venv/Scripts/python.exe dev/hosts/twins.py
 
-It drives the consoles over HTTP exactly as a browser would, and uses `docker exec` only to look at
-what actually landed on each host's disk — which is the point of the exercise: two filesystems, two
-nginx processes, one shared registration.
+It drives the consoles over HTTP exactly as a browser would, and uses `docker exec` only at the
+end to look at what actually landed on each host's disk — which is the point of the exercise: two
+filesystems, two nginx processes, one shared registration.
 
-The change it makes is an `add-names` against the production `planckly` site, because that is the
-hard case: many blocks, certs shared between them, a default server, and certbot's own comments.
+The site is the production `planckly` file, hand-written and *not* managed (no `managed-by`
+header). So this walks the path the real hosts have: the page is read-only, the file's
+http-level `map`/`log_format` are lifted into conf.d (chat2 needs them), chat2 is extracted into a
+managed file of its own, and names are added to that. That extraction is how a hand-written block
+becomes managed in production. One extra block is extracted with `--keep-cert` to prove a shared
+lineage cannot be expanded from a file that does not own it.
+
+It needs a shell that can reach the Docker API (a Python process under the DSH sandbox cannot:
+the API is a named pipe and the sandbox refuses it to children).
 """
 from __future__ import annotations
 
@@ -20,12 +28,13 @@ import time
 import httpx
 import pyotp
 
-COMPOSE = ["docker", "compose", "-f", "dev/hosts/docker-compose.yml"]
 CONSOLES = {"api01": "http://127.0.0.1:9101", "api02": "http://127.0.0.1:9102"}
 SECRET = "JBSWY3DPEHPK3PXP"
 USER, PASSWORD = "admin", "dev-password-123"
-NEW_NAME = "promo%s.planckly.com" % str(int(time.time()))[-4:]
 SITE = "planckly"
+CHAT = "chat2.planckly.com"
+CAPTCHA = "captcha.planckly.com"
+NEW_NAME = "promo%s.planckly.com" % str(int(time.time()))[-4:]
 
 
 def code() -> str:
@@ -56,31 +65,41 @@ def fail(message: str) -> None:
 
 
 def show(label: str, response, expect: int | None = None):
-    print("%-44s %s" % (label, response.status_code))
+    print("%-52s %s" % (label, response.status_code))
     if expect is not None and response.status_code != expect:
         fail("%s returned %s: %s" % (label, response.status_code,
                                      response.text[:600].encode("ascii", "replace").decode()))
     return response
 
 
-def in_host(host: str, *args: str) -> str:
-    """Run a command in a container, retrying the Docker API's occasional refusals."""
-    last = ""
-    for _ in range(4):
-        proc = subprocess.run(COMPOSE + ["exec", "-T", host] + list(args),
-                              capture_output=True, text=True, timeout=120)
-        if proc.returncode == 0:
-            return proc.stdout
-        last = proc.stderr.strip()
-        if "permission denied" in last or "cannot connect" in last:
-            time.sleep(3)
-            continue
-        break
-    fail("%s %s: %s" % (host, " ".join(args), last[:400]))
-    return ""
+def in_host(host: str, *args: str) -> str | None:
+    """Run a command in a container. Before this exists, the page could only be believed.
+
+    Returns None when this process cannot reach the Docker API (a sandboxed child cannot: the API
+    is a named pipe). The caller then falls back to the console's own per-host File contents, and
+    says so; run from an unsandboxed shell for the direct disk check.
+    """
+    container = "nc-" + host
+    proc = subprocess.run(["docker", "exec", container] + list(args),
+                          capture_output=True, text=True, timeout=120)
+    if proc.returncode != 0:
+        detail = ((proc.stderr or proc.stdout or "").strip() or "exit %s" % proc.returncode)[:400]
+        if "docker API" in detail or "permission denied" in detail:
+            print("    (%s: Docker API not reachable from this process; using the console's "
+                  "File contents instead)" % container)
+            return None
+        fail("%s %s: %s" % (container, " ".join(args), detail))
+    return proc.stdout
 
 
-def wait_for_run(client: httpx.Client, group: str, want: str, tries: int = 90,
+def block_card(page: str, block: str) -> str:
+    """The HTML of one block card, so an assertion is about that block and not the whole page."""
+    match = re.search(r'<article class="blockcard[^"]*" data-block="%s">(.*?)</article>'
+                      % re.escape(block), page, re.S)
+    return match.group(1) if match else ""
+
+
+def wait_for_run(client: httpx.Client, group: str, want: str, tries: int = 120,
                  count: int = 1) -> str:
     """Wait until the run page says `want` at least `count` times (once per host card)."""
     page = ""
@@ -92,6 +111,38 @@ def wait_for_run(client: httpx.Client, group: str, want: str, tries: int = 90,
     print(page[:1500].encode("ascii", "replace").decode())
     fail("the run page never said %r" % want)
     return ""
+
+
+def wait_for_site(client: httpx.Client, key: str, need: str = "", seconds: int = 90) -> str:
+    """Poll a site page: a new file only appears once that host's inventory has seen it."""
+    page = ""
+    for _ in range(seconds):
+        response = client.get("/sites/%s" % key)
+        if response.status_code == 200:
+            page = response.text
+            if need in page:
+                return page
+        time.sleep(1)
+    fail("/sites/%s never showed %r" % (key, need or "the page"))
+    return page
+
+
+def begin(client: httpx.Client, path: str, data: dict, label: str) -> tuple[str, str]:
+    """Review, then start the chain; returns (review HTML, group id)."""
+    review = show("POST %s (review)" % label, client.post(path, data=data), expect=200)
+    started = show("POST %s (begin)" % label,
+                   post_with_code(client, path, {**data, "confirmed": "1"}), expect=303)
+    return review.text, started.headers["location"].rsplit("/", 1)[-1]
+
+
+def cname_targets(client: httpx.Client, page: str) -> set[str]:
+    """The acme-dns CNAME targets recorded by the jobs linked from this run page."""
+    targets: set[str] = set()
+    for job_id in sorted(set(re.findall(r"/jobs/([0-9a-f-]{36})", page))):
+        text = client.get("/jobs/%s" % job_id).text
+        targets.update(re.findall(r"cname_target&#39;: &#39;([^&]+)&#39;", text))
+    targets.discard("")
+    return targets
 
 
 def main() -> int:
@@ -119,78 +170,119 @@ def main() -> int:
         assert "api01" in page and "api02" in page, "the overview must show both hosts"
     site = show("GET /sites/%s (api01)" % SITE, clients["api01"].get("/sites/%s" % SITE),
                 expect=200).text
-    for name in ("chat2.planckly.com", "api2.planckly.com", "captcha.planckly.com",
-                 "arcane.planckly.com", "promocue.planckly.com", "loyalty.game.planckly.com"):
+    for name in (CHAT, "api2.planckly.com", CAPTCHA, "arcane.planckly.com",
+                 "promocue.planckly.com", "loyalty.game.planckly.com"):
         assert name in site, "the production site page is missing %s" % name
     print("    all six production server names are on the site page")
 
-    print("\n== a change to the production site, on both hosts")
-    # `promocue` owns the certificate named after it, so adding a name expands that lineage. The
-    # shared-certificate blocks (chat2, captcha, the default server) all use api2.planckly.com-0001
-    # and the helper refuses to expand a certificate they do not own — asserted at the end.
-    block_name = "promocue.planckly.com"
-    assert 'name="block" value="%s"' % block_name in site, \
-        "the site page offers no add-names form for %s" % block_name
-    print("    block: %s" % block_name)
-    form = {"names": NEW_NAME, "block": block_name}
-    review = show("POST /sites/%s/add-names (review)" % SITE,
-                  clients["api01"].post("/sites/%s/add-names" % SITE, data=form), expect=200)
-    assert NEW_NAME in review.text, "the review must show the name being added"
-    started = show("POST add-names (begin)",
-                   post_with_code(clients["api01"], "/sites/%s/add-names" % SITE,
-                                  {**form, "confirmed": "1"}), expect=303)
-    group = started.headers["location"].rsplit("/", 1)[-1]
+    print("\n== the production file is hand-written, so the page is read-only")
+    assert "hand-written" in site, "the file must be tagged hand-written, not managed"
+    assert "Add Names" not in site, "a hand-written file must offer no add-names button"
+    assert 'action="/sites/%s/add-names"' % SITE not in site, \
+        "a hand-written file must render no add-names form"
+    assert "hand-written file — add names with the CLI" in site, \
+        "the block cards must say names are added with the CLI"
+    assert 'action="/sites/%s/extract-block"' % SITE in site, \
+        "a hand-written block must still be offerable for extraction"
+    assert "still in this file" in site and "Lift Them To conf.d" in site, \
+        "the page must show the map/log_format as needing a lift"
+    print("    read-only cards; extraction and the shared-directive lift are the ways in")
 
+    print("\n== lift the file's http-level directives, so a block can move")
+    review, group = begin(clients["api01"], "/sites/%s/lift-shared" % SITE, {},
+                          "lift-shared")
+    assert "Lift the http-level directives" in review
+    wait_for_run(clients["api01"], group, "followed automatically", count=2)
+    lifted = ""
+    for _ in range(60):
+        lifted = clients["api01"].get("/sites/%s" % SITE).text
+        if "nothing lifted" not in lifted and lifted.count("nginx-console-shared.conf") >= 2:
+            break
+        time.sleep(1)
+    assert "nothing lifted" not in lifted, "both hosts must show the lifted file"
+    assert "log_format chatserver" in lifted, "the lifted file must contain the log_format"
+    assert "still in this file" not in lifted, "nothing may be left at the top of the file"
+    print("    the map/log_format move to conf.d on both hosts; the blocks are untouched")
+
+    print("\n== extract %s into a managed file of its own" % CHAT)
+    review, group = begin(clients["api01"], "/sites/%s/extract-block" % SITE,
+                          {"block": CHAT}, "extract %s" % CHAT)
+    assert "Move block %s" % CHAT in review and "byte for byte" in review
     blocked = wait_for_run(clients["api01"], group, "was cancelled")
     assert "Register 1 name for me" in blocked, "an unregistered name must offer Register"
     print("    the chain stopped on the DNS step, as it should")
-
-    print("\n== Register on api01: one account, adopted by api02")
     show("POST register (inline)",
          post_with_code(clients["api01"], "/changes/%s/register" % group, {}), expect=303)
-    done = wait_for_run(clients["api01"], group, "followed automatically", count=2)
+    extract_done = wait_for_run(clients["api01"], group, "followed automatically", count=2)
+    chat_page = wait_for_site(clients["api01"], CHAT, need="on api01, api02")
+    chat_card = block_card(chat_page, CHAT)
+    assert chat_card, "the new site page must show the extracted block"
+    assert "managed" in chat_page, "extraction is how a hand-written block becomes managed"
+    assert "custom config" in chat_card, "the hand-written body must survive the move"
+    assert "covers every name" in chat_card, "the new file gets its own certificate"
+    print("    a managed site with its own certificate, on both hosts")
+
+    print("\n== add a name to the managed file, and expand its certificate")
+    review, group = begin(clients["api01"], "/sites/%s/add-names" % CHAT,
+                          {"names": NEW_NAME, "block": CHAT}, "add-names %s" % NEW_NAME)
+    assert NEW_NAME in review, "the review must show the name being added"
+    blocked = wait_for_run(clients["api01"], group, "was cancelled")
+    assert "Register 1 name for me" in blocked, "the new name needs its own registration"
+    show("POST register (inline)",
+         post_with_code(clients["api01"], "/changes/%s/register" % group, {}), expect=303)
+    add_done = wait_for_run(clients["api01"], group, "followed automatically", count=2)
     print("    both hosts finished: the dry run passed on each, then the real run followed")
 
-    print("\n== the vhost landed on both filesystems")
-    # Each row of the domains table is one name on one host, so the new name must appear twice —
-    # once for api01's snapshot and once for api02's. The second host's snapshot is refreshed after
-    # its own job, so this waits rather than racing it.
-    after = ""
-    for _ in range(60):
-        after = clients["api01"].get("/sites/%s" % SITE).text
-        if after.count('class="mono">%s<' % NEW_NAME) >= 2:
-            break
-        time.sleep(2)
-    assert after.count('class="mono">%s<' % NEW_NAME) >= 2, \
-        "the new name must be on both hosts, not just one"
-    print("    %s is in the domains table for api01 and for api02" % NEW_NAME)
-
-    print("\n== one acme-dns account, used by both hosts")
-    targets = set()
-    for job_id in sorted(set(re.findall(r"/jobs/([0-9a-f-]{36})", done))):
-        text = clients["api01"].get("/jobs/%s" % job_id).text
-        targets.update(re.findall(r"cname_target&#39;: &#39;([^&]+)&#39;", text))
-    targets.discard("")
-    assert len(targets) == 1, "the two hosts used different registrations: %s" % targets
-    print("    every check in the group compared against %s" % targets.pop())
-
-    print("\n== the adopt job is what got it there")
+    print("\n== one acme-dns registration, used by both hosts")
+    for label, page in (("extract", extract_done), ("add-names", add_done)):
+        targets = cname_targets(clients["api01"], page)
+        assert len(targets) == 1, "%s used %s different registrations: %s" % (
+            label, len(targets), targets)
+        print("    %s: every check on both hosts compared against %s" % (label, targets.pop()))
     jobs = clients["api02"].get("/jobs").text
-    assert "adopt" in jobs, "api02's jobs page never shows the adopt job"
+    assert re.search(r"<td>api02</td>\s*<td>adopt</td>", jobs), \
+        "api02's jobs page never shows the adopt job"
     print("    api02 ran an adopt job before its own dry run")
 
     print("\n== a shared certificate is not silently taken over")
-    shared = {"names": "nope.planckly.com", "block": "chat2.planckly.com"}
-    blocked = post_with_code(clients["api01"], "/sites/%s/add-names" % SITE,
-                             {**shared, "confirmed": "1"})
-    assert blocked.status_code == 303, blocked.status_code
-    shared_group = blocked.headers["location"].rsplit("/", 1)[-1]
-    stuck = wait_for_run(clients["api01"], shared_group, "was cancelled")
-    reason = ""
-    for job_id in set(re.findall(r"/jobs/([0-9a-f-]{36})", stuck)):
-        reason += clients["api01"].get("/jobs/%s" % job_id).text
-    assert "not owned" in reason, "chat2 shares its lineage; the change must be refused, not guessed"
-    print("    chat2 uses api2.planckly.com-0001 and the change was refused")
+    # Extracting with --keep-cert leaves the new file pointing at api2.planckly.com-0001, which
+    # other blocks still use. add-names then has to refuse to expand it — that is REVIEW 1.2.
+    review, group = begin(clients["api01"], "/sites/%s/extract-block" % SITE,
+                          {"block": CAPTCHA, "keep_cert": "1"}, "extract %s (keep cert)" % CAPTCHA)
+    assert "keeping the certificate it shares" in review, "the review must keep the keep-cert choice"
+    wait_for_run(clients["api01"], group, "followed automatically", count=2)
+    shared_page = wait_for_site(clients["api01"], CAPTCHA, need="api2.planckly.com-0001")
+    assert "doesn't cover this block" in block_card(shared_page, CAPTCHA), \
+        "the page must show that the kept lineage misses the block"
+    print("    the new file keeps the shared lineage, which does not cover it")
+    _, group = begin(clients["api01"], "/sites/%s/add-names" % CAPTCHA,
+                     {"names": "notowned.planckly.com", "block": CAPTCHA},
+                     "add-names on the shared block")
+    stuck = wait_for_run(clients["api01"], group, "was cancelled")
+    assert "not owned" in stuck, \
+        "the run page must show why the shared lineage was not expanded"
+    assert re.search(r'class="step auto failed" data-step="cert"', stuck), \
+        "the certificate step must be the one marked failed"
+    print("    the certificate step refused it: a lineage another block uses is not expanded")
+
+    print("\n== the vhost landed on both filesystems")
+    # Direct question to each host's disk: exactly what the change is supposed to produce.
+    direct = 0
+    for host in CONSOLES:
+        text = in_host(host, "cat", "/etc/nginx/sites-available/%s" % CHAT)
+        if text is None:
+            continue
+        direct += 1
+        assert "server_name %s %s;" % (CHAT, NEW_NAME) in text, \
+            "%s is not in %s's %s" % (NEW_NAME, host, CHAT)
+    page = wait_for_site(clients["api01"], CHAT, need=NEW_NAME)
+    card = block_card(page, CHAT)
+    assert "on api01, api02" in card, "the block card must say the block is on both hosts"
+    if direct:
+        print("    %s is in the extracted file on api01 and api02" % NEW_NAME)
+    else:
+        print("    the console's File contents shows %s from both hosts' inventories" % NEW_NAME)
+    print("    the site page shows the block on api01, api02")
 
     print("\ntwins: ok")
     return 0

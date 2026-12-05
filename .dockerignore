@@ -1,0 +1,14 @@
+# The build context is the repo root; none of this belongs in the image or the tarball build.
+.git
+.venv
+.playwright
+.playwright-tmp
+.pytest_cache
+.ruff_cache
+__pycache__
+*.pyc
+pytest-of-*
+tmp*
+*.tar.gz
+dev/fake-root
+dev/config.json

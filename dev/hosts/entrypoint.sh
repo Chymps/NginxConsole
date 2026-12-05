@@ -80,16 +80,16 @@ echo "$DATABASE_URL" > /etc/nginx-console/database_url
 chmod 0640 /etc/nginx-console/database_url; chgrp nginxadmin /etc/nginx-console/database_url
 
 export NGINX_CONSOLE_CONFIG="$CONFIG"
-export PYTHONPATH=/opt/nginx-console/src
+export PYTHONPATH=/opt/nginx-console/vendor:/opt/nginx-console/src
 export NGINX_CONSOLE_MIGRATIONS=/opt/nginx-console/migrations
 export DATABASE_URL
 
 log "migrating"
-/opt/nginx-console/venv/bin/python -m nginx_console migrate
+/usr/bin/python3 -m nginx_console migrate
 
 # --- one login for both hosts ---------------------------------------------------------
 log "seeding the test login"
-/opt/nginx-console/venv/bin/python /opt/nginx-console/dev/hosts/seed.py
+/usr/bin/python3 /opt/nginx-console/dev/hosts/seed.py
 
 # --- run ------------------------------------------------------------------------------
 log "starting nginx"
@@ -97,7 +97,8 @@ nginx
 
 log "starting the console on $LISTEN as nginxadmin"
 exec setpriv --reuid=nginxadmin --regid=nginxadmin --init-groups \
-    env NGINX_CONSOLE_CONFIG="$CONFIG" PYTHONPATH=/opt/nginx-console/src \
+    env NGINX_CONSOLE_CONFIG="$CONFIG" \
+        PYTHONPATH=/opt/nginx-console/vendor:/opt/nginx-console/src \
         NAP_ACME_REGISTER="${NAP_ACME_REGISTER:-http://acmedns:8053/register}" \
         NAP_DIG=/usr/local/bin/dig \
-    /opt/nginx-console/venv/bin/python -m nginx_console serve
+    /usr/bin/python3 -m nginx_console serve
