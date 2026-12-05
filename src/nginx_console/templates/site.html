@@ -36,7 +36,7 @@
       </td>
       <td class="{{ 'bad' if row.days_left is not none and row.days_left < 0 else '' }}">{{ row.days_left if row.days_left is not none else '—' }}d</td>
       <td>
-        {% if item.uncovered and not item.shared and site.managed and row.block %}
+        {% if item.uncovered and item.can_issue and site.managed and row.block %}
         <a class="button ghost" href="/sites/{{ site.key }}?issue={{ row.block|urlencode }}"
            data-dialog="issue-{{ row.block|replace('.', '-') }}">{{ ico('shield') }}Issue Certificate</a>
         {% endif %}
@@ -182,10 +182,13 @@
       <h3>SSL certificate</h3>
       {% if not block.cert_name %}
         <p class="bad small">no certificate on this block</p>
-        {% if site.managed %}
+        {% if site.managed and block.can_issue %}
         <p><a class="button primary" href="/sites/{{ site.key }}?issue={{ block.block|urlencode }}"
               data-dialog="issue-{{ block.block|replace('.', '-') }}"
               title="Issue one certificate for every name in this block.">{{ ico('shield') }}Issue Certificate</a></p>
+        {% elif site.managed %}
+        <p class="muted small">this block serves no TLS — the console cannot add a certificate to
+          a block with no <span class="mono">ssl_certificate</span> line</p>
         {% else %}
         <p class="muted small">hand-written file — issue it from the CLI</p>
         {% endif %}
@@ -204,7 +207,7 @@
           <span class="muted small">the certificate is not missing — it just does not list every name below</span>
         </p>
         {% if site.managed %}
-          {% if block.shared_with %}
+          {% if not block.can_issue %}
           <p><span class="button primary disabled" aria-disabled="true"
                    title="This certificate is shared with {{ block.shared_with|join(', ') }} — expanding it would re-issue for their names too. Give this block its own certificate first (move it to its own file).">{{ ico('shield') }}Expand Certificate</span></p>
           {% else %}
@@ -360,7 +363,7 @@ sudo nginx -t && sudo systemctl reload nginx</pre>
 
 {% if site.managed %}
 {% for block in site.managed_blocks %}
-{% if block.uncovered %}
+{% if block.uncovered and block.can_issue %}
 <dialog id="issue-{{ block.block|replace('.', '-') }}" {{ 'open' if open_issue and open_issue == block.block else '' }}>
   <form method="post" action="/sites/{{ site.key }}/blocks/{{ block.block|urlencode }}/issue">
     <div class="dialog-head">

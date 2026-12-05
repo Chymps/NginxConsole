@@ -112,4 +112,6 @@ def preview_text(config: Config, request: ChangeRequest, current: str = "") -> d
                 "note": "Only the server_name line moves (and the `# names:` line that describes "
                         "it): every location, header and comment in the block stays as it is."}
     return {"kind": "none", "path": None, "text": "",
-            "note": "No file changes: this only issues the certificate the block's names need."}
+            "note": "Only this block's two ssl_certificate lines are repointed at the lineage that "
+                    "will serve it (and the `# cert-name:` line if it changes). Every location, "
+                    "header and comment in the block stays as it is."}

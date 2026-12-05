@@ -218,6 +218,26 @@ def test_not_covered_is_per_name_and_includes_blocks_with_no_certificate():
     assert plain["not_covered"] == ["plain.planckly.com", "www.plain.planckly.com"], \
         "no certificate means no name is covered"
     assert plain["complete"] is False and chat2["complete"] is False
+    assert plain["can_issue"] is False, "no ssl_certificate lines to edit"
+    assert chat2["can_issue"] is True, "its own lineage, only this block uses it"
+
+
+def test_can_issue_is_false_for_a_shared_lineage():
+    """The helper refuses to expand a shared lineage, so the button must not be offered."""
+    from nginx_console import viewmodel
+
+    site = _view([
+        {"block": "chat2.planckly.com", "names": ["chat2.planckly.com"],
+         "cert_name": "api2.planckly.com-0001", "has_cert": True,
+         "missing_in_cert": ["chat2.planckly.com"], "seen_on": ["api01"]},
+        {"block": "captcha.planckly.com", "names": ["captcha.planckly.com"],
+         "cert_name": "api2.planckly.com-0001", "has_cert": True,
+         "missing_in_cert": [], "seen_on": ["api01"]},
+    ])
+    viewmodel._mark_blocks(site, {"api01": [{"name": "api2.planckly.com-0001"}]})
+    chat2, captcha = site.managed_blocks
+    assert chat2["shared_with"] == ["captcha.planckly.com"]
+    assert chat2["can_issue"] is False and captcha["can_issue"] is False
 
 def test_the_attention_list_is_the_block_rule_sorted_uncovered_then_expiry():
     """The site page's top table must agree with the block cards, or it is a second opinion."""

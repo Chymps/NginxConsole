@@ -484,6 +484,9 @@ def _mark_blocks(site: SiteView, certs: dict[str, list[dict]]) -> None:
         cert = block.get("cert_name") or ""
         others = [name for name in by_cert.get(cert, []) if name != block["block"]]
         block["shared_with"] = sorted(set(others))
+        # Whether the console may offer "Issue"/"Expand" here: the helper can only edit the
+        # certificate lines of a block that has them, and it refuses to expand a shared lineage.
+        block["can_issue"] = bool(cert) and not block["shared_with"]
         exists = True
         if cert:
             for host in block.get("seen_on") or site.hosts:

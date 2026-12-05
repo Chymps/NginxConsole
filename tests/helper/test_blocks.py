@@ -269,3 +269,155 @@ def test_issue_cert_needs_the_block_when_there_are_several(env):
     env.run("add-block", "app.planckly.com", "shop.planckly.com", "9090", "--json")
     result = env.run("issue-cert", "app.planckly.com", "--json")
     assert result.rc != 0, result
+
+BESPOKE = """\
+# managed-by: nginx-add-proxy
+# site: custom.planckly.com
+
+# block: custom.planckly.com
+# names: custom.planckly.com
+# upstream: 127.0.0.1:9000
+# max-body: 25m
+# cert-name: custom.planckly.com
+
+server {
+    listen 443 ssl;
+    server_name custom.planckly.com;
+
+    ssl_certificate     __LE__/live/gone.planckly.com/fullchain.pem;
+    ssl_certificate_key __LE__/live/gone.planckly.com/privkey.pem;
+
+    client_max_body_size 25m;
+    proxy_buffer_size 16k;
+    add_header X-Custom "yes";
+    if ($request_method = OPTIONS) { return 204; }
+
+    location /api {
+        proxy_pass http://127.0.0.1:7000;
+    }
+
+    location / {
+        proxy_pass http://127.0.0.1:9000;
+    }
+}
+"""
+
+
+def _write_bespoke(env, content=None):
+    env.write_site("custom.planckly.com", (content or BESPOKE).replace("__LE__", env.le))
+    env.register("custom.planckly.com")
+    return env.site("custom.planckly.com")
+
+
+def kept_cert(env, name):
+    """The path as the helper writes it, which carries the platform's separators."""
+    return os.path.join(env.le, "live", name, "fullchain.pem")
+
+
+def test_issue_cert_edits_the_certificate_lines_and_not_the_block(env):
+    """A bespoke block keeps its locations, headers and `if` blocks: issue-cert is a splice."""
+    import difflib
+
+    path = _write_bespoke(env)
+    before = open(path, encoding="utf-8").read()
+
+    dry = env.run("issue-cert", "custom.planckly.com", "--block", "custom.planckly.com",
+                  "--dry-run", "--json")
+    assert dry.rc == 0, dry
+    assert dry.json["cert"]["mode"] == "issue"
+    assert open(path, encoding="utf-8").read() == before, "a dry run writes nothing"
+
+    result = env.run("issue-cert", "custom.planckly.com", "--block", "custom.planckly.com", "--json")
+    assert result.rc == 0, result
+    after = open(path, encoding="utf-8").read()
+
+    for kept in ("location /api", "add_header X-Custom", "proxy_buffer_size 16k",
+                 "if ($request_method = OPTIONS)", "client_max_body_size 25m"):
+        assert kept in after, "issue-cert must not re-render the block: %r is gone" % kept
+    assert kept_cert(env, "custom.planckly.com") in after
+    assert "gone.planckly.com" not in after
+
+    changed = [line for line in difflib.unified_diff(before.splitlines(), after.splitlines(),
+                                                     lineterm="")
+               if line[:1] in "+-" and not line.startswith(("+++", "---"))]
+    removed = [line for line in changed if line.startswith("-")]
+    added = [line for line in changed if line.startswith("+")]
+    assert len(removed) == len(added) == 2, \
+        "only the two ssl_certificate lines may differ: %r" % changed
+    assert all("ssl_certificate" in line for line in changed), "nothing but the certificate moved"
+
+
+def test_issue_cert_refuses_to_expand_a_shared_lineage(env):
+    shared = """\
+# managed-by: nginx-add-proxy
+# site: shared.planckly.com
+
+# block: a.planckly.com
+# names: a.planckly.com
+# upstream: 127.0.0.1:8001
+# max-body: 10m
+# cert-name: shared.planckly.com
+
+server {
+    listen 443 ssl;
+    server_name a.planckly.com;
+    ssl_certificate     __LE__/live/shared.planckly.com/fullchain.pem;
+    ssl_certificate_key __LE__/live/shared.planckly.com/privkey.pem;
+    location / { proxy_pass http://127.0.0.1:8001; }
+}
+
+# block: b.planckly.com
+# names: b.planckly.com
+# upstream: 127.0.0.1:8002
+# max-body: 10m
+# cert-name: shared.planckly.com
+
+server {
+    listen 443 ssl;
+    server_name b.planckly.com;
+    ssl_certificate     __LE__/live/shared.planckly.com/fullchain.pem;
+    ssl_certificate_key __LE__/live/shared.planckly.com/privkey.pem;
+    location / { proxy_pass http://127.0.0.1:8002; }
+}
+"""
+    env.write_site("shared.planckly.com", shared.replace("__LE__", env.le))
+    env.add_cert("shared.planckly.com", ["a.planckly.com"])
+    before = len(env.calls("certbot"))
+
+    result = env.run("issue-cert", "shared.planckly.com", "--block", "b.planckly.com", "--json")
+    assert result.rc != 0, result
+    assert result.json["error"]["code"] == "cert_not_owned"
+    assert "re-issue" in result.json["error"]["message"]
+    assert len(env.calls("certbot")) == before, "a shared lineage must not be touched"
+
+
+def test_issue_cert_repoints_a_block_to_a_lineage_that_covers_it(env):
+    """`reuse` also updates `# cert-name:` — that comment is what the console reads."""
+    path = _write_bespoke(env)
+    env.add_cert("custom.planckly.com", ["somewhere-else.planckly.com"])
+    env.add_cert("cover.planckly.com", ["custom.planckly.com"])
+
+    result = env.run("issue-cert", "custom.planckly.com", "--block", "custom.planckly.com", "--json")
+    assert result.rc == 0, result
+    assert result.json["cert"] == {"mode": "reuse", "cert_name": "cover.planckly.com",
+                                   "foreign": True}
+    text = open(path, encoding="utf-8").read()
+    assert "# cert-name: cover.planckly.com" in text
+    assert kept_cert(env, "cover.planckly.com") in text
+    assert "location /api" in text, "reuse changes certificate lines only"
+
+
+def test_issue_cert_refuses_a_block_that_serves_no_tls(env):
+    env.write_site("plain.planckly.com", """\
+# managed-by: nginx-add-proxy
+# site: plain.planckly.com
+
+server {
+    listen 80;
+    server_name plain.planckly.com;
+    return 301 https://$host$request_uri;
+}
+""")
+    result = env.run("issue-cert", "plain.planckly.com", "--block", "plain.planckly.com", "--json")
+    assert result.rc != 0, result
+    assert result.json["error"]["code"] == "no_certificate"

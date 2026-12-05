@@ -673,7 +673,10 @@ def covers(sans: list[str], name: str) -> bool:
     for san in sans:
         if san == name:
             return True
-        if san.startswith("*.") and name.count(".") == san.count(".") + 1 and name.endswith(san[1:]):
+        # `*.a.com` covers exactly one label in front of `a.com` (`x.a.com`), never two
+        # (`x.y.a.com`) and never the bare domain. Counting dots counts labels: the wildcard
+        # replaces one.
+        if san.startswith("*.") and name.count(".") == san.count(".") and name.endswith(san[1:]):
             return True
     return False
 
@@ -1349,19 +1352,25 @@ def _target_block(site: "Site", wanted: str | None) -> dict:
                "%s holds %d blocks — name the one to extend" % (site.path, len(meta)))
 
 
-def _cert_owned_by_block(ctx: Context, site: "Site", block: dict) -> bool:
-    """True when this block's lineage is named after it and no other block uses it."""
-    name = block["cert_name"]
-    if not name or name != block["block"]:
-        return False
+def _blocks_using_lineage(ctx: Context, site: "Site", block: dict, name: str) -> list[str]:
+    """Other blocks that point at this lineage — so it is not this block's to change."""
+    found: list[str] = []
     for other in sites(ctx):
         for candidate in other.blocks_meta:
-            if not candidate.get("has_cert"):
-                continue  # an HTTP-only block (certbot's redirect) uses no certificate
-            same = other.path == site.path and candidate["index"] == block["index"]
-            if candidate["cert_name"] == name and not same:
-                return False
-    return True
+            if not candidate.get("has_cert") or candidate["cert_name"] != name:
+                continue
+            if other.path == site.path and candidate["index"] == block["index"]:
+                continue
+            found.append("%s in %s" % (candidate["block"], os.path.basename(other.path)))
+    return found
+
+
+def _cert_owned_by_block(ctx: Context, site: "Site", block: dict) -> bool:
+    """True when this block's lineage is named after it, has it, and no other block uses it."""
+    name = block["cert_name"]
+    if not name or name != block["block"] or not block.get("has_cert"):
+        return False
+    return not _blocks_using_lineage(ctx, site, block, name)
 
 
 SERVER_NAME_LINE = re.compile(r"(?m)^(\s*server_name\s+)([^;]*)(;)")
@@ -1381,19 +1390,27 @@ def add_names_to_block_text(text: str, names: list[str]) -> str:
     return text[:match.start(2)] + " ".join(names) + text[match.end(2):]
 
 
-def _update_names_header(raw: str, block: dict, names: list[str]) -> str:
-    """Keep the `# names:` line that describes this block in step with its server_name.
+def _update_header_line(raw: str, block: dict, key: str, value: str) -> str:
+    """Rewrite one `# key: value` line in the header beside a block, and nothing else.
 
-    `blocks_meta` reads a block's names from that comment, so leaving it behind would make the
-    console show the old names after a name was added. It is the only other line the change touches.
+    `blocks_meta` reads a block's facts from those comments, so leaving one behind would make the
+    console show the old value after the change. For the first block the chunk starts at byte 0
+    (the file header); for a later block it starts at its own header, never at the file header —
+    rewriting that would rename the first block.
     """
     begin = 0 if block["index"] == 0 else block["header_start"]
     stop = block["start"]
     chunk = raw[begin:stop]
-    # Only *this* block's header chunk — for a later block that is the lines immediately above it,
-    # never the file header (rewriting that would rename the first block).
-    return raw[:begin] + re.sub(r"(?m)^# names: .*$", "# names: %s" % " ".join(names),
-                                chunk) + raw[stop:]
+    pattern = r"(?m)^# %s: .*$" % re.escape(key)
+    return raw[:begin] + re.sub(pattern, "# %s: %s" % (key, value), chunk) + raw[stop:]
+
+
+def _update_names_header(raw: str, block: dict, names: list[str]) -> str:
+    return _update_header_line(raw, block, "names", " ".join(names))
+
+
+def _update_cert_name_header(raw: str, block: dict, cert_name: str) -> str:
+    return _update_header_line(raw, block, "cert-name", cert_name)
 
 
 def block_features(text: str) -> list[str]:
@@ -1415,13 +1432,6 @@ def block_features(text: str) -> list[str]:
         if keyword in text:
             features.append(label)
     return features
-
-
-def _splice(site: "Site", block: dict, text: str) -> str:
-    """Replace one block (its header included) and leave every other byte alone."""
-    head = site.raw[:block["header_start"]].rstrip("\n")
-    tail = site.raw[block["end"]:]
-    return (head + "\n\n" if head else "") + text + tail
 
 
 def action_add_names(ctx: Context, args: argparse.Namespace, log: Log) -> dict:
@@ -1588,6 +1598,10 @@ def action_issue_cert(ctx: Context, args: argparse.Namespace, log: Log) -> dict:
     This is the case `add-names` cannot express: the names are already in the block, but
     no lineage covers them — a deleted certificate, or a vhost whose ssl_certificate
     points at a lineage that was never issued.
+
+    Only the block's two `ssl_certificate` lines change: its locations, `if` blocks and headers
+    stay, and so do the file's http-level definitions. A lineage that another block also uses is
+    refused rather than expanded, because that would re-issue the other blocks' names too.
     """
     site = find_site(ctx, args.site)
     block = _target_block(site, getattr(args, "block", None))
@@ -1597,6 +1611,11 @@ def action_issue_cert(ctx: Context, args: argparse.Namespace, log: Log) -> dict:
                    "block %s has no server_name" % block["block"])
     for name in names:
         validate_name(name)
+    body = site.raw[block["start"]:block["end"]]
+    if not re.search(r"(?m)^\s*ssl_certificate\s", body):
+        raise Fail(EXIT_CONFLICT, "no_certificate",
+                   "block %s has no ssl_certificate line — a certificate cannot be added to a "
+                   "block that serves no TLS" % block["block"])
     cert_name = block["cert_name"] or block["block"]
     result: dict = {
         "schema": SCHEMA, "ok": True, "error": None,
@@ -1614,44 +1633,50 @@ def action_issue_cert(ctx: Context, args: argparse.Namespace, log: Log) -> dict:
     covering = find_covering_cert(ctx, names)
     live_exists = os.path.isdir(os.path.join(ctx.live_dir, cert_name))
     if covering:
-        result["cert"] = {"mode": "reuse", "cert_name": covering, "foreign": covering != cert_name}
-        fullchain, key = ctx.live_paths(covering)
+        mode, chosen = "reuse", covering
     elif live_exists:
-        result["cert"] = {"mode": "expand", "cert_name": cert_name, "foreign": False}
-        result["prereqs"] = check_prereqs(ctx, names, registrations(ctx))
-        fullchain, key = ctx.live_paths(cert_name)
+        if not _cert_owned_by_block(ctx, site, block):
+            raise Fail(EXIT_CONFLICT, "cert_not_owned",
+                       "the certificate %s is not owned by block %s: another block uses it, or it "
+                       "is named after something else. Expanding it would re-issue their names "
+                       "too — move this block into a file of its own to give it its own "
+                       "certificate" % (cert_name, block["block"]))
+        mode, chosen = "expand", cert_name
     else:
-        result["cert"] = {"mode": "issue", "cert_name": cert_name, "foreign": False}
+        users = _blocks_using_lineage(ctx, site, block, cert_name)
+        if users:
+            raise Fail(EXIT_CONFLICT, "cert_not_owned",
+                       "the lineage %s is also referenced by %s — issuing it here would not cover "
+                       "that block" % (cert_name, users[0]))
+        mode, chosen = "issue", cert_name
+    result["cert"] = {"mode": mode, "cert_name": chosen,
+                      "foreign": bool(covering and covering != cert_name)}
+    if mode != "reuse":
         result["prereqs"] = check_prereqs(ctx, names, registrations(ctx))
-        fullchain, key = ctx.live_paths(cert_name)
 
-    content = render_block(names=names, upstream_host=block["upstream_host"],
-                           upstream_port=int(block["upstream_port"] or 0),
-                           max_body=block["max_body"], cert=fullchain, key=key,
-                           cert_name=result["cert"]["cert_name"])
-    new_raw = _splice(site, block, content)
+    content = _retarget_cert(body, ctx, chosen)
+    new_raw = site.raw[:block["start"]] + content + site.raw[block["end"]:]
+    new_raw = _update_cert_name_header(new_raw, block, chosen)
     result["vhost"]["diff"] = unified_diff(site.raw, new_raw, site.path)
 
-    if result["cert"]["mode"] in ("issue", "expand"):
+    if mode != "reuse":
         require_prereqs(result["prereqs"], dict(result, ok=True, error=None))
 
     if args.dry_run:
         return result
 
-    mode = result["cert"]["mode"]
+    if mode == "expand":
+        expand(ctx, names, chosen, log)
+    elif mode == "issue":
+        issue(ctx, names, chosen, log)
     if mode != "reuse":
-        if mode == "expand":
-            fullchain, key = expand(ctx, names, cert_name, log)
-        else:
-            fullchain, key = issue(ctx, names, cert_name, log)
-        content = render_block(names=names, upstream_host=block["upstream_host"],
-                               upstream_port=int(block["upstream_port"] or 0),
-                               max_body=block["max_body"], cert=fullchain, key=key,
-                               cert_name=result["cert"]["cert_name"])
-        new_raw = _splice(site, block, content)
+        # The lineage exists by now; still only the two certificate lines move.
+        content = _retarget_cert(body, ctx, chosen)
+        new_raw = site.raw[:block["start"]] + content + site.raw[block["end"]:]
+        new_raw = _update_cert_name_header(new_raw, block, chosen)
 
     apply_file(ctx, result, path=site.path, content=new_raw, previous=site.raw)
-    log("certificate %s now covers %s" % (result["cert"]["cert_name"], ", ".join(names)))
+    log("certificate %s now covers %s" % (chosen, ", ".join(names)))
     result["probes"] = [probe(ctx, name) for name in names]
     for item in result["probes"]:
         if item["status"] == "000":
@@ -1688,18 +1713,26 @@ def _block_bytes(site: "Site", block: dict) -> str:
     return site.raw[start:block["end"]]
 
 
+SSL_CERT_LINE = re.compile(r"(\s*ssl_certificate(_key)?\s+)(\S.*?)(;.*)$")
+
+
 def _retarget_cert(text: str, ctx: Context, cert_name: str) -> str:
-    """Point the moved block at `${cert_name}`'s lineage, touching only the two ssl_certificate lines."""
+    """Point the block at `${cert_name}`'s lineage, touching only the two ssl_certificate lines.
+
+    The value is matched to the first `;` rather than as `\\S+`: a certificate path may contain a
+    space (the dev tree lives under `...\\Zong Infra\\...`), and a non-space match would rewrite
+    only the tail of it.
+    """
     fullchain, key = ctx.live_paths(cert_name)
     out = []
     for line in text.splitlines(keepends=True):
-        stripped = line.strip()
-        if stripped.startswith("ssl_certificate_key"):
-            # a lambda, not a replacement string: a Windows path is full of backslash escapes
-            line = re.sub(r"\S+;", lambda _match: key + ";", line, count=1)
-        elif stripped.startswith("ssl_certificate "):
-            line = re.sub(r"\S+;", lambda _match: fullchain + ";", line, count=1)
-        out.append(line)
+        body = line.rstrip("\r\n")
+        ending = line[len(body):]
+        match = SSL_CERT_LINE.match(body)
+        if match:
+            value = key if match.group(2) else fullchain
+            body = match.group(1) + value + match.group(4)
+        out.append(body + ending)
     return "".join(out)
 
 

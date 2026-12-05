@@ -156,6 +156,7 @@ def _domains_needing_attention(site, domains) -> list:
         by_name.setdefault(row.domain, []).append(row)
     uncovered: set[str] = set()
     shared: set[str] = set()
+    deciding: dict[str, dict] = {}
     rows: list = []
     for block in site.managed_blocks:
         covered = set(block.get("not_covered") or [])
@@ -164,6 +165,7 @@ def _domains_needing_attention(site, domains) -> list:
             matched = by_name.get(name) or []
             if name in covered or not cert_ok:
                 uncovered.add(name)
+                deciding.setdefault(name, block)
                 if block.get("shared_with"):
                     shared.add(name)
                 rows.extend(matched)
@@ -178,8 +180,11 @@ def _domains_needing_attention(site, domains) -> list:
             seen.add(key)
             # `uncovered` comes from the block, not from "some lineage covers the name": a site-level
             # check would report a name as covered by a lineage its block does not use.
+            owner = deciding.get(row.domain) or {}
             unique.append({"row": row, "uncovered": row.domain in uncovered,
-                           "shared": row.domain in shared})
+                           "shared": row.domain in shared,
+                           # No certificate lines, or a shared lineage: `issue-cert` would refuse.
+                           "can_issue": bool(owner.get("cert_name")) and not owner.get("shared_with")})
     # Uncovered first, then whoever is expiring soonest.
     unique.sort(key=lambda item: (0 if item["uncovered"] else 1,
                                   item["row"].days_left
