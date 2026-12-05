@@ -1123,3 +1123,17 @@ The first batch of `REVIEW-2026-12-05.md`, in its severity order.
 - Tests: `tests/app/test_http_jobs.py` is the first HTTP-level suite (real ASGI app, fake pool) and
   covers the stream, the reset, cancel, the 404s and the adopt row; helper tests pin the splice and
   the ownership refusals.
+## Review fixes 2: Origin on every POST, step-up lockout, invite enrolment (2026-12-05)
+
+- **Origin is enforced in the middleware for every non-GET**, not only on `/login` and `/invite`
+  (REVIEW 3.1). A missing or other-site `Origin` is a 403 page and an audited refusal; the two
+  per-route checks are gone, so a new POST cannot forget it.
+- **A wrong step-up code is audited and counts toward the lockout**, with the same exponential
+  backoff a wrong password gets; a locked account is refused before the code is even checked (3.3).
+- **An invite is consumed only when the first code is confirmed** (3.2). Setting the password stores
+  it and the TOTP secret but keeps `invite_hash`, so reopening the link shows the same QR again;
+  a wrong code keeps the invite, a right one enrols, records the step and redirects to sign in.
+- **Argon2 runs in a worker thread** (`asyncio.to_thread`) in login and enrolment, so a burst of
+  logins cannot stall the job loops (3.4).
+- The invite QR was also broken (`segno` writes bytes into a `StringIO`); it was never exercised
+  until these tests. `tests/app/test_http_security.py` now covers all of the above over HTTP.

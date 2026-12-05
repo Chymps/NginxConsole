@@ -89,6 +89,22 @@ def create_app(config: Config) -> FastAPI:
 
     @app.middleware("http")
     async def security_and_session(request: Request, call_next):
+        # DESIGN §6.5: every state-changing request must carry an Origin that matches base_url.
+        # This is the one place it is enforced; a route cannot forget it.
+        if not auth.origin_ok(request, config):
+            await auth.audit(request, "request.origin_rejected", ok=False,
+                             detail={"method": request.method, "path": request.url.path,
+                                     "origin": request.headers.get("origin")})
+            response = templates.TemplateResponse(
+                request, "error.html",
+                {"code": 403,
+                 "detail": "this request did not come from the console — reload the page and "
+                           "try again",
+                 "principal": None, "tz_mode": "local"},
+                status_code=403)
+            for key, value in SECURITY_HEADERS.items():
+                response.headers.setdefault(key, value)
+            return response
         principal = await auth.load_principal(request)
         request.state.principal = principal
         request.state.config = config

@@ -12,6 +12,17 @@ from .config import Config
 
 COOKIE = "__Host-nc_session"
 
+#: Wrong passwords and wrong one-time codes count the same way (DESIGN §6.5).
+LOCK_THRESHOLD = 5
+MAX_LOCK_SECONDS = 15 * 60
+
+
+def lock_seconds(failed: int) -> int:
+    """Exponential backoff: nothing until the threshold, then 30 s doubling, capped."""
+    if failed < LOCK_THRESHOLD:
+        return 0
+    return min(MAX_LOCK_SECONDS, 30 * (2 ** (failed - LOCK_THRESHOLD)))
+
 
 def cookie_name(config) -> str:
     """`__Host-` requires Secure, and a browser only allows that over https or localhost.
@@ -170,10 +181,53 @@ async def require_stepup(request: Request, principal: Principal, form_code: str 
     """A state-changing request: inside the window, or a fresh code."""
     if principal.stepped_up:
         return
+    wait = await locked_for(request, principal.id)
+    if wait:
+        await audit(request, "stepup.locked", ok=False, detail={"locked_s": wait})
+        raise HTTPException(status_code=403,
+                            detail="too many failed codes — try again in %d seconds" % wait)
     if not form_code:
         raise HTTPException(status_code=403, detail="a TOTP code is required for this action")
     if not await claim_totp(request, principal, form_code):
-        raise HTTPException(status_code=403, detail="that code is not valid (or was already used)")
+        wait = await record_failure(request, principal.id)
+        await audit(request, "stepup.fail", ok=False, detail={"locked_s": wait or None})
+        detail = "that code is not valid (or was already used)"
+        if wait:
+            detail += " — too many failures, locked for %d seconds" % wait
+        raise HTTPException(status_code=403, detail=detail)
+
+
+async def locked_for(request: Request, user_id: str) -> int:
+    """Seconds left on this account's lockout, 0 when it is free."""
+    pool = request.app.state.pool
+    async with pool.connection() as conn:
+        async with conn.cursor() as cur:
+            await cur.execute("SELECT locked_until FROM users WHERE id = %s", (user_id,))
+            row = await cur.fetchone()
+    if not row or row[0] is None:
+        return 0
+    left = (row[0] - datetime.datetime.now(datetime.timezone.utc)).total_seconds()
+    return max(0, int(left))
+
+
+async def record_failure(request: Request, user_id: str) -> int:
+    """Count one failed credential attempt and lock after the threshold.
+
+    Returns the lock in seconds (0 when the account is not locked yet).
+    """
+    pool = request.app.state.pool
+    async with pool.connection() as conn:
+        async with conn.cursor() as cur:
+            await cur.execute("SELECT failed_count FROM users WHERE id = %s", (user_id,))
+            row = await cur.fetchone()
+            failed = int((row[0] if row else 0) or 0) + 1
+            wait = lock_seconds(failed)
+            await cur.execute(
+                "UPDATE users SET failed_count = %s, locked_until = "
+                "CASE WHEN %s > 0 THEN now() + (%s || ' seconds')::interval ELSE NULL END "
+                "WHERE id = %s", (failed, wait, str(wait), user_id))
+            await conn.commit()
+    return wait
 
 
 async def create_session(request: Request, user_id: str) -> str:
