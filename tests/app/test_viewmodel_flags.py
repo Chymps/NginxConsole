@@ -321,3 +321,23 @@ def test_the_overview_knows_when_a_site_has_several_certificates():
         {"block": "a2.planckly.com", "cert_name": "a.planckly.com"},
     ]
     assert viewmodel._cert_labels(site) == ["a.planckly.com", "b.planckly.com"]
+
+
+def test_a_shared_lineage_is_detected_across_files():
+    """VERIFY A7 demo: an extracted block keeping `api2…` shares it with the file it left."""
+    from nginx_console.viewmodel import SiteView
+
+    old = SiteView(key="planckly", label="planckly", file="planckly", managed=False,
+                   hosts=["api01"])
+    old.managed_blocks = [{"block": "chat2.planckly.com", "names": ["chat2.planckly.com"],
+                           "cert_name": "api2.planckly.com-0001", "has_cert": True}]
+    new = SiteView(key="captcha.planckly.com", label="captcha", file="captcha.planckly.com",
+                   managed=True, hosts=["api01", "api02"])
+    new.managed_blocks = [{"block": "captcha.planckly.com",
+                           "names": ["captcha.planckly.com"],
+                           "cert_name": "api2.planckly.com-0001", "has_cert": True}]
+    viewmodel._mark_blocks(new, {}, [old, new])
+    block = new.managed_blocks[0]
+    assert block["shared_with"] == ["chat2.planckly.com in planckly"]
+    assert block["own_certificate"] is True
+    assert block["can_issue"] is True

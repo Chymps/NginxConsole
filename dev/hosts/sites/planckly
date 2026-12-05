@@ -75,6 +75,8 @@ server {
         }
     }
 
+
+
     listen 443 ssl; # managed by Certbot
     ssl_certificate /etc/letsencrypt/live/api2.planckly.com-0001/fullchain.pem; # managed by Certbot
     ssl_certificate_key /etc/letsencrypt/live/api2.planckly.com-0001/privkey.pem; # managed by Certbot
@@ -140,6 +142,8 @@ server {
         access_log /var/log/nginx/status.log chatserver;
     }
 
+
+
     listen 443 ssl; # managed by Certbot
     ssl_certificate /etc/letsencrypt/live/api2.planckly.com-0001/fullchain.pem; # managed by Certbot
     ssl_certificate_key /etc/letsencrypt/live/api2.planckly.com-0001/privkey.pem; # managed by Certbot
@@ -187,6 +191,7 @@ server {
         proxy_pass http://localhost:3552;
     }
 
+
     listen 443 ssl; # managed by Certbot
     ssl_certificate /etc/letsencrypt/live/arcane.planckly.com/fullchain.pem; # managed by Certbot
     ssl_certificate_key /etc/letsencrypt/live/arcane.planckly.com/privkey.pem; # managed by Certbot
@@ -211,6 +216,7 @@ server {
         proxy_pass http://localhost:8080;
     }
 
+
     listen 443 ssl; # managed by Certbot
     ssl_certificate /etc/letsencrypt/live/promocue.planckly.com/fullchain.pem; # managed by Certbot
     ssl_certificate_key /etc/letsencrypt/live/promocue.planckly.com/privkey.pem; # managed by Certbot
@@ -234,6 +240,7 @@ server {
         proxy_busy_buffers_size 256k;
         proxy_pass http://localhost:4173;
     }
+
 
     listen 443 ssl; # managed by Certbot
     ssl_certificate /etc/letsencrypt/live/loyalty.game.planckly.com/fullchain.pem; # managed by Certbot
@@ -269,6 +276,7 @@ server {
     }
 }
 
+
 server {
     listen 80 default_server;
     server_name _;
@@ -290,6 +298,7 @@ server {
     #    return 301 https://$host$request_uri;
     #} # managed by Certbot
 
+
     server_name api2.planckly.com;
 
     listen 80;
@@ -301,6 +310,7 @@ server {
 
     return 404; # managed by Certbot
 
+
 }
 
 server {
@@ -308,41 +318,52 @@ server {
         return 301 https://$host$request_uri;
     } # managed by Certbot
 
+
     server_name chat2.planckly.com;
     listen 80;
     return 404; # managed by Certbot
 
+
 }
+
 
 server {
     if ($host = promocue.planckly.com) {
         return 301 https://$host$request_uri;
     } # managed by Certbot
 
+
     server_name promocue.planckly.com;
     listen 80;
     return 404; # managed by Certbot
 
+
 }
+
 
 server {
     if ($host = arcane.planckly.com) {
         return 301 https://$host$request_uri;
     } # managed by Certbot
 
+
     server_name arcane.planckly.com;
     listen 80;
     return 404; # managed by Certbot
 
+
 }
+
 
 server {
     if ($host = loyalty.game.planckly.com) {
         return 301 https://$host$request_uri;
     } # managed by Certbot
 
+
     server_name loyalty.game.planckly.com;
     listen 80;
     return 404; # managed by Certbot
+
 
 }

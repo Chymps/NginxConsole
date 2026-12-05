@@ -24,8 +24,8 @@ Docker API — a sandboxed child process cannot (the API is a named pipe).
 | lookup | `docker exec nc-api01 cat /etc/nginx/sites-available/planckly` |
 | reset | `docker compose -f dev/hosts/docker-compose.yml down -v` |
 
-The site is the production `planckly` file from api-server01, byte for byte — hand-written, with no
-`managed-by` header, exactly as it is on the hosts. That makes it the hard case on purpose: eight
+The site is the production `planckly` file, byte for byte — hand-written, with no
+`managed-by` header, exactly as it is on the hosts. That makes it the hard case on purpose: thirteen
 server blocks, a default server, certbot's own comments, and a certificate shared by three blocks.
 
 ## What is real, and what is not
@@ -62,8 +62,22 @@ docker compose -f dev/hosts/docker-compose.yml exec -T api01 sh -c `
 Or delete the file and the check falls back to each host's registration, which is what makes
 `Register` → the run continue without any DNS step.
 
-## What `twins.py` proves
+## A tour of the operations
 
+With the two hosts up, `dev/hosts/demo_ops.py` walks the single hand-written site through every
+operation and prints what the page said after each (it resets nothing itself — start from a fresh
+`down -v && up -d`):
+
+```powershell
+.venv/Scripts/python.exe dev/hosts/demo_ops.py
+```
+
+It shows: the read-only hand-written page; the lift that unblocks extraction; `extract-block
+--keep-cert`; a refused no-op edit and a real `edit-block`; the refusal to remove the block's
+primary name; issuing the block its own certificate (through the DNS step); `add-names` and
+`remove-names`; disable/enable; and restoring a previous version on both hosts.
+
+## What `twins.py` proves
 1. Both consoles answer, and both show the same two-host overview from the one database.
 2. The production site page parses as hand-written: read-only cards, no add-names, and the
    file's `map`/`log_format` named as needing a lift.

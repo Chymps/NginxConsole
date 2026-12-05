@@ -1282,3 +1282,18 @@ rebuilt and `twins.py` green, `http://<name>` → 301 on both hosts, `nginx -t` 
 - **The database-down startup is tested.** `tests/app/test_startup.py` runs the real lifespan with
   `make_pool` failing and asserts `db_ready is False`, the error kept, and `/login` → 503 with the
   explanation.
+## The one-site rig fixture, and a demo of the operations (2026-12-05)
+
+- `dev/hosts/sites/planckly` is now the supplied production file: thirteen server blocks, one
+  hand-written site — chat2, api2, captcha, arcane, promocue, loyalty, the `_` default server on 443
+  and 80, and the five certbot port-80 redirects. The rig's fixture certificates already cover every
+  lineage it references.
+- `dev/hosts/demo_ops.py` walks it through the operations and prints what the page said: the
+  read-only hand-written page, lift, `extract-block --keep-cert`, a refused no-op edit and a real
+  edit, the refusal to remove the primary name, issuing the block its own certificate through the
+  DNS step, add-names/remove-names, disable/enable, and a restore. It is green end to end.
+- The tour found one real bug: `shared_with` was computed within a single site, so a block extracted
+  with `--keep-cert` looked unshared and its card offered "Expand Certificate" instead of "Give It
+  Its Own Certificate". It is now computed across all sites (with the owning file named), and
+  `test_a_shared_lineage_is_detected_across_files` pins it.
+- `twins.py`'s waiters retry a dropped keep-alive instead of aborting the walkthrough.

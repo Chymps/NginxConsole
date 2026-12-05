@@ -108,7 +108,10 @@ def wait_for_run(client: httpx.Client, group: str, want: str, tries: int = 120,
     page = ""
     for _ in range(tries):
         time.sleep(1)
-        page = client.get("/changes/%s" % group).text
+        try:
+            page = client.get("/changes/%s" % group).text
+        except httpx.HTTPError:
+            continue  # a dropped keep-alive must not abort the walkthrough
         if page.count(want) >= count:
             return page
     print(page[:1500].encode("ascii", "replace").decode())
@@ -120,7 +123,11 @@ def wait_for_site(client: httpx.Client, key: str, need: str = "", seconds: int =
     """Poll a site page: a new file only appears once that host's inventory has seen it."""
     page = ""
     for _ in range(seconds):
-        response = client.get("/sites/%s" % key)
+        try:
+            response = client.get("/sites/%s" % key)
+        except httpx.HTTPError:
+            time.sleep(1)
+            continue
         if response.status_code == 200:
             page = response.text
             if need in page:

@@ -401,9 +401,6 @@ def build(snapshots: dict[str, dict], config: Config, cards: list[dict],
                 block["cert_name"] = ""
                 block["cert_owned"] = False
                 block["missing_in_cert"] = []
-        _mark_shared_coverage(site, certs)
-        _mark_blocks(site, certs)
-        site.cert_labels = _cert_labels(site)
     # hand-written files get the same cards, from their own server blocks; the console
     # shows them read-only because the helper will not edit a file it did not write
     for site in sites.values():
@@ -423,6 +420,14 @@ def build(snapshots: dict[str, dict], config: Config, cards: list[dict],
                     "missing_in_cert": [], "uncovered": [], "routes": block.routes,
                     "seen_on": [host], "read_only": True,
                 })
+
+    # Now that both lists exist, mark every site's blocks: `shared_with` is cluster-wide, because
+    # a block extracted with --keep-cert can still share a lineage with the file it came from.
+    every_site = list(sites.values())
+    for site in every_site:
+        _mark_shared_coverage(site, certs)
+        _mark_blocks(site, certs, every_site)
+        site.cert_labels = _cert_labels(site)
 
     # Which block would the lift unblock: a block that uses one of its file's http-level directives
     # cannot move into a file of its own until that directive is loaded from somewhere else. The
@@ -656,20 +661,26 @@ def _missing_from_certs(block: dict, certs: dict[str, list[dict]], site: SiteVie
     return missing
 
 
-def _mark_blocks(site: SiteView, certs: dict[str, list[dict]]) -> None:
+def _mark_blocks(site: SiteView, certs: dict[str, list[dict]],
+                 all_sites: list[SiteView] | None = None) -> None:
     """Per block: who else uses its certificate, and whether the block is complete.
 
     Three separate facts, because they mean different things to the operator:
-    `shared_with` (another block in this file uses the same lineage — harmless, but expanding it
-    would re-issue for them too, so the console will not do that), `missing_in_cert` (names this
-    block serves that the lineage does not), and `complete` (has a certificate that covers every
-    name, present on every host the block lives on) — the card's green outline.
+    `shared_with` (another block uses the same lineage — harmless, but expanding it would re-issue
+    for them too, so the console will not do that), `missing_in_cert` (names this block serves that
+    the lineage does not), and `complete` (has a certificate that covers every name, present on
+    every host the block lives on) — the card's green outline.
+
+    Sharing is counted across **all** sites, not only this file: an extracted block can keep a
+    lineage that the file it came from still uses (VERIFY A7 in the demo), and expanding it would
+    change that other site too.
     """
-    by_cert: dict[str, list[str]] = {}
-    for block in site.managed_blocks:
-        cert = block.get("cert_name") or ""
-        if cert and block.get("has_cert"):
-            by_cert.setdefault(cert, []).append(block["block"])
+    by_cert: dict[str, list[tuple[str, str]]] = {}
+    for owner in (all_sites or [site]):
+        for block in owner.managed_blocks:
+            cert = block.get("cert_name") or ""
+            if cert and block.get("has_cert"):
+                by_cert.setdefault(cert, []).append((owner.key, block["block"]))
     for block in site.managed_blocks:
         # The same block name appears once per host, and once more for certbot's http redirect
         # block (same server_name), so `seen_on` arrived as api01, api01, api02, api02.
@@ -679,8 +690,11 @@ def _mark_blocks(site: SiteView, certs: dict[str, list[dict]]) -> None:
         missing = list(block.get("missing_in_cert") or [])
         block["missing_in_cert"] = missing
         cert = block.get("cert_name") or ""
-        others = [name for name in by_cert.get(cert, []) if name != block["block"]]
-        block["shared_with"] = sorted(set(others))
+        others = sorted({
+            name if owner_key == site.key else "%s in %s" % (name, owner_key)
+            for owner_key, name in by_cert.get(cert, [])
+            if (owner_key, name) != (site.key, block["block"])})
+        block["shared_with"] = others
         # Whether the console may offer "Issue"/"Expand" here: the helper can only edit the
         # certificate lines of a block that has them. A shared lineage cannot be expanded, but a
         # block that keeps one can be given a lineage of its own (named after the block) — so the
