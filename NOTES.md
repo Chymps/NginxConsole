@@ -1180,4 +1180,5 @@ Evidence: helper tests pin the inventory's `shared_file` before/after a lift and
 `shared_uses`; `tests/app/test_shared_view.py` pins the panel's three states (nothing lifted, lifted
 with the file text and "used by", lifted but not included) and the failed-run page's Done/reason/fix;
 the JS harness opens the failed step; the smoke and the two-host walkthrough assert the panel before
-and after the lift. 343 tests, `ruff` clean, smoke green, walkthrough green.
+and after the lift. The whole suite, `ruff`, the JS harness, the smoke and the two-host walkthrough
+are green.
