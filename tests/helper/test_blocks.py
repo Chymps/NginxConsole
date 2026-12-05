@@ -22,7 +22,7 @@ def test_add_writes_one_block_with_its_own_header(env):
     assert text.startswith("# managed-by: nginx-add-proxy\n# site: app.planckly.com\n")
     assert "# block: app.planckly.com" in text
     assert "# names: app.planckly.com www.app.planckly.com" in text
-    assert text.count("server {") == 1
+    assert text.count("server {") == 2, "the TLS block and its port-80 redirect"
 
 
 def test_add_block_appends_without_touching_the_first_block(env):
@@ -39,7 +39,7 @@ def test_add_block_appends_without_touching_the_first_block(env):
 
     text = open(env.site("app.planckly.com"), encoding="utf-8").read()
     assert text.startswith(first.rstrip("\n")), "the existing block must be byte-identical"
-    assert text.count("server {") == 2
+    assert text.count("server {") == 4, "two blocks, each with its redirect"
     assert "# block: shop.planckly.com" in text
     assert "server_name shop.planckly.com;" in text
     assert "proxy_pass http://127.0.0.1:9090;" in text
@@ -156,7 +156,7 @@ def test_add_block_needs_its_prerequisites(env):
     assert result.rc == 3, result
     assert result.json["error"]["code"] == "prereq_missing"
     assert result.json["prereqs"][0]["registered"] is False
-    assert open(env.site("app.planckly.com"), encoding="utf-8").read().count("server {") == 1
+    assert open(env.site("app.planckly.com"), encoding="utf-8").read().count("server {") == 2
 
 
 def test_add_block_rolls_back_when_nginx_rejects_it(env):
@@ -178,7 +178,7 @@ def test_add_names_on_the_first_block_keeps_the_file_header(env):
     assert result.rc == 0, result
     text = open(env.site("app.planckly.com"), encoding="utf-8").read()
     assert text.startswith("# managed-by: nginx-add-proxy\n# site: app.planckly.com\n"), text[:120]
-    assert text.count("server {") == 1
+    assert text.count("server {") == 2
 
     payload = env.run("inventory", "--json").json
     site = [row for row in payload["sites"] if row["file"] == "app.planckly.com"][0]
@@ -197,7 +197,7 @@ def test_add_block_after_a_splice_still_sees_a_managed_file(env):
     assert result.rc == 0, result
     text = open(env.site("app.planckly.com"), encoding="utf-8").read()
     assert text.startswith("# managed-by: nginx-add-proxy\n# site: app.planckly.com\n")
-    assert text.count("server {") == 2
+    assert text.count("server {") == 4
 
 def test_a_managed_file_without_a_conf_suffix_is_edited_in_place(env):
     """`include sites-enabled/*` loads any name — the suffix is only our convention."""
@@ -421,3 +421,55 @@ server {
     result = env.run("issue-cert", "plain.planckly.com", "--block", "plain.planckly.com", "--json")
     assert result.rc != 0, result
     assert result.json["error"]["code"] == "no_certificate"
+
+def test_a_failed_reload_puts_the_old_vhost_back(env):
+    """DESIGN §5.6: exit 8 and restore the file, or the next reload would apply it anyway."""
+    make_site(env)
+    before = open(env.site("app.planckly.com"), encoding="utf-8").read()
+    env.register("api.app.planckly.com")
+    env.marker("reload_fail")
+    result = env.run("add-names", "app.planckly.com", "api.app.planckly.com",
+                     "--block", "app.planckly.com", "--json")
+    assert result.rc == 8, result
+    assert result.json["error"]["code"] == "reload_failed"
+    assert open(env.site("app.planckly.com"), encoding="utf-8").read() == before
+
+
+def test_a_new_site_answers_http_with_a_redirect(env):
+    """Without a port-80 block, http://newname fell through to the default server (REVIEW 1.5)."""
+    make_site(env)
+    text = open(env.site("app.planckly.com"), encoding="utf-8").read()
+    assert "listen 80;" in text
+    assert text.count("return 301 https://$host$request_uri;") == 1
+
+
+def test_add_names_puts_the_new_name_on_the_port_80_block_too(env):
+    make_site(env, names=("app.planckly.com",))
+    env.register("api.app.planckly.com")
+    result = env.run("add-names", "app.planckly.com", "api.app.planckly.com", "--json")
+    assert result.rc == 0, result
+    text = open(env.site("app.planckly.com"), encoding="utf-8").read()
+    assert text.count("server_name app.planckly.com api.app.planckly.com;") == 2, \
+        "the TLS block and the port-80 block must both list it"
+
+
+def test_add_names_makes_a_certbot_redirect_serve_the_new_name(env):
+    """certbot spells the redirect as one `if ($host = …)` per name; that cannot be extended."""
+    env.write_site("cert.planckly.com", env.managed_text("cert.planckly.com") + """\
+server {
+    if ($host = cert.planckly.com) {
+        return 301 https://$host$request_uri;
+    }
+    listen 80;
+    server_name cert.planckly.com;
+    return 404;
+}
+""")
+    env.add_cert("cert.planckly.com", ["cert.planckly.com"])
+    env.register("api.cert.planckly.com")
+    result = env.run("add-names", "cert.planckly.com", "api.cert.planckly.com", "--json")
+    assert result.rc == 0, result
+    text = open(env.site("cert.planckly.com"), encoding="utf-8").read()
+    assert "return 404" not in text, "the old if-chain only redirected the old host"
+    assert text.count("server_name cert.planckly.com api.cert.planckly.com;") == 2
+    assert "listen 80;" in text

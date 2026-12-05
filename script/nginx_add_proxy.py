@@ -28,6 +28,7 @@ import os
 import re
 import shlex
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -374,10 +375,29 @@ class Site:
         self.path = path
         self.enabled = enabled
         self.clean = strip_comments(self.raw)
-        self.managed = MARKER_LEGACY in self.raw
+        self.managed = self._detect_managed()
         self.header = self._parse_header()
         self.servers = self._parse_servers()
         self.file_header_end = self._file_header_end()
+
+    def _detect_managed(self) -> bool:
+        """Whether the *header* says this tool wrote the file — not whether the words appear.
+
+        The marker used to be searched for anywhere in the file, so a comment that merely
+        mentioned it (or a copied block) made a hand-written file editable, and the two-host rig
+        "managed" the production planckly file by adding the header. Only the leading comment
+        block counts now.
+        """
+        for line in self.raw.splitlines():
+            stripped = line.strip()
+            if not stripped:
+                continue
+            if not stripped.startswith("#"):
+                return False
+            body = stripped[1:].strip()
+            if body == MARKER_LEGACY:
+                return True
+        return False
 
     def _file_header_end(self) -> int:
         """Byte offset just after `# managed-by:` and `# site:`.
@@ -774,11 +794,26 @@ def render_block(*, names: list[str], upstream_host: str, upstream_port: int, ma
     return header + body
 
 
+def render_redirect(names: list[str]) -> str:
+    """The port-80 half of a managed site: every request goes to the same host over TLS.
+
+    certbot writes one of these for a file it manages itself. A managed file created here had no
+    other port-80 listener, so `http://newname` fell through to the default server (REVIEW 1.5).
+    """
+    return ("server {\n"
+            "    listen 80;\n"
+            "    listen [::]:80;\n"
+            "    server_name %s;\n"
+            "    return 301 https://$host$request_uri;\n"
+            "}\n" % " ".join(names))
+
+
 def render_file(*, site: str, blocks: list[dict]) -> str:
     """The whole vhost file: the marker, the site line, then one block per entry."""
     parts = ["# managed-by: nginx-add-proxy\n", "# site: %s\n" % site]
     for block in blocks:
         parts.append("\n" + render_block(**block))
+        parts.append("\n" + render_redirect(block["names"]))
     return "".join(parts)
 
 
@@ -1072,7 +1107,18 @@ class Lock:
 
 # --------------------------------------------------------------------------- filesystem
 
+#: Every file written since the last successful command, with what was there before.
+#: A SIGTERM between writing a vhost and reloading nginx has to put these back (DESIGN §5.9).
+_PENDING_WRITES: dict[str, str | None] = {}
+
+
 def write_atomic(path: str, content: str, mode: int = 0o644) -> None:
+    if path not in _PENDING_WRITES:
+        try:
+            with open(path, "r", encoding="utf-8", errors="replace") as handle:
+                _PENDING_WRITES[path] = handle.read()
+        except OSError:
+            _PENDING_WRITES[path] = None
     directory = os.path.dirname(path)
     handle, tmp = tempfile.mkstemp(prefix=".nginx-add-proxy-", dir=directory)
     try:
@@ -1084,6 +1130,49 @@ def write_atomic(path: str, content: str, mode: int = 0o644) -> None:
         if os.path.exists(tmp):
             os.unlink(tmp)
         raise
+
+
+def commit_writes() -> None:
+    """The command succeeded: its writes are the new state, not rollback material."""
+    _PENDING_WRITES.clear()
+
+
+def rollback_writes() -> list[str]:
+    """Undo every write since the last commit. Returns the paths that were restored."""
+    restored: list[str] = []
+    for path, previous in list(_PENDING_WRITES.items()):
+        try:
+            if previous is None:
+                if os.path.exists(path):
+                    os.unlink(path)
+                    restored.append(path)
+            else:
+                # `path` is already registered, so the inner write cannot re-register it.
+                write_atomic(path, previous)
+                restored.append(path)
+        except OSError:
+            continue
+    _PENDING_WRITES.clear()
+    return restored
+
+
+def _install_signal_handlers() -> None:
+    """SIGTERM/SIGINT/SIGHUP roll back a half-applied vhost instead of leaving it behind."""
+    def handler(signum, _frame):
+        restored = rollback_writes()
+        sys.stderr.write("\n==> interrupted (signal %d); restored %s\n"
+                         % (signum, ", ".join(restored) or "nothing"))
+        sys.stderr.flush()
+        raise SystemExit(128 + signum)
+
+    for name in ("SIGTERM", "SIGINT", "SIGHUP"):
+        number = getattr(signal, name, None)
+        if number is None:
+            continue
+        try:
+            signal.signal(number, handler)
+        except (ValueError, OSError):  # pragma: no cover - not the main thread
+            continue
 
 
 def archive(ctx: Context, path: str, reason: str) -> str | None:
@@ -1234,11 +1323,19 @@ def apply_file(ctx: Context, result: dict, *, path: str, content: str,
     if test["ok"]:
         loaded = reload_nginx(ctx)
         result["reload"] = loaded
-        result["applied"] = True
         if not loaded["ok"]:
+            # DESIGN §5.6: a failed reload puts the old vhost back (exit 8), or the next reload
+            # would load a change nobody could apply.
+            if previous is not None:
+                write_atomic(path, previous)
+                enable(ctx, link_name, path)
+            else:
+                disable(ctx, link_name)
+            result["applied"] = False
             raise Fail(EXIT_RELOAD, "reload_failed",
-                       "the vhost is valid but reloading nginx failed: %s" % loaded["output"],
-                       data=result)
+                       "the vhost is valid but reloading nginx failed: %s — the previous vhost "
+                       "was restored" % loaded["output"], data=result)
+        result["applied"] = True
         return
 
     # Rejected by nginx: keep it for inspection, put the previous state back.
@@ -1336,8 +1433,24 @@ def action_add(ctx: Context, args: argparse.Namespace, log: Log) -> dict:
     return result
 
 
+def logical_blocks(site: "Site") -> list[dict]:
+    """One entry per block: the TLS block and its port-80 redirect describe the same block.
+
+    certbot writes (and `render_redirect` writes) a `listen 80` block beside the TLS one, with the
+    same `server_name`. Counting it as a second block made `add-names` ask which of the two to edit.
+    """
+    unique: dict[str, dict] = {}
+    for block in site.blocks_meta:
+        if not block["names"]:
+            continue
+        known = unique.get(block["block"])
+        if known is None or (block.get("has_cert") and not known.get("has_cert")):
+            unique[block["block"]] = block
+    return list(unique.values())
+
+
 def _target_block(site: "Site", wanted: str | None) -> dict:
-    meta = [block for block in site.blocks_meta if block["names"]]
+    meta = logical_blocks(site)
     if not meta:
         raise Fail(EXIT_CONFLICT, "not_managed",
                    "%s has no server block this tool is allowed to change" % site.path)
@@ -1411,6 +1524,26 @@ def _update_names_header(raw: str, block: dict, names: list[str]) -> str:
 
 def _update_cert_name_header(raw: str, block: dict, cert_name: str) -> str:
     return _update_header_line(raw, block, "cert-name", cert_name)
+
+
+def _update_http_redirects(raw: str, old_names: list[str], new_names: list[str]) -> str:
+    """Keep the file's port-80 redirect blocks in step with the new name list.
+
+    certbot's block (and the one `render_redirect` writes) has no `ssl_certificate`, so it is not
+    the block being edited — but it is the half that answers `http://`. Adding a name only to the
+    443 block left the new name with no HTTP listener at all (REVIEW 1.5). certbot's block spells
+    the redirect as one `if ($host = …)` per name, which cannot be extended a line at a time, so
+    the block is rewritten as the plain redirect that serves every name in it.
+    """
+    site = Site("<memory>", enabled=True, raw=raw)
+    spans = [(block["start"], block["end"]) for block in site.blocks_meta
+             if not block.get("has_cert") and block["names"]
+             and set(block["names"]) <= set(old_names)
+             and ("return 301" in raw[block["start"]:block["end"]]
+                  or "if ($host =" in raw[block["start"]:block["end"]])]
+    for start, end in reversed(spans):
+        raw = raw[:start] + render_redirect(new_names).rstrip("\n") + raw[end:]
+    return raw
 
 
 def block_features(text: str) -> list[str]:
@@ -1489,6 +1622,7 @@ def action_add_names(ctx: Context, args: argparse.Namespace, log: Log) -> dict:
     new_raw = (site.raw[:block["start"]] + add_names_to_block_text(body, new_names)
                + site.raw[block["end"]:])
     new_raw = _update_names_header(new_raw, block, new_names)
+    new_raw = _update_http_redirects(new_raw, current, new_names)
     result["vhost"]["diff"] = unified_diff(site.raw, new_raw, site.path)
 
     if result["cert"]["mode"] in ("issue", "expand"):
@@ -1569,7 +1703,7 @@ def action_add_block(ctx: Context, args: argparse.Namespace, log: Log) -> dict:
     block_text = render_block(names=names, upstream_host=host, upstream_port=port,
                               max_body=body, cert=cert, key=key,
                               cert_name=result["cert"]["cert_name"])
-    new_raw = head + "\n\n" + block_text
+    new_raw = head + "\n\n" + block_text + "\n" + render_redirect(names)
     result["vhost"]["diff"] = unified_diff(site.raw, new_raw, site.path)
 
     if result["cert"]["mode"] in ("issue", "expand"):
@@ -1582,7 +1716,7 @@ def action_add_block(ctx: Context, args: argparse.Namespace, log: Log) -> dict:
         cert, key = issue(ctx, names, primary, log)
         block_text = render_block(names=names, upstream_host=host, upstream_port=port,
                                   max_body=body, cert=cert, key=key, cert_name=primary)
-        new_raw = head + "\n\n" + block_text
+        new_raw = head + "\n\n" + block_text + "\n" + render_redirect(names)
 
     apply_file(ctx, result, path=site.path, content=new_raw, previous=site.raw)
     log("added block %s to %s" % (primary, site.path))
@@ -2242,12 +2376,12 @@ def _site_payload(site: Site, ctx: Context) -> dict:
              "upstream_host": block["upstream_host"],
              "upstream_port": block["upstream_port"] or None,
              "max_body": block["max_body"]}
-            for block in site.blocks_meta if block["names"]],
+            for block in logical_blocks(site)],
         "servers": [],
     }
     if site.managed:
         cert = cert_names_cache(site)
-        meta = [block for block in site.blocks_meta if block["names"]]
+        meta = logical_blocks(site)
         info = {
             "site": site.primary,
             "names": site.names,
@@ -2492,6 +2626,7 @@ def main(argv: list[str] | None = None) -> int:
 
     log = Log(quiet=False)
     ctx = Context.from_env()
+    _install_signal_handlers()
 
     if args.command in ("prepare", "remove"):
         argv = ctx.legacy + [args.command] + list(args.args)
@@ -2574,6 +2709,7 @@ def main(argv: list[str] | None = None) -> int:
         emit(result, as_json)
         return EXIT_UNEXPECTED
 
+    commit_writes()
     emit(result, as_json)
     return EXIT_OK
 

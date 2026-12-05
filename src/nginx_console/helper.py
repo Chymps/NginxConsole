@@ -12,7 +12,6 @@ from __future__ import annotations
 import asyncio
 import json
 import os
-import queue
 import signal
 import subprocess
 import threading
@@ -40,7 +39,10 @@ async def run(config: Config, argv: list[str], *, timeout: float, on_line=None,
     try:
         proc = subprocess.Popen(  # noqa: S603 - argv list, no shell
             full, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env, bufsize=0,
-            stdin=subprocess.PIPE if stdin is not None else None)
+            stdin=subprocess.PIPE if stdin is not None else None,
+            # The helper runs under `sudo`, which is a process of its own: killing only sudo
+            # orphans the root helper. Give the job its own process group and signal the group.
+            start_new_session=(os.name == "posix"))
     except (FileNotFoundError, OSError) as exc:
         return HelperRun(rc=None, error="cannot run %s: %s" % (full[0], exc))
     if stdin is not None:
@@ -52,15 +54,16 @@ async def run(config: Config, argv: list[str], *, timeout: float, on_line=None,
         except (BrokenPipeError, OSError):
             pass
 
-    events: queue.Queue = queue.Queue()
+    loop = asyncio.get_running_loop()
+    events: asyncio.Queue = asyncio.Queue()
     stderr_parts: list[str] = []
 
     def pump(stream, tag: str) -> None:
         try:
             for raw in iter(stream.readline, b""):
-                events.put((tag, raw.decode("utf-8", "replace")))
+                _put(loop, events, (tag, raw.decode("utf-8", "replace")))
         finally:
-            events.put((tag, None))  # end of stream
+            _put(loop, events, (tag, None))  # end of stream
             stream.close()
 
     readers = [threading.Thread(target=pump, args=(proc.stderr, "err"), daemon=True),
@@ -71,7 +74,6 @@ async def run(config: Config, argv: list[str], *, timeout: float, on_line=None,
     state = HelperRun(rc=None)
     closed = {"err": False, "out": False}
     stdout_parts: list[str] = []
-    loop = asyncio.get_running_loop()
     deadline = loop.time() + timeout
 
     while not (closed["err"] and closed["out"]):
@@ -80,7 +82,7 @@ async def run(config: Config, argv: list[str], *, timeout: float, on_line=None,
             state.timed_out = True
             break
         try:
-            tag, text = await asyncio.wait_for(asyncio.to_thread(events.get), timeout=remaining)
+            tag, text = await asyncio.wait_for(events.get(), timeout=remaining)
         except asyncio.TimeoutError:
             state.timed_out = True
             break
@@ -97,7 +99,7 @@ async def run(config: Config, argv: list[str], *, timeout: float, on_line=None,
     while True:
         try:
             tag, text = events.get_nowait()
-        except queue.Empty:
+        except asyncio.QueueEmpty:
             break
         if text is None:
             continue
@@ -108,13 +110,13 @@ async def run(config: Config, argv: list[str], *, timeout: float, on_line=None,
 
     if state.timed_out:
         state.error = "timed out after %ds" % int(timeout)
-        _terminate(proc)
+        await _terminate(proc)
 
     try:
         state.rc = await asyncio.to_thread(proc.wait, 5)
     except subprocess.TimeoutExpired:
-        proc.kill()
-        state.rc = await asyncio.to_thread(proc.wait)
+        _signal_group(proc, _SIGKILL)
+        state.rc = await asyncio.to_thread(proc.wait, 5)
     state.stderr = "".join(stderr_parts)
     state.stdout = "".join(stdout_parts)
 
@@ -132,17 +134,42 @@ async def run(config: Config, argv: list[str], *, timeout: float, on_line=None,
     return state
 
 
-def _terminate(proc: subprocess.Popen) -> None:
+_SIGKILL = getattr(signal, "SIGKILL", signal.SIGTERM)
+
+
+def _put(loop, queue_: asyncio.Queue, item) -> None:
+    """A reader thread hands one line to the event loop. A closed loop just ends the thread."""
+    try:
+        loop.call_soon_threadsafe(queue_.put_nowait, item)
+    except RuntimeError:  # pragma: no cover - the loop is gone, the process is exiting
+        pass
+
+
+def _signal_group(proc: subprocess.Popen, number: int) -> None:
+    """Signal the job's whole process group (sudo *and* the root helper, never just sudo)."""
     if proc.poll() is not None:
         return
     try:
         if os.name == "posix":
-            proc.send_signal(signal.SIGTERM)
-        else:  # pragma: no cover - development on Windows
-            proc.terminate()
-        proc.wait(timeout=10)
-    except (ProcessLookupError, subprocess.TimeoutExpired):
-        try:
+            os.killpg(proc.pid, number)
+        elif number == _SIGKILL:
             proc.kill()
-        except ProcessLookupError:
+        else:
+            proc.terminate()
+    except (ProcessLookupError, PermissionError):
+        pass
+
+
+async def _terminate(proc: subprocess.Popen) -> None:
+    """Ask the group to stop, then insist. Awaiting the waits keeps the event loop free."""
+    if proc.poll() is not None:
+        return
+    _signal_group(proc, signal.SIGTERM)
+    try:
+        await asyncio.to_thread(proc.wait, 10)
+    except subprocess.TimeoutExpired:
+        _signal_group(proc, _SIGKILL)
+        try:
+            await asyncio.to_thread(proc.wait, 5)
+        except subprocess.TimeoutExpired:  # pragma: no cover - unkillable child
             pass

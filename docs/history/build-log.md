@@ -1137,3 +1137,19 @@ The first batch of `REVIEW-2026-12-05.md`, in its severity order.
   logins cannot stall the job loops (3.4).
 - The invite QR was also broken (`segno` writes bytes into a `StringIO`); it was never exercised
   until these tests. `tests/app/test_http_security.py` now covers all of the above over HTTP.
+## Review fixes 3: SIGTERM rollback, atomic chain, reload rollback, port 80, managed header (2026-12-05)
+
+- **SIGTERM rolls back a half-applied vhost** (DESIGN §5.9): every write since the last commit is
+  remembered, a signal restores it and exits 128+signal; a successful command commits. The console
+  now starts the job in its own process group and signals the group, so `sudo` dying no longer
+  orphans the root helper (REVIEW 1.3). The log tail is an `asyncio.Queue` fed by the reader
+  threads, so a timeout no longer leaves a thread blocked in `events.get` (was §4).
+- **The chain is one transaction**: `depends_on` is part of each INSERT and the whole run commits
+  once, so a job is never claimable without its dependency (1.7).
+- **A failed reload restores the previous vhost** and reports exit 8 (1.6).
+- **Managed files listen on port 80**: `add`/`add-block` write a redirect block, and `add-names`
+  keeps it in step — rewriting certbot's `if ($host = …)` chain, which could not be extended a name
+  at a time (1.5). A file's TLS block and its redirect are one logical block (`logical_blocks`), so
+  `add-names` no longer asks which of the two to edit.
+- **`managed` means the leading header says so.** The marker was searched for anywhere, so a comment
+  mentioning it made a hand-written file editable (1.8).

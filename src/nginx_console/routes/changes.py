@@ -595,12 +595,10 @@ async def change_register(request: Request, group: str):
     elsewhere = [host for host in dict.fromkeys(hosts) if host != config.host_id]
     adopt_last = None
     for host in elsewhere:
-        job_id = await jobs.enqueue(pool, group_id=group, source_group=None, host=host,
-                                   user_id=principal.id, kind="adopt",
-                                   request=ChangeRequest(action="register-adopt", names=names))
-        if adopt_last:
-            await jobs.chain(pool, adopt_last, job_id)
-        adopt_last = job_id
+        adopt_last = await jobs.enqueue(
+            pool, group_id=group, source_group=None, host=host, user_id=principal.id,
+            kind="adopt", request=ChangeRequest(action="register-adopt", names=names),
+            depends_on=adopt_last)
     await auth.audit(request, "change.register",
                      detail={"group": group, "names": names, "registered_here": fresh,
                              "adopted_here": known, "copied_to": elsewhere})

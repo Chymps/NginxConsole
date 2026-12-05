@@ -74,6 +74,7 @@ class FakeConnection:
         return FakeCursor(self.pool)
 
     async def commit(self):
+        self.pool.commits += 1
         return None
 
 
@@ -83,6 +84,7 @@ class FakePool:
         self.next_rows = []
         self.rows = []
         self.executed = []
+        self.commits = 0
         self.rowcount = 1
 
     def connection(self):

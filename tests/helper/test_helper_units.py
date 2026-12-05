@@ -36,3 +36,50 @@ def test_one_covering_san_is_enough():
     covers = load().covers
     assert covers(["other.com", "*.a.com"], "x.a.com") is True
     assert covers([], "x.a.com") is False
+
+
+def test_a_write_is_restored_on_rollback(tmp_path):
+    """SIGTERM mid-change must not leave a half-written vhost (DESIGN §5.9)."""
+    helper = load()
+    path = tmp_path / "vhost"
+    path.write_text("old\n", encoding="utf-8")
+    helper.write_atomic(str(path), "new\n")
+    assert path.read_text(encoding="utf-8") == "new\n"
+    assert helper.rollback_writes() == [str(path)]
+    assert path.read_text(encoding="utf-8") == "old\n"
+
+
+def test_rollback_removes_a_file_it_created(tmp_path):
+    helper = load()
+    path = tmp_path / "brand-new"
+    helper.write_atomic(str(path), "content\n")
+    helper.rollback_writes()
+    assert not path.exists()
+
+
+def test_a_committed_write_is_not_rolled_back(tmp_path):
+    helper = load()
+    path = tmp_path / "vhost"
+    path.write_text("old\n", encoding="utf-8")
+    helper.write_atomic(str(path), "new\n")
+    helper.commit_writes()
+    helper.rollback_writes()
+    assert path.read_text(encoding="utf-8") == "new\n"
+
+
+def test_managed_means_the_header_says_so_and_only_then(tmp_path):
+    """`managed` decides whether the helper may edit a file: the words in a comment are not it."""
+    helper = load()
+    path = tmp_path / "vhost"
+
+    def site(text):
+        path.write_text(text, encoding="utf-8")
+        return helper.Site(str(path), enabled=True)
+
+    assert site(helper.render_file(site="a.com", blocks=[dict(
+        names=["a.com"], upstream_host="127.0.0.1", upstream_port=8080, max_body="1m",
+        cert="/c", key="/k", cert_name="a.com")])).managed is True
+    assert site("# managed-by: nginx-add-proxy\nserver { listen 443 ssl; }\n").managed is True
+    assert site("server {\n    listen 443 ssl;\n}\n"
+                "# managed-by: nginx-add-proxy in a body comment\n").managed is False
+    assert site("server {\n    # managed-by: nginx-add-proxy\n}\n").managed is False

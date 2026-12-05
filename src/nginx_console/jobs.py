@@ -21,27 +21,29 @@ MAX_OUTPUT = 200 * 1024
 TAIL_CHARS = 64 * 1024
 
 
-async def enqueue(pool, *, group_id, source_group, host, user_id, kind, request: ChangeRequest
-                  ) -> str:
-    async with pool.connection() as conn:
-        async with conn.cursor() as cur:
-            await cur.execute(
-                """
-                INSERT INTO jobs (group_id, source_group, host, user_id, kind, args, args_hash)
-                VALUES (%s, %s, %s, %s, %s, %s, %s) RETURNING id
-                """,
-                (group_id, source_group, host, user_id, kind,
-                 json.dumps(request.as_args()), request.args_hash()))
-            job_id = (await cur.fetchone())[0]
-            await conn.commit()
-    return str(job_id)
+async def _insert(cur, *, group_id, source_group, host, user_id, kind, request: ChangeRequest,
+                  depends_on: str | None) -> str:
+    """One job row, with its dependency in the same INSERT (never a second transaction)."""
+    await cur.execute(
+        """
+        INSERT INTO jobs (group_id, source_group, host, user_id, kind, args, args_hash,
+                          depends_on)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s) RETURNING id
+        """,
+        (group_id, source_group, host, user_id, kind,
+         json.dumps(request.as_args()), request.args_hash(), depends_on))
+    return str((await cur.fetchone())[0])
 
 
-async def chain(pool, first_id: str, second_id: str) -> None:
+async def enqueue(pool, *, group_id, source_group, host, user_id, kind, request: ChangeRequest,
+                  depends_on: str | None = None) -> str:
     async with pool.connection() as conn:
         async with conn.cursor() as cur:
-            await cur.execute("UPDATE jobs SET depends_on = %s WHERE id = %s", (first_id, second_id))
+            job_id = await _insert(cur, group_id=group_id, source_group=source_group, host=host,
+                                   user_id=user_id, kind=kind, request=request,
+                                   depends_on=depends_on)
             await conn.commit()
+    return job_id
 
 
 async def queue_by_host(pool) -> dict[str, dict[str, int]]:
@@ -72,24 +74,28 @@ async def enqueue_run(pool, *, group_id: str, hosts: list[str], user_id: str,
     This is what Begin Process creates. The chain is the safety property: the real run's
     `depends_on` is the dry run, so a dry run that fails cancels it rather than letting a
     change through unchecked, and a failing host stops the ones after it.
+
+    Every row is inserted *with* its dependency and the whole chain commits once: a job that
+    existed for even a moment without `depends_on` was claimable, so api02's dry run could start
+    while api01 was still running (REVIEW 1.7).
     """
-    last = None
     applies: list[str] = []
-    for host in hosts:
-        preview = await enqueue(pool, group_id=group_id, source_group=None, host=host,
-                                user_id=user_id, kind="preview", request=request)
-        if last:
-            await chain(pool, last, preview)
-        elif after:
-            await chain(pool, after, preview)
-        # `source_group` is the preview this run belongs to, not the group: a change can be
-        # re-checked in the same group (after a DNS record was created), and the unique index
-        # (source_group, host) must then allow a second run rather than refuse it.
-        apply_id = await enqueue(pool, group_id=group_id, source_group=preview, host=host,
-                                 user_id=user_id, kind="apply", request=request)
-        await chain(pool, preview, apply_id)
-        last = apply_id
-        applies.append(apply_id)
+    last = after
+    async with pool.connection() as conn:
+        async with conn.cursor() as cur:
+            for host in hosts:
+                preview = await _insert(cur, group_id=group_id, source_group=None, host=host,
+                                        user_id=user_id, kind="preview", request=request,
+                                        depends_on=last)
+                # `source_group` is the preview this run belongs to, not the group: a change can
+                # be re-checked in the same group, and the unique index (source_group, host) must
+                # then allow a second run rather than refuse it.
+                apply_id = await _insert(cur, group_id=group_id, source_group=preview, host=host,
+                                         user_id=user_id, kind="apply", request=request,
+                                         depends_on=preview)
+                last = apply_id
+                applies.append(apply_id)
+            await conn.commit()
     return applies
 
 
