@@ -20,6 +20,8 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 a { color: inherit; text-decoration: none; }
+/* A link inside a warning or error paragraph is still a link: without this it is red-on-red. */
+p.bad a, p.warn a { color: var(--accent); text-decoration: underline; text-underline-offset: 2px; }
 /* Clickable text says so on hover. Chrome that already has its own hover affordance
    (button-shaped links, the switcher, nav rows, stat tiles) opts out below. */
 a:hover { color: #fff; text-decoration: underline; text-underline-offset: 2px; }
