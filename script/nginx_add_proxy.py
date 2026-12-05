@@ -1255,6 +1255,8 @@ def archive(ctx: Context, path: str, reason: str) -> str | None:
     stamp = _stamp()
     target = os.path.join(ctx.archive_dir, "%s-%s-%s" % (reason, stamp, os.path.basename(path)))
     shutil.move(path, target)
+    _touch_now(target)  # the time it was archived, not the source file's time (VERIFY A6)
+    prune_archives(ctx, os.path.basename(path))
     return target
 
 
@@ -1313,18 +1315,83 @@ def enabled_link(ctx: Context, target: str) -> str | None:
     return None
 
 
+def _touch_now(path: str) -> None:
+    try:
+        os.utime(path, None)
+    except OSError:
+        pass
+
+
 def archive_copy(ctx: Context, path: str, reason: str) -> str:
     """Copy a vhost into the archive and return its path. `disable` keeps the original file."""
     os.makedirs(ctx.archive_dir, exist_ok=True)
     stamp = _stamp()
-    base = "%s-%s-%s" % (reason, stamp, os.path.basename(path))
-    target = os.path.join(ctx.archive_dir, base)
+    name = os.path.basename(path)
+    target = os.path.join(ctx.archive_dir, "%s-%s-%s" % (reason, stamp, name))
     counter = 2
     while os.path.exists(target):  # two operations in one second must not overwrite each other
-        target = os.path.join(ctx.archive_dir, "%s-%d-%s" % (reason, counter, os.path.basename(path)))
+        target = os.path.join(ctx.archive_dir, "%s-%s-%d-%s" % (reason, stamp, counter, name))
         counter += 1
-    shutil.copy2(path, target)
+    shutil.copy(path, target)  # data only: the archive's own mtime must be *when* it was archived
+    os.chmod(target, 0o644)
+    _touch_now(target)
+    prune_archives(ctx, name)
     return target
+
+
+def snapshot_before_write(ctx: Context, path: str, content: str | None) -> str | None:
+    """A `pre-<stamp>-<file>` copy of the vhost as it was, before a change replaces it.
+
+    Every write goes through `apply_file`, so every change verb (edit-block, remove-names,
+    issue-cert, restore, add, add-names, add-block, disable/enable) leaves an undo point
+    (VERIFY A6). The console lists them under *Previous versions*.
+    """
+    if content is None:
+        return None
+    os.makedirs(ctx.archive_dir, exist_ok=True)
+    stamp = _stamp()
+    name = os.path.basename(path)
+    target = os.path.join(ctx.archive_dir, "pre-%s-%s" % (stamp, name))
+    counter = 2
+    while os.path.exists(target):
+        target = os.path.join(ctx.archive_dir, "pre-%s-%d-%s" % (stamp, counter, name))
+        counter += 1
+    with open(target, "w", encoding="utf-8", newline="\n") as handle:
+        handle.write(content)
+    os.chmod(target, 0o644)
+    _touch_now(target)
+    prune_archives(ctx, name)
+    return target
+
+
+ARCHIVE_KEEP = 20
+
+
+def prune_archives(ctx: Context, filename: str, keep: int = ARCHIVE_KEEP) -> None:
+    """Retention for the flat `pre-`/`failed-`/`disabled-` copies (VERIFY B: it grew forever).
+
+    Only flat files are pruned; a backup directory also holds the renewal file and is left alone.
+    """
+    try:
+        rows = [row for row in site_archives(ctx, filename) if os.path.isfile(row["path"])]
+    except OSError:
+        return
+    for row in rows[keep:]:
+        try:
+            os.unlink(row["path"])
+        except OSError:
+            continue
+
+
+#: `pre-<stamp>-<file>`, `failed-<stamp>-<file>`, `disabled-<stamp>-<file>`, with an optional
+#: collision counter. The captured owner is the *whole* trailing name, so `app` cannot claim
+#: `my-app` (VERIFY A5).
+ARCHIVE_RE = re.compile(r"^(?:failed|disabled|pre)-\d{14}(?:-\d+)?-(?P<owner>.+)$")
+
+
+def _archive_owner(entry: str) -> str:
+    match = ARCHIVE_RE.match(entry)
+    return match.group("owner") if match else ""
 
 
 def _iso_time(epoch: float) -> str:
@@ -1345,8 +1412,9 @@ def site_archives(ctx: Context, filename: str) -> list[dict]:
     for entry in sorted(os.listdir(ctx.archive_dir)):
         path = os.path.join(ctx.archive_dir, entry)
         if os.path.isfile(path):
-            # `failed-<stamp>-<file>`, `disabled-<stamp>-<file>`, `pre-<stamp>-<file>`.
-            if entry == filename or entry.endswith("-" + filename):
+            # `failed-<stamp>-<file>`, `disabled-<stamp>-<file>`, `pre-<stamp>-<file>`: the owner
+            # must be the whole trailing name, so `app` cannot claim `my-app` (VERIFY A5).
+            if _archive_owner(entry) == filename or entry == filename:
                 matches.append(path)
             continue
         # `add-names` and `lift-shared` write a directory holding the vhost under its own name.
@@ -1417,7 +1485,9 @@ def resolve_archive(ctx: Context, value: str, filename: str) -> str:
     if not os.path.isfile(real):
         raise Fail(EXIT_PREREQ, "archive_missing", "no such archive: %s" % text)
     base = os.path.basename(real)
-    if not (base == filename or base.endswith("-" + filename)):
+    parent = os.path.realpath(os.path.dirname(real))
+    inline_backup = base == filename and parent != root  # an add-names/lift/older backup directory
+    if _archive_owner(base) != filename and not inline_backup:
         raise Fail(EXIT_CONFLICT, "archive_not_for_site",
                    "%s is not an archived copy of %s" % (base, filename))
     return real
@@ -1518,6 +1588,9 @@ def apply_file(ctx: Context, result: dict, *, path: str, content: str,
     `include sites-enabled/*` picks up, so nothing here may rebuild the path from a name.
     """
     link_name = os.path.basename(path)
+    if previous is not None and previous != content:
+        # An undo point for every change, before anything is written (VERIFY A6).
+        snapshot_before_write(ctx, path, previous)
     write_atomic(path, content)
     enable(ctx, link_name, path)
     test = nginx_test(ctx)
@@ -1874,7 +1947,8 @@ def action_add_names(ctx: Context, args: argparse.Namespace, log: Log) -> dict:
         result["prereqs"] = check_prereqs(ctx, added, registrations(ctx))
     else:
         raise Fail(EXIT_CONFLICT, "cert_not_owned",
-                   "the certificate %s is not owned by block %s — add the name from the CLI"
+                   "the certificate %s is not owned by block %s — give the block its own "
+                   "certificate (Issue Certificate on its card), then add the name"
                    % (cert_name or "?", block["block"]))
 
     new_names = current + added
@@ -1899,10 +1973,11 @@ def action_add_names(ctx: Context, args: argparse.Namespace, log: Log) -> dict:
     if result["cert"]["mode"] == "expand":
         backup_dir = os.path.join(ctx.archive_dir, "%s-%s" % (site.primary, _stamp()))
         os.makedirs(backup_dir, exist_ok=True)
-        shutil.copy2(site.path, os.path.join(backup_dir, os.path.basename(site.path)))
+        shutil.copy(site.path, os.path.join(backup_dir, os.path.basename(site.path)))
+        _touch_now(os.path.join(backup_dir, os.path.basename(site.path)))
         renewal = os.path.join(ctx.renewal_dir, cert_name + ".conf")
         if os.path.isfile(renewal):
-            shutil.copy2(renewal, os.path.join(backup_dir, "renewal.conf"))
+            shutil.copy(renewal, os.path.join(backup_dir, "renewal.conf"))
         # Expand keeps the same lineage, so the block's own certificate lines stay correct and the
         # body must not be re-rendered here either — only the server_name line moved.
         expand(ctx, added, cert_name, log)
@@ -2091,13 +2166,23 @@ def action_issue_cert(ctx: Context, args: argparse.Namespace, log: Log) -> dict:
     live_exists = os.path.isdir(os.path.join(ctx.live_dir, cert_name))
     if covering:
         mode, chosen = "reuse", covering
-    elif live_exists:
-        if not _cert_owned_by_block(ctx, site, block):
+    elif live_exists and not _cert_owned_by_block(ctx, site, block):
+        # The block keeps somebody else's lineage (e.g. extracted with `--keep-cert`). It cannot be
+        # expanded, but the block can get a lineage of its own, named after its primary — which is
+        # what "give it its own certificate" means in the UI (VERIFY A7).
+        own = block["block"]
+        if cert_name == own:
             raise Fail(EXIT_CONFLICT, "cert_not_owned",
-                       "the certificate %s is not owned by block %s: another block uses it, or it "
-                       "is named after something else. Expanding it would re-issue their names "
-                       "too — move this block into a file of its own to give it its own "
-                       "certificate" % (cert_name, block["block"]))
+                       "the certificate %s is shared with %s — a second lineage with the same name "
+                       "cannot be issued; give that block its own file or certificate first"
+                       % (cert_name, ", ".join(_blocks_using_lineage(ctx, site, block, cert_name))
+                          or "another block"))
+        if os.path.isdir(os.path.join(ctx.live_dir, own)):
+            raise Fail(EXIT_CONFLICT, "lineage_conflict",
+                       "a lineage called %s already exists and does not cover %s"
+                       % (own, ", ".join(names)))
+        mode, chosen = "issue", own
+    elif live_exists:
         mode, chosen = "expand", cert_name
     else:
         users = _blocks_using_lineage(ctx, site, block, cert_name)
@@ -2307,9 +2392,14 @@ def action_restore(ctx: Context, args: argparse.Namespace, log: Log) -> dict:
     stamp = _iso_time(stat.st_mtime)
     result["archive"] = {"path": source, "file": os.path.basename(source),
                          "size": stat.st_size, "mtime": stamp, "time": stamp}
+    # A backup directory holds the vhost under its own name; name the *version* by its directory
+    # then, so the page does not say "copy chat2 over chat2" (VERIFY B).
+    if os.path.basename(source) == filename:
+        version = os.path.basename(os.path.dirname(source)) or "an archived version"
+    else:
+        version = os.path.basename(source)
     result["vhost"]["summary"] = (
-        "Copy %s over %s, test the configuration and reload once."
-        % (os.path.basename(source), filename))
+        "Restore %s over %s, test the configuration and reload once." % (version, filename))
     result["vhost"]["diff"] = unified_diff(site.raw, content, site.path)
     if args.dry_run:
         return result
@@ -2542,6 +2632,7 @@ def action_lift_shared(ctx: Context, args: argparse.Namespace, log: Log) -> dict
     backup_dir = os.path.join(ctx.archive_dir, "lift-%s" % _stamp())
     os.makedirs(backup_dir, exist_ok=True)
     shutil.copy2(site.path, os.path.join(backup_dir, os.path.basename(site.path)))
+    _touch_now(os.path.join(backup_dir, os.path.basename(site.path)))
     if os.path.isfile(target):
         shutil.copy2(target, os.path.join(backup_dir, SHARED_FILE))
     result["archived"] = backup_dir
@@ -2819,6 +2910,7 @@ def action_extract_block(ctx: Context, args: argparse.Namespace, log: Log) -> di
     backup_dir = os.path.join(ctx.archive_dir, "extract-%s" % _stamp())
     os.makedirs(backup_dir, exist_ok=True)
     shutil.copy2(site.path, os.path.join(backup_dir, os.path.basename(site.path)))
+    _touch_now(os.path.join(backup_dir, os.path.basename(site.path)))
     result["archived"] = backup_dir
 
     write_atomic(new_path, new_content)
@@ -3472,6 +3564,9 @@ def main(argv: list[str] | None = None) -> int:
             print("error: %s" % failure.message, file=sys.stderr)
         return failure.code
     except Exception as exc:  # noqa: BLE001 - the last line of defence
+        # A half-applied vhost must never be left behind: nginx -t or the reload can raise
+        # (TimeoutExpired included) after apply_file wrote the file (VERIFY A8).
+        rollback_writes()
         result = {"schema": SCHEMA, "ok": False,
                   "error": {"code": "unexpected", "message": "%s: %s" % (type(exc).__name__, exc)}}
         emit(result, as_json)

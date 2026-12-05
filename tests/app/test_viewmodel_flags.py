@@ -222,8 +222,8 @@ def test_not_covered_is_per_name_and_includes_blocks_with_no_certificate():
     assert chat2["can_issue"] is True, "its own lineage, only this block uses it"
 
 
-def test_can_issue_is_false_for_a_shared_lineage():
-    """The helper refuses to expand a shared lineage, so the button must not be offered."""
+def test_a_block_that_keeps_somebody_elses_lineage_can_be_given_its_own():
+    """VERIFY A7: it cannot be expanded, but a new lineage named after the block is possible."""
     from nginx_console import viewmodel
 
     site = _view([
@@ -237,7 +237,26 @@ def test_can_issue_is_false_for_a_shared_lineage():
     viewmodel._mark_blocks(site, {"api01": [{"name": "api2.planckly.com-0001"}]})
     chat2, captcha = site.managed_blocks
     assert chat2["shared_with"] == ["captcha.planckly.com"]
-    assert chat2["can_issue"] is False and captcha["can_issue"] is False
+    assert chat2["can_issue"] is True, "a lineage of its own can be issued"
+    assert chat2["own_certificate"] is True
+
+
+def test_issue_is_not_offered_when_the_blocks_own_lineage_is_shared():
+    """The lineage is named after this block, so no second lineage can carry that name."""
+    from nginx_console import viewmodel
+
+    site = _view([
+        {"block": "a.planckly.com", "names": ["a.planckly.com"],
+         "cert_name": "a.planckly.com", "has_cert": True,
+         "missing_in_cert": ["a.planckly.com"], "seen_on": ["api01"]},
+        {"block": "b.planckly.com", "names": ["b.planckly.com"],
+         "cert_name": "a.planckly.com", "has_cert": True,
+         "missing_in_cert": [], "seen_on": ["api01"]},
+    ])
+    viewmodel._mark_blocks(site, {"api01": [{"name": "a.planckly.com"}]})
+    a, _b = site.managed_blocks
+    assert a["shared_with"] == ["b.planckly.com"]
+    assert a["can_issue"] is False and a["own_certificate"] is False
 
 def test_the_attention_list_is_the_block_rule_sorted_uncovered_then_expiry():
     """The site page's top table must agree with the block cards, or it is a second opinion."""
@@ -273,10 +292,22 @@ def test_the_attention_list_is_the_block_rule_sorted_uncovered_then_expiry():
 
 
 def test_catch_all_and_localhost_are_not_domains():
-    """`_`, `localhost`, bare IPs and wildcards are server_names, not manageable domains."""
+    """`_`, `localhost` and bare IPs are server_names, not manageable domains.
+
+    A wildcard *is* a domain: it is a real server_name, and a certificate can cover it
+    (VERIFY B: it used to disappear from every table).
+    """
     assert viewmodel.is_domain_name("app.planckly.com") is True
-    for name in ("_", "localhost", "127.0.0.1", "::1", "*.planckly.com", ""):
+    assert viewmodel.is_domain_name("*.planckly.com") is True
+    for name in ("_", "*", "localhost", "127.0.0.1", "::1", ""):
         assert viewmodel.is_domain_name(name) is False, name
+
+
+def test_wildcard_coverage_matches_the_helper():
+    assert viewmodel.covered_by_sans(["*.a.com"], "x.a.com") is True
+    assert viewmodel.covered_by_sans(["*.a.com"], "x.y.a.com") is False
+    assert viewmodel.covered_by_sans(["*.a.com"], "a.com") is False
+    assert viewmodel.covered_by_sans(["a.com"], "a.com") is True
 
 
 def test_the_overview_knows_when_a_site_has_several_certificates():

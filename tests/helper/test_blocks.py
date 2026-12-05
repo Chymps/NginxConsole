@@ -347,7 +347,8 @@ def test_issue_cert_edits_the_certificate_lines_and_not_the_block(env):
     assert all("ssl_certificate" in line for line in changed), "nothing but the certificate moved"
 
 
-def test_issue_cert_refuses_to_expand_a_shared_lineage(env):
+def test_issue_cert_gives_a_block_its_own_lineage_when_it_keeps_somebody_elses(env):
+    """VERIFY A7: a block extracted with --keep-cert is stuck otherwise — it can get its own."""
     shared = """\
 # managed-by: nginx-add-proxy
 # site: shared.planckly.com
@@ -382,13 +383,63 @@ server {
 """
     env.write_site("shared.planckly.com", shared.replace("__LE__", env.le))
     env.add_cert("shared.planckly.com", ["a.planckly.com"])
+    env.register("b.planckly.com")
     before = len(env.calls("certbot"))
 
     result = env.run("issue-cert", "shared.planckly.com", "--block", "b.planckly.com", "--json")
+    assert result.rc == 0, result
+    assert result.json["cert"] == {"mode": "issue", "cert_name": "b.planckly.com",
+                                   "foreign": False}
+    text = open(env.site("shared.planckly.com"), encoding="utf-8").read()
+    b_block = text[text.index("# block: b.planckly.com"):]
+    assert kept_cert(env, "b.planckly.com") in b_block, "the block now uses its own lineage"
+    assert "shared.planckly.com/fullchain.pem" not in b_block
+    assert len(env.calls("certbot")) == before + 1
+    argv = [row["argv"] for row in env.calls("certbot")][-1]
+    assert [argv[i + 1] for i, a in enumerate(argv) if a == "-d"] == ["b.planckly.com"]
+
+
+def test_issue_cert_refuses_when_the_shared_lineage_is_named_after_the_block(env):
+    """No second lineage can carry that name, so this one is a real conflict."""
+    shared = """\
+# managed-by: nginx-add-proxy
+# site: b.planckly.com
+
+# block: b.planckly.com
+# names: b.planckly.com
+# upstream: 127.0.0.1:8002
+# max-body: 10m
+# cert-name: b.planckly.com
+
+server {
+    listen 443 ssl;
+    server_name b.planckly.com;
+    ssl_certificate     __LE__/live/b.planckly.com/fullchain.pem;
+    ssl_certificate_key __LE__/live/b.planckly.com/privkey.pem;
+    location / { proxy_pass http://127.0.0.1:8002; }
+}
+
+# block: c.planckly.com
+# names: c.planckly.com
+# upstream: 127.0.0.1:8003
+# max-body: 10m
+# cert-name: b.planckly.com
+
+server {
+    listen 443 ssl;
+    server_name c.planckly.com;
+    ssl_certificate     __LE__/live/b.planckly.com/fullchain.pem;
+    ssl_certificate_key __LE__/live/b.planckly.com/privkey.pem;
+    location / { proxy_pass http://127.0.0.1:8003; }
+}
+"""
+    env.write_site("b.planckly.com", shared.replace("__LE__", env.le))
+    env.add_cert("b.planckly.com", ["somewhere-else.planckly.com"])
+    before = len(env.calls("certbot"))
+    result = env.run("issue-cert", "b.planckly.com", "--block", "b.planckly.com", "--json")
     assert result.rc != 0, result
     assert result.json["error"]["code"] == "cert_not_owned"
-    assert "re-issue" in result.json["error"]["message"]
-    assert len(env.calls("certbot")) == before, "a shared lineage must not be touched"
+    assert len(env.calls("certbot")) == before
 
 
 def test_issue_cert_repoints_a_block_to_a_lineage_that_covers_it(env):
@@ -561,3 +612,43 @@ def test_remove_names_refuses_a_name_the_block_does_not_have(env):
                      "--block", "app.planckly.com", "--json")
     assert result.rc != 0, result
     assert result.json["error"]["code"] == "not_on_block"
+
+
+def test_archives_does_not_claim_another_sites_files(env):
+    """VERIFY A5: `app` must not list `disabled-...-my-app`."""
+    env.write_site("app.planckly.com", env.managed_text("app.planckly.com"))
+    os.makedirs(env.archive, exist_ok=True)
+    stem = "20261205120000"
+    open(os.path.join(env.archive, "disabled-%s-my-app.planckly.com" % stem), "w").close()
+    open(os.path.join(env.archive, "pre-%s-app.planckly.com" % stem), "w").close()
+    rows = env.run("archives", "app.planckly.com", "--json").json["archives"]
+    files = [row["file"] for row in rows]
+    assert "pre-%s-app.planckly.com" % stem in files
+    assert "disabled-%s-my-app.planckly.com" % stem not in files
+
+
+def test_every_change_leaves_a_pre_archive(env):
+    """VERIFY A6: edit-block/remove-names/issue-cert/restore all leave an undo point."""
+    import hashlib
+
+    make_site(env, names=("app.planckly.com", "www.app.planckly.com"))
+    before = open(env.site("app.planckly.com"), "rb").read()
+    digest = hashlib.sha256(before).hexdigest()
+    result = env.run("edit-block", "app.planckly.com", "--block", "app.planckly.com",
+                     "--host", "127.0.0.1", "--port", "9091", "--max-body", "128m", "--json")
+    assert result.rc == 0, result
+    rows = env.run("archives", "app.planckly.com", "--json").json["archives"]
+    pre = [row for row in rows if row["file"].startswith("pre-")]
+    assert pre, "no pre-change archive after edit-block"
+    assert pre[0]["sha256"] == digest, "the undo point must be the file as it was"
+
+
+def test_archives_are_pruned_to_the_newest_twenty(env):
+    """VERIFY B: no retention used to mean the archive grew forever."""
+    make_site(env)
+    for port in range(9100, 9126):
+        env.run("edit-block", "app.planckly.com", "--block", "app.planckly.com",
+                "--host", "127.0.0.1", "--port", str(port), "--max-body", "64m", "--json")
+    rows = env.run("archives", "app.planckly.com", "--json").json["archives"]
+    pre = [row for row in rows if row["file"].startswith("pre-")]
+    assert len(pre) == 20, "expected the newest twenty pre-change copies, got %d" % len(pre)

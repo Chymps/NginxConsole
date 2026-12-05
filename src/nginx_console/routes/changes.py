@@ -690,13 +690,11 @@ async def change_register(request: Request, group: str):
         raise HTTPException(status_code=404, detail="no such change group")
     change = ChangeRequest.from_args(rows[0]["args"])
     hosts = [row["host"] for row in rows]
-    if config.host_id not in hosts:
-        # The load balancer may send this click anywhere; the helper and the acme-dns call are
-        # local to a host, so it must be one of the hosts the change was made for.
-        raise HTTPException(
-            status_code=409,
-            detail="this change does not include %s — open it on %s"
-                   % (config.host_id, ", ".join(sorted(set(hosts))) or "a host in the change"))
+    # The click can land on any console behind the LB, including one that is not part of the
+    # change. That is fine: the registration is done here, the credentials are sealed in the
+    # shared database, and an `adopt` job is queued for every *other* host in the change — which
+    # is all of them when this host is outside it (VERIFY A9). Refusing would leave a user behind
+    # one LB address with no way to finish.
     names = _unregistered(rows)
     if not names:
         raise HTTPException(status_code=409,

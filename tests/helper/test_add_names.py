@@ -80,7 +80,7 @@ def test_a_lineage_named_differently_from_the_site_is_not_expanded(env):
     result = env.run("add-names", "site.planckly.com", "new.planckly.com", "--json")
     assert result.rc == 6, result
     assert result.json["error"]["code"] == "cert_not_owned"
-    assert "CLI" in result.json["error"]["message"]
+    assert "Issue Certificate" in result.json["error"]["message"]
 
 
 def test_nothing_to_add(env):

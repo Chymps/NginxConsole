@@ -1239,3 +1239,31 @@ The first batch of `REVIEW-2026-12-05.md`, in its severity order.
   the Docker API. Verified green; `docker exec cat` on both hosts shows the added name, and
   `python3` is 3.10.12 with `/opt/nginx-console/vendor` present.
 - `dev/check_fast.py` is ruff + `tests/app` + `tests/helper -x`, the per-change loop in one command.
+## VERIFY fixes: the archive, redirect and host gaps (2026-12-05)
+
+The second-pass verification (`VERIFY-2026-12-05.md`) found A5–A9 and a list of smaller
+inconsistencies. All of them are fixed:
+
+- **Archive ownership is exact.** A flat archive is `<reason>-<stamp>-<owner>` and the *whole*
+  trailing name must equal the site's file, so `app` cannot claim `disabled-…-my-app` (A5).
+- **Every write leaves an undo point.** `apply_file` saves a `pre-<stamp>-<file>` copy before it
+  replaces anything, so edit-block, remove-names, issue-cert and restore are as restorable as
+  add-names and disable. Archive times are the time it was archived (not the source's mtime), and
+  flat archives are pruned to the newest 20 per file (A6, retention).
+- **A block that keeps a shared lineage can get its own.** `issue-cert` issues a new lineage named
+  after the block when the shared one is not; the card says "Give It Its Own Certificate". Only a
+  lineage that is itself named after the block is still refused (A7).
+- **An unexpected exception rolls the written vhost back**, so a hung `nginx -t` cannot leave an
+  untested file behind (A8).
+- **Register works from any console.** A click that lands on a host outside the change registers
+  here, seals the credentials in the shared database and queues an adopt job for every host in the
+  change (A9).
+- Section B: `_` no longer appears on the site card; Move To Its Own File is hidden for a file that
+  already holds one block; the review page says Update for edit/remove; a restore is named by its
+  version; the global error log is labelled "(all sites)"; nav loads for POST error pages too; the
+  run breadcrumb is "Overview / Preview / run"; wildcards are back in the tables and coverage uses
+  the helper's `covers()` rule; a disabled site warns when another file still answers its names on
+  port 80.
+
+Evidence: `pytest -n auto` 439 passed, 1 skipped; `ruff` clean; `dev/smoke.py` green; the rig was
+rebuilt and `twins.py` green, `http://<name>` → 301 on both hosts, `nginx -t` successful on both.

@@ -11,6 +11,11 @@
     {% for item in site.flags %}{{ flag(item) }}{% endfor %}
   </h1>
   <p class="sub mono">{{ site.file }}{% if site.on_both_hosts %} · on {{ site.hosts|join(' and ') }}{% endif %}</p>
+  {% if site.disabled and site.port80_elsewhere %}
+  <p class="warn small">Disabled, but port 80 for these names is still answered by
+    <span class="mono">{{ site.port80_elsewhere|join(', ') }}</span> — its redirect block lives there.
+    That is harmless for TLS, but the names are not fully off until that block is changed too.</p>
+  {% endif %}
   {% if site.managed %}
   <div class="row">
     {% if site.disabled %}
@@ -194,9 +199,13 @@
           <span class="muted small">the certificate is not missing — it just does not list every name below</span>
         </p>
         {% if site.managed and not site.disabled %}
-          {% if not block.can_issue %}
+          {% if block.own_certificate %}
+          <p><a class="button primary" href="/sites/{{ site.key }}?issue={{ block.block|urlencode }}"
+                data-dialog="issue-{{ block.block|replace('.', '-') }}"
+                title="Issue a new certificate named after {{ block.block }} that covers every name here. The shared certificate {{ block.cert_name }} is left alone for the blocks that use it.">{{ ico('shield') }}Give It Its Own Certificate</a></p>
+          {% elif not block.can_issue %}
           <p><span class="button primary disabled" aria-disabled="true"
-                   title="This certificate is shared with {{ block.shared_with|join(', ') }} — expanding it would re-issue for their names too. Give this block its own certificate first (move it to its own file).">{{ ico('shield') }}Expand Certificate</span></p>
+                   title="This certificate is shared with {{ block.shared_with|join(', ') }} — expanding it would re-issue for their names too, and it is named after this block so a second lineage with that name cannot be issued.">{{ ico('shield') }}Expand Certificate</span></p>
           {% else %}
           <p><a class="button primary" href="/sites/{{ site.key }}?issue={{ block.block|urlencode }}"
                 data-dialog="issue-{{ block.block|replace('.', '-') }}"
@@ -243,7 +252,7 @@
       {% else %}
       <span class="muted small">hand-written file — add names with the CLI</span>
       {% endif %}
-      {% if not site.disabled %}
+      {% if not site.disabled and (not site.managed or site.managed_blocks|length > 1) %}
       <a class="button ghost" href="/sites/{{ site.key }}?extract={{ block.block|urlencode }}"
          data-dialog="extract-{{ loop.index }}"
          title="Copy this block, byte for byte, into a managed file of its own and remove it from here. The new site gets its own certificate when it can.">{{ ico('arrow') }}Move To Its Own File</a>
@@ -545,9 +554,14 @@
     </summary>
     <pre class="file">{{ site.file_text(host) }}</pre>
     {% set tail = site.error_tail_by_host.get(host) or [] %}
+    {% set errlog = site.error_log_by_host.get(host) or '/var/log/nginx/error.log' %}
     <details class="fileview">
       <summary><b>Recent errors</b>
-        <span class="mono small">{{ site.error_log_by_host.get(host) or '/var/log/nginx/error.log' }}</span>
+        {% if errlog == '/var/log/nginx/error.log' %}
+        <span class="muted small">nginx error log (all sites)</span>
+        {% else %}
+        <span class="mono small">{{ errlog }}</span>
+        {% endif %}
         <span class="muted small">{{ tail|length }} line{{ '' if tail|length == 1 else 's' }}</span>
       </summary>
       {% if tail %}

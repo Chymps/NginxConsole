@@ -125,10 +125,10 @@ def create_app(config: Config) -> FastAPI:
         request.state.tz_mode = principal.tz_mode if principal else "local"
         request.state.nav_sites = []
         request.state.nav_counts = {}
-        # The sidebar only needs site keys, not the whole board: the old full `viewmodel.load`
-        # here ran for every POST and for the once-a-second SSE poll, reading every snapshot's raw
-        # vhost (up to 64 KB per site) each time.
-        wants_nav = (principal is not None and request.method == "GET"
+        # The sidebar needs site keys on every rendered page, including the error page a POST comes
+        # back with (a 409/422 used to say "All sites · 0 sites"), but never for the static files or
+        # the SSE poll.
+        wants_nav = (principal is not None
                      and not request.url.path.startswith("/static")
                      and not request.url.path.endswith("/stream"))
         if wants_nav:

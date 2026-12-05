@@ -81,8 +81,7 @@
         {% if seg and seg[0] in top %}
           <span class="sep">/</span>
           {% set label, href = top[seg[0]] %}
-          {% if href %}<a href="{{ href }}">{{ label }}</a>{% else %}<span>{{ crumbs_here or label }}</span>{% endif %}
-          {% if seg|length > 1 %}
+          {% if href %}<a href="{{ href }}">{{ label }}</a>{% else %}<span>{{ label }}</span>{% endif %}          {% if seg|length > 1 %}
             <span class="sep">/</span><span>{{ crumbs_here or seg[1] }}</span>
           {% endif %}
         {% elif seg %}

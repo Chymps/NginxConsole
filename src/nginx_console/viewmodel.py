@@ -70,6 +70,7 @@ class SiteView:
     managed_blocks: list[dict] = field(default_factory=list)
     legacy_suffix: bool = False
     cert_labels: list[str] = field(default_factory=list)
+    domain_names: list[str] = field(default_factory=list)
     rename_to: str = ""
     raw_by_host: dict[str, str] = field(default_factory=dict)
     size_by_host: dict[str, int] = field(default_factory=dict)
@@ -82,6 +83,8 @@ class SiteView:
     error_tail_by_host: dict[str, list[str]] = field(default_factory=dict)
     missing_hosts: list[str] = field(default_factory=list)
     flags: list[str] = field(default_factory=list)
+    # Other files whose port-80 block still answers this (disabled) site's names.
+    port80_elsewhere: list[str] = field(default_factory=list)
 
     @property
     def enabled(self) -> bool:
@@ -184,19 +187,31 @@ class DomainRow:
 
 
 def is_domain_name(name: str) -> bool:
-    """Whether a server_name is a domain a person manages.
+    """Whether a server_name is a name a person manages.
 
-    `_` (the catch-all), `localhost`, bare IPs and wildcard names are server_names, not domains:
-    nothing can be issued for them, and the console used to show them as rows with an "Issue
-    certificate" form (REVIEW §6).
+    `_` (the catch-all), `localhost` and bare IPs are not domains: nothing can be issued for them,
+    and the console used to show them as rows with an "Issue certificate" form (REVIEW §6).
+    A wildcard *is* shown — it is a real `server_name`, and a certificate can cover it — it is the
+    issue action that refuses it (VERIFY B: it used to vanish from every table).
     """
-    if not name or name in ("_", "localhost") or name.startswith("*."):
+    if not name or name in ("_", "localhost") or name == "*":
         return False
+    bare = name[2:] if name.startswith("*.") else name
     try:
-        ipaddress.ip_address(name)
+        ipaddress.ip_address(bare)
         return False
     except ValueError:
         return True
+
+
+def covered_by_sans(sans: list[str], name: str) -> bool:
+    """The helper's `covers()` rule: an exact SAN, or `*.a.com` for exactly one extra label."""
+    for san in sans:
+        if san == name:
+            return True
+        if san.startswith("*.") and name.count(".") == san.count(".") and name.endswith(san[1:]):
+            return True
+    return False
 
 
 @dataclass
@@ -357,6 +372,9 @@ def build(snapshots: dict[str, dict], config: Config, cards: list[dict],
                     if name not in seen:
                         seen.append(name)
         site.names = seen
+        # `_`, `localhost` and IPs are server_names, not domains: the overview card should not
+        # show a catch-all as a chip (VERIFY B).
+        site.domain_names = [name for name in seen if is_domain_name(name)]
         if not site.upstream or not site.cert_name:
             for host in site.hosts:
                 for block in site.blocks.get(host, []):
@@ -434,6 +452,20 @@ def build(snapshots: dict[str, dict], config: Config, cards: list[dict],
         drift = site.drift_hosts
         if drift:
             alerts.append("%s differs between %s" % (site.label, " and ".join(drift)))
+        if site.disabled:
+            # Disabling removes this file's sites-enabled entry, but a port-80 redirect for the
+            # same names can live in another file (chat2's is in `planckly`). Say where, rather
+            # than let the site look fully off (VERIFY B).
+            names = set(site.names)
+            elsewhere: list[str] = []
+            for other in ordered:
+                if other is site:
+                    continue
+                for block in other.managed_blocks:
+                    if block.get("has_cert") is False and names & set(block.get("names") or []):
+                        elsewhere.append(other.file)
+                        break
+            site.port80_elsewhere = sorted(set(elsewhere))
 
     domains = _domains(ordered, certs)
     counts = {
@@ -471,9 +503,13 @@ def _site_flags(site: SiteView) -> list[str]:
 
 
 def _covering_lineage(certs: list[dict], name: str) -> str | None:
-    """The lineage whose SANs contain this name, if any — not just the block's own cert."""
+    """The lineage whose SANs cover this name, if any — not just the block's own cert.
+
+    Wildcard-aware, with the same rule as the helper, so the page and the tool cannot disagree
+    about whether `*.a.com` covers `x.a.com` (VERIFY B).
+    """
     for cert in certs:
-        if name in (cert.get("names") or []):
+        if covered_by_sans(cert.get("names") or [], name):
             return str(cert.get("name") or "")
     return None
 
@@ -598,7 +634,7 @@ def _mark_shared_coverage(site: SiteView, certs: dict[str, list[dict]]) -> None:
             for cert in certs.get(host, []):
                 if cert.get("name") == own or cert.get("name") in others:
                     continue
-                if any(name in (cert.get("names") or []) for name in names):
+                if any(covered_by_sans(cert.get("names") or [], name) for name in names):
                     others.append(cert["name"])
         block["also_covered_by"] = others
 
@@ -614,7 +650,7 @@ def _missing_from_certs(block: dict, certs: dict[str, list[dict]], site: SiteVie
     for name in block.get("names") or []:
         for host in (block.get("seen_on") or site.hosts):
             row = next((item for item in certs.get(host, []) if item.get("name") == cert), None)
-            if row is None or name not in (row.get("names") or []):
+            if row is None or not covered_by_sans(row.get("names") or [], name):
                 missing.append(name)
                 break
     return missing
@@ -646,8 +682,12 @@ def _mark_blocks(site: SiteView, certs: dict[str, list[dict]]) -> None:
         others = [name for name in by_cert.get(cert, []) if name != block["block"]]
         block["shared_with"] = sorted(set(others))
         # Whether the console may offer "Issue"/"Expand" here: the helper can only edit the
-        # certificate lines of a block that has them, and it refuses to expand a shared lineage.
-        block["can_issue"] = bool(cert) and not block["shared_with"]
+        # certificate lines of a block that has them. A shared lineage cannot be expanded, but a
+        # block that keeps one can be given a lineage of its own (named after the block) — so the
+        # button is offered unless the block's own lineage is the shared one (VERIFY A7).
+        block["can_issue"] = bool(cert) and (not block["shared_with"] or cert != block["block"])
+        block["own_certificate"] = bool(cert) and bool(block["shared_with"]) \
+            and cert != block["block"]
         exists = True
         if cert:
             for host in block.get("seen_on") or site.hosts:

@@ -184,7 +184,7 @@ def _vhost(result: dict, request: ChangeRequest) -> dict:
     vhost = result.get("vhost") or {}
     path = vhost.get("path") or ""
     diff = vhost.get("diff") or ""
-    action = vhost.get("action") or "create"
+    action = vhost.get("action") or ("create" if request.action == "add" else "update")
     summary = vhost.get("summary") or "%s %s" % (
         "Create" if action == "create" else "Update", path)
     return _step("vhost", state="done" if result else "pending",

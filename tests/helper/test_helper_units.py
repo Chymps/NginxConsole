@@ -83,3 +83,28 @@ def test_managed_means_the_header_says_so_and_only_then(tmp_path):
     assert site("server {\n    listen 443 ssl;\n}\n"
                 "# managed-by: nginx-add-proxy in a body comment\n").managed is False
     assert site("server {\n    # managed-by: nginx-add-proxy\n}\n").managed is False
+
+
+def test_an_unexpected_exception_rolls_back_the_write(tmp_path, monkeypatch):
+    """VERIFY A8: the catch-all must not leave a written, untested vhost behind."""
+    helper = load()
+    nginx = tmp_path / "nginx"
+    (nginx / "sites-available").mkdir(parents=True)
+    vhost = nginx / "sites-available" / "app.planckly.com"
+    vhost.write_text("old\n", encoding="utf-8")
+    monkeypatch.setenv("NAP_NGINX_DIR", str(nginx))
+    monkeypatch.setenv("NAP_LE_DIR", str(tmp_path / "le"))
+    monkeypatch.setenv("NAP_ARCHIVE_DIR", str(tmp_path / "archive"))
+    monkeypatch.setenv("NAP_LOCK_FILE", str(tmp_path / "run" / "lock"))
+    (tmp_path / "le").mkdir()
+    (tmp_path / "archive").mkdir()
+    (tmp_path / "run").mkdir()
+
+    def boom(ctx, args, log):
+        helper.write_atomic(str(vhost), "new\n")
+        raise RuntimeError("nginx -t hung")
+
+    monkeypatch.setattr(helper, "action_add", boom)
+    rc = helper.main(["add", "app.planckly.com", "8080", "--json"])
+    assert rc == helper.EXIT_UNEXPECTED
+    assert vhost.read_text(encoding="utf-8") == "old\n", "the half-applied file must be restored"

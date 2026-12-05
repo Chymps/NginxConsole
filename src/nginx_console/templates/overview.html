@@ -42,8 +42,8 @@
     <section class="blockpart">
       <h3>Domains</h3>
       <div class="domains">
-        {% for name in site.names %}<span class="chip">{{ name }}</span>{% endfor %}
-        {% if not site.names %}<span class="muted small">no server_name</span>{% endif %}
+        {% for name in site.domain_names %}<span class="chip">{{ name }}</span>{% endfor %}
+        {% if not site.domain_names %}<span class="muted small">no domain names</span>{% endif %}
       </div>
     </section>
     <section class="blockpart">
