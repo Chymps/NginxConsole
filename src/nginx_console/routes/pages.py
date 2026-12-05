@@ -29,14 +29,19 @@ async def certs(request: Request):
     config: Config = request.app.state.config
     snapshots = await inventory.load_snapshots(request.app)
     rows = []
+    renewals = []
     for host in config.hosts:
         snap = snapshots.get(host)
         if not snap:
+            renewals.append({"host": host, "snap": None, "renewal": {}})
             continue
+        renewals.append({"host": host, "snap": snap,
+                         "renewal": (snap["data"] or {}).get("renewal") or {},
+                         "stale": inventory.stale(snap, config)})
         for cert in (snap["data"] or {}).get("certs", []):
             rows.append({"host": host, "cert": cert, "flags": inventory.cert_flags(cert),
                          "stale": inventory.stale(snap, config)})
-    return _render(request, "certs.html", {"rows": rows,
+    return _render(request, "certs.html", {"rows": rows, "renewals": renewals,
                                            "hosts": [h for h in config.hosts]})
 
 

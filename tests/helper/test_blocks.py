@@ -525,3 +525,39 @@ def test_edit_block_refuses_a_no_op(env):
                      "--host", "127.0.0.1", "--port", "8080", "--max-body", "64m", "--json")
     assert result.rc != 0, result
     assert result.json["error"]["code"] == "nothing_to_change"
+
+def test_remove_names_rewrites_the_name_lines_and_leaves_the_certificate(env):
+    make_site(env, names=("app.planckly.com", "www.app.planckly.com"))
+    certbot_before = len(env.calls("certbot"))
+    result = env.run("remove-names", "app.planckly.com", "www.app.planckly.com",
+                     "--block", "app.planckly.com", "--json")
+    assert result.rc == 0, result
+    after = open(env.site("app.planckly.com"), encoding="utf-8").read()
+    assert "server_name app.planckly.com;" in after
+    assert "www.app.planckly.com" not in after
+    assert after.count("server_name app.planckly.com;") == 2, \
+        "the TLS block and its port-80 redirect both lose the name"
+    assert "# names: app.planckly.com" in after
+    assert len(env.calls("certbot")) == certbot_before, \
+        "removing a name must not re-issue anything"
+    assert result.json["names"] == {"before": ["app.planckly.com", "www.app.planckly.com"],
+                                    "after": ["app.planckly.com"],
+                                    "removed": ["www.app.planckly.com"]}
+
+
+def test_remove_names_refuses_the_primary_name(env):
+    make_site(env, names=("app.planckly.com", "www.app.planckly.com"))
+    certbot_before = len(env.calls("certbot"))
+    result = env.run("remove-names", "app.planckly.com", "app.planckly.com",
+                     "--block", "app.planckly.com", "--json")
+    assert result.rc != 0, result
+    assert result.json["error"]["code"] == "primary_name"
+    assert len(env.calls("certbot")) == certbot_before
+
+
+def test_remove_names_refuses_a_name_the_block_does_not_have(env):
+    make_site(env)
+    result = env.run("remove-names", "app.planckly.com", "other.planckly.com",
+                     "--block", "app.planckly.com", "--json")
+    assert result.rc != 0, result
+    assert result.json["error"]["code"] == "not_on_block"

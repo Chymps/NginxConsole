@@ -74,8 +74,30 @@ class SiteView:
     raw_by_host: dict[str, str] = field(default_factory=dict)
     size_by_host: dict[str, int] = field(default_factory=dict)
     truncated_by_host: dict[str, bool] = field(default_factory=dict)
+    # A disabled site is out of sites-enabled but still in sites-available: one fact per host.
+    enabled_by_host: dict[str, bool] = field(default_factory=dict)
+    # Archived versions of this vhost, per host, newest first (the helper's archive listing).
+    archives_by_host: dict[str, list[dict]] = field(default_factory=dict)
+    error_log_by_host: dict[str, str] = field(default_factory=dict)
+    error_tail_by_host: dict[str, list[str]] = field(default_factory=dict)
     missing_hosts: list[str] = field(default_factory=list)
     flags: list[str] = field(default_factory=list)
+
+    @property
+    def enabled(self) -> bool:
+        """True unless the site is disabled on every host that reported it."""
+        return any(self.enabled_by_host.values()) if self.enabled_by_host else True
+
+    @property
+    def disabled(self) -> bool:
+        return bool(self.enabled_by_host) and not self.enabled
+
+    def enabled_on(self, host: str) -> bool:
+        return self.enabled_by_host.get(host, True)
+
+    @property
+    def disabled_on(self) -> list[str]:
+        return [host for host in self.hosts if not self.enabled_on(host)]
 
     @property
     def domains(self) -> list[str]:
@@ -202,6 +224,10 @@ def build(snapshots: dict[str, dict], config: Config, cards: list[dict],
                 site.raw_by_host[host] = row["raw"]
                 site.size_by_host[host] = int(row.get("raw_bytes") or 0)
                 site.truncated_by_host[host] = bool(row.get("raw_truncated"))
+            site.enabled_by_host[host] = bool(row.get("enabled", True))
+            site.archives_by_host[host] = list(row.get("archives") or [])
+            site.error_log_by_host[host] = row.get("error_log") or ""
+            site.error_tail_by_host[host] = list(row.get("error_tail") or [])
             site.blocks[host] = [
                 Block(host=host, listen=" ".join(server.get("listen") or []) or "?",
                       names=list(server.get("names") or []),

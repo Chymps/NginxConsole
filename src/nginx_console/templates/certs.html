@@ -3,6 +3,37 @@
 {% block title %}certificates · nginx-console{% endblock %}
 {% block content %}
 <h1>Certificates</h1>
+
+<section class="panel">
+  <div class="panel-head"><h2>Renewal</h2>
+    <span class="muted small">the certbot timer and the last log write, per host — read-only</span></div>
+  <table class="tight">
+    <tr><th>host</th><th>certbot.timer</th><th>next run</th><th>last letsencrypt.log write</th><th></th></tr>
+    {% for row in renewals %}
+    <tr>
+      <td>{{ row.host }}</td>
+      {% if not row.snap %}
+      <td colspan="4" class="muted">no inventory from this host yet</td>
+      {% else %}
+      {% set active = row.renewal.get('timer_active') %}
+      <td>
+        {% if active is none %}<span class="muted">unknown</span>
+        {% elif active %}<span class="ok">active</span>
+        {% else %}<span class="bad">inactive</span>{% endif %}
+      </td>
+      <td class="mono">{{ row.renewal.get('timer_next') or '—' }}</td>
+      <td class="mono">{{ row.renewal.get('last_log_mtime') or '—' }}</td>
+      <td>
+        {% if active is not none and not active %}
+        {{ pill('timer not active', 'warn') }}
+        {% endif %}
+      </td>
+      {% endif %}
+    </tr>
+    {% endfor %}
+  </table>
+</section>
+
 <table>
   <tr><th>host</th><th>lineage</th><th>names</th><th>expires</th><th>days</th><th>used by</th><th>flags</th></tr>
   {% for row in rows %}

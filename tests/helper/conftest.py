@@ -216,6 +216,8 @@ class Env:
                    "reload_fail": "NAP_STUB_RELOAD_FAIL"}.get(name)
             if key:
                 env[key] = path
+        if "certbot_timer_inactive" in self.markers:
+            env["NAP_STUB_TIMER_INACTIVE"] = "1"
         if "certbot_fail" in self.markers:
             env["NAP_STUB_CERTBOT_FAIL"] = "1"
         env.update(getattr(self, "extra_env", {}))

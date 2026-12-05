@@ -173,6 +173,94 @@ def test_a_handwritten_block_is_named_after_its_own_server_name(env):
     blocks = site["managed_info"]["blocks"]
     assert [b["block"] for b in blocks] == ["chat2.planckly.com"], blocks
 
+# ---------------------------------------------------------- disabled sites, renewal, error tail
+
+def test_a_disabled_site_is_still_reported(env):
+    """`disable` unlinks the site; the inventory must keep showing it with enabled: false."""
+    assert env.run("disable", "old.planckly.com", "--json").rc == 0
+    site = sites_by_file(env)["old.planckly.com"]
+    assert site["enabled"] is False
+    assert site["managed"] is True
+    assert site["managed_info"]["site"] == "old.planckly.com"
+
+    assert env.run("enable", "old.planckly.com", "--json").rc == 0
+    assert sites_by_file(env)["old.planckly.com"]["enabled"] is True
+
+
+def test_renewal_timer_and_last_log_time(env):
+    renewal = env.run("inventory", "--json").json["renewal"]
+    assert renewal["timer_active"] is True
+    assert renewal["timer_next"] == "Sun 2026-12-06 03:10:00 UTC"
+    assert renewal["last_log_mtime"] is None, "no log file on this fake host"
+
+    log = os.path.join(env.root, "letsencrypt.log")
+    with open(log, "w", encoding="utf-8") as handle:
+        handle.write("this content is never read\n")
+    os.utime(log, (1_700_000_000, 1_700_000_000))
+    env.extra_env = {"NAP_LE_LOG": log}
+    renewal = env.run("inventory", "--json").json["renewal"]
+    assert renewal["last_log_mtime"] == "2023-11-14T22:13:20Z"
+
+
+def test_renewal_returns_nulls_when_the_timer_is_not_active(env):
+    env.marker("certbot_timer_inactive")
+    renewal = env.run("inventory", "--json").json["renewal"]
+    assert renewal["timer_active"] is False
+    assert renewal["timer_next"] is None
+    assert renewal["last_log_mtime"] is None
+
+
+def test_recent_error_tail_reads_the_block_s_error_log(env):
+    log = os.path.join(env.root, "nginx-error.log")
+    lines = ["error line %02d" % number for number in range(1, 31)]
+    with open(log, "w", encoding="utf-8", newline="\n") as handle:
+        handle.write("\n".join(lines) + "\n")
+    text = env.managed_text("tail.planckly.com").replace(
+        "    location / {", '    error_log "%s";\n\n    location / {' % log)
+    env.write_site("tail.planckly.com", text)
+
+    site = sites_by_file(env)["tail.planckly.com"]
+    assert site["error_log"] == log
+    assert site["error_tail"] == lines[-20:]
+
+
+def test_the_error_tail_is_capped_by_bytes(env):
+    log = os.path.join(env.root, "nginx-error.log")
+    lines = [("line-%02d " % number) + "x" * 990 for number in range(1, 31)]
+    with open(log, "w", encoding="utf-8", newline="\n") as handle:
+        handle.write("\n".join(lines) + "\n")
+    text = env.managed_text("tail.planckly.com").replace(
+        "    location / {", '    error_log "%s";\n\n    location / {' % log)
+    env.write_site("tail.planckly.com", text)
+
+    tail = sites_by_file(env)["tail.planckly.com"]["error_tail"]
+    assert tail and len(tail) <= 20
+    assert len("\n".join(tail).encode("utf-8")) <= 8 * 1024
+    assert tail[-1] == lines[-1]
+
+
+def test_a_missing_error_log_is_an_empty_tail(env):
+    text = env.managed_text("nol.planckly.com").replace(
+        "    location / {", "    error_log /nonexistent/nginx-error.log;\n\n    location / {")
+    env.write_site("nol.planckly.com", text)
+    site = sites_by_file(env)["nol.planckly.com"]
+    assert site["error_log"] == "/nonexistent/nginx-error.log"
+    assert site["error_tail"] == []
+
+
+def test_the_error_log_falls_back_to_http_level(env):
+    log = os.path.join(env.root, "http-error.log")
+    env.write_site("http.planckly.com", '''\
+error_log "%s";
+server {
+    listen 443 ssl;
+    server_name http.planckly.com;
+    location / { proxy_pass http://127.0.0.1:8080; }
+}
+''' % log)
+    assert sites_by_file(env)["http.planckly.com"]["error_log"] == log
+
+
 def test_the_block_list_flags_what_the_simple_proxy_cannot_express(env):
     """The console shows this on the block card: re-rendering such a block would lose its body."""
     env.add_cert("rich.planckly.com", ["rich.planckly.com"])

@@ -51,6 +51,7 @@
   {% if change.port %}<input type="hidden" name="port" value="{{ change.port }}">{% endif %}
   {% if change.max_body %}<input type="hidden" name="max_body" value="{{ change.max_body }}">{% endif %}
   {% if change.block %}<input type="hidden" name="block" value="{{ change.block }}">{% endif %}
+  {% if change.archive %}<input type="hidden" name="archive" value="{{ change.archive }}">{% endif %}
   {% if change.keep_cert %}<input type="hidden" name="keep_cert" value="1">{% endif %}
   {% if hosts|length > 1 %}
   <fieldset>

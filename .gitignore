@@ -30,3 +30,4 @@ dev/config.json
 
 # the local dev server's own log (dev/devserver.py)
 dev-server*.log
+dev-*.log

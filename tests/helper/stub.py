@@ -91,6 +91,26 @@ def systemctl(argv):
     if argv[:2] == ["is-active", "nginx"]:
         print("active")
         return 0
+    if argv[:2] == ["is-active", "certbot.timer"]:
+        if os.environ.get("NAP_STUB_TIMER_INACTIVE"):
+            print("inactive")
+            return 3
+        print("active")
+        return 0
+    if argv[:1] == ["list-timers"] and "certbot.timer" in argv:
+        if os.environ.get("NAP_STUB_TIMER_INACTIVE"):
+            print("0 timers listed.")
+            return 0
+        print("NEXT                         LEFT      LAST                         "
+              "PASSED  UNIT           ACTIVATES")
+        print("Sun 2026-12-06 03:10:00 UTC  7h left   Sat 2026-12-05 03:10:00 UTC  "
+              "17h ago certbot.timer  certbot.service")
+        return 0
+    if argv[:1] == ["show"] and "certbot.timer" in argv:
+        # A timer that is not scheduled reports zero, which the helper reads as "unknown".
+        print("NextElapseUSecMonotonic=0" if os.environ.get("NAP_STUB_TIMER_INACTIVE")
+              else "NextElapseUSecMonotonic=86400000000")
+        return 0
     if argv[:2] == ["reload", "nginx"]:
         marker = os.environ.get("NAP_STUB_RELOAD_FAIL")
         if marker and os.path.exists(marker):

@@ -13,17 +13,18 @@ alone).
 - Phases 0–5 are implemented: helper, console, queue and change flow, users/audit, packaging and
   runbook.
 - Phase 6 (the hosts) is **not started**. Nothing has been run against api01 or api02.
-- Local: `dev/devserver.py` and `dev/smoke.py` green; `pytest -n auto` green (327 tests, 1 skipped
-  without `E2E=1`, on 2026-12-05); `ruff check .` clean. The two-host rig needs re-running: the review
-  saw `twins.py` stop on a stale assertion (§8), and it is the first thing to fix there.
+- Local: `dev/devserver.py` and `dev/smoke.py` green; `pytest -n auto` green (418 passed, 1 skipped
+  without `E2E=1`, on 2026-12-05); `ruff check .` clean. The two-host rig is green as well:
+  `dev/hosts/twins.py` passes on Ubuntu 22.04 / Python 3.10 from the real `deploy/bundle.sh` tarball,
+  and `docker exec cat` on both hosts shows the name the walkthrough added.
 - Phase 5 was exercised in a throwaway Ubuntu 22.04 container, not on a host. Covered by
   `tests/deploy/`: units, sudoers, `install.sh`, `bundle.sh`, the backup job, the admin wrapper and
   the README↔install path set. Still unproved on a real machine: a unit starting under systemd,
   `migrate` against the real Postgres, the helper's `sudo -n` path, and the service behind nginx.
   Those are phase 6's first four steps.
-- The console can *add* and *restructure* — site, server block, names, certificate, lift, extract.
-  It cannot yet edit an upstream or max body, remove a name, disable a site or restore an archive;
-  that gap is §7 of the review.
+- The console can *add*, *restructure* and *manage* — site, server block, names (including removing
+  them), certificate, lift, extract, edit an upstream, disable/enable a site, restore an archived
+  vhost, see the certbot timer and recent error lines. §7 of the review is covered.
 
 ## How to run it locally
 
@@ -98,13 +99,14 @@ Development environment only:
 
 Packaging (also recorded in DESIGN.md §4/§8):
 
-7. **Eight sudoers verbs, not the six §4 lists.** `deploy/sudoers` allows `add`, `add-block`,
-   `add-names`, `issue-cert`, `extract-block`, `lift-shared`, `register` and `inventory --json`.
-   `tests/deploy/test_sudoers.py` replays the argv `helper_argv()` produces for every action (plus the
-   read path) and asserts the pattern set is *exactly* those eight, so the file cannot drift from the
-   code and the console cannot grow a verb the host will refuse. `prepare`, `remove`, `list` and a
-   bare `test` stay off the list: they live on the human CLI, and `inventory --json` already reports
-   the nginx test result.
+7. **Thirteen sudoers verbs.** `deploy/sudoers` allows `add`, `add-block`, `add-names`,
+   `remove-names`, `issue-cert`, `edit-block`, `extract-block`, `lift-shared`, `register`, `disable`,
+   `enable`, `restore` and
+   `inventory --json`. `tests/deploy/test_sudoers.py` replays the argv `helper_argv()` produces for
+   every action (plus the read path) and asserts the pattern set is *exactly* those thirteen, so the
+   file cannot drift from the code and the console cannot grow a verb the host will refuse.
+   `prepare`, `remove`, `list`, a bare `test` and `archives` stay off the list: the first four live
+   on the human CLI, and the console reads archive listings from `inventory --json`.
 8. **`backup.py`, not `backup.sh`.** The "exactly three members, 0600, replace-not-duplicate, 31 days
    out / 29 days kept" contract is worth executing, and bash cannot be tested on this dev box.
 9. **`nginx-rename-site` ships too**, next to the helper, but is *not* in sudoers: it is a host CLI
@@ -157,7 +159,8 @@ Packaging (also recorded in DESIGN.md §4/§8):
 ## The working loop
 
 Per edit, run the smallest target that can fail. Full suite + `ruff` + smoke once at the end of a
-batch, before the commit.
+batch, before the commit. `dev\check_fast.py` is ruff plus `tests/app` and `tests/helper` with
+`-x`, which is the whole per-change loop in one command.
 
 | if the change touches | run |
 |---|---|
@@ -238,8 +241,8 @@ named tests keep them fixed; the detail is in the build log.
 2. **The review's defects first.** `REVIEW-2026-12-05.md` §9 orders them: `issue-cert` destroying
    custom blocks and expanding shared certificates; the job stream, cancel and register 500s; `Origin`
    on every POST; then the helper's SIGTERM/rollback and the atomic chain insert.
-3. **Then the day-to-day features** the review lists: edit an upstream and max body, disable a site,
-   restore an archived version, certificate-renewal visibility.
+3. **The remaining day-to-day feature**: remove a name from a site. Disable/enable, restore,
+   renewal visibility and recent error lines are in place (2026-12-05).
 
 ## Build-log index
 
@@ -288,3 +291,4 @@ text is also reachable from this file's own history: `git log -p NOTES.md`.
 | 12-04 | The block card, focused on the block | per-name coverage glyphs; Configuration card gone |
 | 12-04 | The attention list, and the layout bug under it | attention table; file view out of the card grid |
 | 12-05 | "I already lifted it" | panel always on; `needs lift`; Done for a failed automatic step |
+| 12-05 | Disable, restore, renewal and recent errors | reversible site toggles; archives; timer/log visibility |

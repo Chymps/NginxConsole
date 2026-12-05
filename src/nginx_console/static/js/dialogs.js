@@ -1,7 +1,9 @@
 /* The native <dialog>s: open, close, Esc, the backdrop, and cleaning up the URL.
  *
- * Progressive by design: every trigger is a link (`?rename=`, `?add=`, `?addblock=`, `?issue=`)
- * and the server renders the dialog `open`, so the link works with JS off. With JS on, a dialog
+ * Progressive by design: every trigger is a link (`?rename=`, `?add=`, `?addblock=`, `?issue=`,
+ * `?disable=`, `?enable=`, `?restore=` + host, `?remove=`) and the server renders the dialog
+ * `open`, so the
+ * link works with JS off. With JS on, a dialog
  * opened that way is promoted to a real modal — it then gets a backdrop, Esc and focus, none of
  * which a server-rendered `open` dialog has.
  */
@@ -10,7 +12,8 @@
 
   /* Query parameters that exist only to open a dialog. They are stripped again once the dialog
    * closes, so a refresh does not reopen it and the URL stays shareable. */
-  var OPEN_PARAMS = ["rename", "add", "issue", "addblock"];
+  var OPEN_PARAMS = ["rename", "add", "issue", "addblock", "disable", "enable", "restore", "host",
+                     "remove"];
 
   function clearOpenParams() {
     if (!window.history || !window.history.replaceState) { return; }

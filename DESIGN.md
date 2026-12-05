@@ -40,7 +40,7 @@ Non-goals (v1)
 | Dependencies on hosts | pre-built wheels vendored into `/opt/nginx-console/vendor`; no pip, venv or compiler on hosts | `/home/nginxadmin/.nvm` (~150 MB) |
 | Helper | `nginx-add-proxy` ported to **one stdlib-only Python file**; adds multi-name, `add-names`, `inventory`, `--json` | bash script |
 | Reads | via helper `inventory --json` (root, sudo) | `setfacl` on `/etc/nginx` and `/etc/letsencrypt` (also exposed `privkey*.pem`) |
-| Sudoers | one binary, eight fixed patterns | three binaries |
+| Sudoers | one binary, thirteen fixed patterns | three binaries |
 | Reload button | removed; `add`/`add-names` already test and reload with rollback | `POST /api/nginx/reload` |
 | Roles | `operator`, `admin` (no `viewer`) | viewer / operator / admin |
 | Health endpoints | none; the static `/healthz` in both vhosts is never touched | a DB-status `/healthz` route and an "add liveness to monitoring" task |
@@ -107,6 +107,9 @@ Cmnd_Alias NGINX_CONSOLE = \
     /usr/local/sbin/nginx-add-proxy extract-block *, \
     /usr/local/sbin/nginx-add-proxy lift-shared *, \
     /usr/local/sbin/nginx-add-proxy register *, \
+    /usr/local/sbin/nginx-add-proxy disable *, \
+    /usr/local/sbin/nginx-add-proxy enable *, \
+    /usr/local/sbin/nginx-add-proxy restore *, \
     /usr/local/sbin/nginx-add-proxy inventory --json
 nginxadmin ALL=(root) NOPASSWD: NGINX_CONSOLE
 ```
@@ -225,11 +228,17 @@ The helper is the privileged seam, so it is the most carefully specified part.
 | `add NAME PORT [--alias NAME]... [--host ADDR] [--max-body SIZE] [--dry-run] [--json]` | `NAME` is the primary. `--alias` repeatable. Backwards compatible with `add DOMAIN PORT`. |
 | `add-block SITE NAME PORT [--alias NAME]... [--host ADDR] [--max-body SIZE] [--dry-run] [--json]` | Another server block **inside an existing managed file**, with its own certificate lineage. Existing blocks keep their exact text. |
 | `add-names SITE [--block BLOCK] NAME [NAME]... [--dry-run] [--json]` | Adds names to one block and expands **that block's** certificate. `--block` is required once a file holds more than one block. |
+| `remove-names SITE [--block BLOCK] NAME [NAME]... [--dry-run] [--json]` | The reverse: rewrites that block's `server_name` and its port-80 redirect, and leaves the certificate alone (its SANs may keep the names). Refuses the block's primary name and the last remaining name. |
+| `edit-block SITE --block BLOCK --host HOST --port PORT --max-body SIZE [--dry-run] [--json]` | Change where one block proxies and its body size. Rewrites only `proxy_pass` (where it pointed at the old upstream), `client_max_body_size` and the two header comments. |
 | `issue-cert SITE --block BLOCK [--dry-run] [--json]` | Issue the certificate a block's existing names need. It only repoints that block's two `ssl_certificate` lines (and its `# cert-name:` line), so a bespoke block keeps its locations, `if` blocks and headers; a lineage another block also uses is refused (`cert_not_owned`) rather than expanded. |
 | `lift-shared SITE [--dry-run] [--json]` | **Moves http-level definitions**: takes `log_format`/`map`/`geo`/`upstream` out of a site file and appends them, once, to `conf.d/nginx-console-shared.conf`. Same http scope either way, so nothing changes for any site; both files gated by one `nginx -t` and one reload, rolled back on failure. It is what makes a block that uses them extractable (§6.11). |
 | `extract-block SITE BLOCK [--dry-run] [--keep-cert] [--json]` | **Moves one block**: writes it byte for byte into a managed file of its own and removes it from the old one, with one `nginx -t` gate and one reload, rolling both files back on failure. Issues a certificate for the moved block when it was sharing one (§6.10). |
 | `register NAME [NAME]... [--dry-run] [--json] [--share] [--adopt]` | **Additive**: register names with acme-dns and return the CNAME target to create. Writes only `registrations.json` (atomic, 0600, one backup); no nginx write, no certificate, no reload. `--share` adds the credentials to the JSON for the console to copy to the other host; `--adopt` writes the registrations read from **stdin**, which is how the second host gets the same account without a second API call or a password in argv. |
-| `inventory --json` | Read-only snapshot of nginx, certs, sites (§5.8). |
+| `disable SITE [--dry-run] [--json]` | Archive a copy of the vhost, remove its `sites-enabled` entry (never `sites-available`), `nginx -t`, one reload; a failure restores the entry. Refuses a hand-written file (`not_managed`). |
+| `enable SITE [--dry-run] [--json]` | Recreate the `sites-enabled` entry from `sites-available`, same gate, restoring on failure. |
+| `archives SITE [--json]` | List the archived copies that belong to one site file, newest first, with path, size and time. |
+| `restore SITE ARCHIVE [--dry-run] [--json]` | Copy an archived file back over `sites-available/<site>`, `nginx -t`, one reload; the previous file is restored on failure. |
+| `inventory --json` | Read-only snapshot of nginx, certs, sites, renewal visibility and recent errors (§5.8). |
 | `test [--json]` | `nginx -t`, for a human; not reachable from the console (§4). |
 | `list` | human text, unchanged. |
 | `prepare`, `remove` | forwarded to legacy. |
@@ -376,6 +385,8 @@ the full `prereqs` table with `ok: false`, `error.code: "prereq_missing"`.
   "schema": 1, "ok": true, "error": null, "generated_at": "2026-12-03T10:00:00Z",
   "nginx": {"active": true, "version": "1.18.0", "test_ok": true, "test_output": "", "started_at": "…"},
   "disk": {"letsencrypt_free_bytes": 0},
+  "renewal": {"timer_active": true, "timer_next": "Sun 2026-12-06 03:10:00 UTC",
+              "last_log_mtime": "2026-12-05T03:10:00Z"},
   "shared_file": {"file": "nginx-console-shared.conf",
                   "path": "/etc/nginx/conf.d/nginx-console-shared.conf",
                   "exists": true, "included": true, "managed": true,
@@ -390,6 +401,10 @@ the full `prereqs` table with `ok: false`, `error.code: "prereq_missing"`.
   }],
   "sites": [{
     "file": "app.example.com.conf", "enabled": true, "managed": true,
+    "archives": [{"path": "/root/nginx-add-proxy/failed-…-app.example.com.conf",
+                  "file": "failed-…-app.example.com.conf", "size": 812,
+                  "mtime": "2026-12-05T10:00:00Z"}],
+    "error_log": "/var/log/nginx/error.log", "error_tail": ["…last 20 lines…"],
     "managed_info": {"site": "app.example.com", "names": ["app.example.com", "www.example.com"],
                      "upstream_host": "127.0.0.1", "upstream_port": 8080, "max_body": "64m",
                      "cert_name": "app.example.com", "cert_owned": true,
@@ -418,8 +433,8 @@ not followed). The helper never outputs private key material. The app derives th
 ### 5.9 Test seams
 
 Every external path and binary is overridable by environment variable (`NAP_NGINX_DIR`,
-`NAP_LE_DIR`, `NAP_ARCHIVE_DIR`, `NAP_LOCK_FILE`, `NAP_CERTBOT`, `NAP_NGINX`, `NAP_SYSTEMCTL`,
-`NAP_OPENSSL`, `NAP_CURL`, `NAP_DIG`). `sudo`'s `env_reset` strips them, so the console cannot set
+`NAP_LE_DIR`, `NAP_LE_LOG`, `NAP_ARCHIVE_DIR`, `NAP_LOCK_FILE`, `NAP_CERTBOT`, `NAP_NGINX`,
+`NAP_SYSTEMCTL`, `NAP_OPENSSL`, `NAP_CURL`, `NAP_DIG`). `sudo`'s `env_reset` strips them, so the console cannot set
 them. Tests point them at a temp tree with stub binaries; **no test ever touches real nginx or
 certbot**.
 
@@ -729,11 +744,11 @@ For `add`, the first name is the primary. `upstream_host` must equal one of `con
 | `GET,POST /invite/{token}`, `POST /invite/{token}/confirm` | none | set password, scan the QR, prove one code; the invite is consumed only by the confirm |
 | `GET /` | operator | the host table, the site grid and the all-domains table (filtered in the browser, soonest expiry first) |
 | `GET /search?q=` | operator | sites, files, names, certificates and SANs, grouped by kind |
-| `GET /certs` | operator | lineages for both hosts with flags |
+| `GET /certs` | operator | lineages for both hosts with flags; certbot.timer state and last log write per host |
 | `GET /sites/new`, `POST /sites/new` | operator | names (first line = primary), upstream dropdown, port, max body, target hosts |
-| `GET /sites/{site}` | operator | block cards, *Domains needing attention*, *Shared directives*, *File contents*; the dialogs are also opened server-side by `?add=`, `?issue=`, `?addblock=`, `?lift=`, `?rename=`, `?help=hosts`, `?cli=blocks` |
+| `GET /sites/{site}` | operator | block cards, *Domains needing attention*, *Shared directives*, *Previous versions*, *File contents* with recent errors; the dialogs are also opened server-side by `?add=`, `?issue=`, `?addblock=`, `?lift=`, `?rename=`, `?disable=`, `?enable=`, `?restore=`, `?help=hosts`, `?cli=blocks` |
 | `GET /sites/{site}/add-names` | operator | 302 to `/sites/{site}?add=1` (the dialog); the POST below is the change |
-| `POST /sites/{site}/add-names`, `/sites/{site}/blocks`, `/sites/{site}/blocks/{block}/issue`, `/sites/{site}/extract-block`, `/sites/{site}/lift-shared` | operator | one change each, through the chain in §6.8 |
+| `POST /sites/{site}/add-names`, `/sites/{site}/blocks`, `/sites/{site}/blocks/{block}/issue`, `/sites/{site}/extract-block`, `/sites/{site}/lift-shared`, `/sites/{site}/disable`, `/sites/{site}/enable`, `/sites/{site}/restore` | operator | one change each, through the chain in §6.8 |
 | `GET /changes/{group}`, `POST /changes/{group}/register` (inline), `POST /changes/{group}/recheck` | operator | §6.8 |
 | `GET /jobs`, `GET /jobs/{id}`, `GET /jobs/{id}/stream`, `POST /jobs/{id}/cancel` | operator | history, logs |
 | `GET,POST /users…` | admin | list, invite, change role, disable/enable, reset access |
@@ -920,7 +935,7 @@ the host. Nothing is written to `/root/db_backup`.
 - ~~`prepare` from the UI (acme-dns registration replicated to both hosts through an encrypted DB
   column)~~ — done: `register` from the step, sealed in `acme_registrations`, adopted by the other
   host (§6.8).
-- Remove a name from a site; disable a managed site (archive, never delete).
+- Remove a name from a site.
 - Upstream dropdown populated from running containers.
 - `stub_status` panel; `certbot renew --dry-run` button; expiry alerts into existing monitoring.
 - A database dump inside the backup job, once a client on the hosts is acceptable; today the database is

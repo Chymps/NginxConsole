@@ -16,9 +16,30 @@ router = APIRouter()
 
 def _expiry_key(row):
     """Soonest expiry first, then alphabetical. No certificate at all sorts last."""
-    if row.days_left is None:
-        return (1, 0, row.domain, row.host)
-    return (0, row.days_left, row.domain, row.host)
+    if row["days_left"] is None:
+        return (1, 0, row["domain"])
+    return (0, row["days_left"], row["domain"])
+
+
+def _group_domains(rows) -> list[dict]:
+    """One row per domain, with a per-host coverage mark (REVIEW §6: two hosts doubled every row)."""
+    groups: dict[str, dict] = {}
+    for row in rows:
+        group = groups.setdefault(row.domain, {
+            "domain": row.domain, "site_key": row.site_key, "site_label": row.site_label,
+            "covered_by": None, "days_left": None, "hosts": []})
+        group["hosts"].append({"host": row.host, "covered_by": row.covered_by})
+        if row.covered_by and (
+                group["covered_by"] is None
+                or (row.days_left is not None
+                    and (group["days_left"] is None or row.days_left < group["days_left"]))):
+            group["covered_by"] = row.covered_by
+            group["days_left"] = row.days_left
+    for group in groups.values():
+        group["hosts"].sort(key=lambda item: item["host"])
+        group["uncovered_hosts"] = [item["host"] for item in group["hosts"]
+                                    if not item["covered_by"]]
+    return sorted(groups.values(), key=_expiry_key)
 
 
 async def build_model(request: Request) -> viewmodel.Model:
@@ -57,13 +78,13 @@ async def overview(request: Request):
         needle = domain_query.lower()
         domains = [row for row in domains
                    if needle in row.domain.lower() or needle in row.site_label.lower()]
-    # Every domain is rendered: the filter and the 15-row page are the browser's job. Sorted
-    # by expiry because this table is where you look for what is about to break.
-    domains = sorted(domains, key=_expiry_key)
+    # One row per domain, not per (domain, host): two hosts used to double the whole table.
+    domains = _group_domains(domains)
 
     return _render(request, "overview.html", model, {
         "model": model, "alerts": model.alerts,
-        "sites": sites, "domains": domains, "domain_total": len(model.domains),
+        "sites": sites, "domains": domains,
+        "domain_total": len({row.domain for row in model.domains}),
         "site_query": site_query, "domain_query": domain_query,
         "open_rename": request.query_params.get("rename"),
         "open_help": request.query_params.get("help"),
@@ -76,7 +97,12 @@ async def render_site(request: Request, site_key: str, *, open_add: str | bool |
                       block_form: dict | None = None, open_extract: str | bool | None = None,
                       extract_error: str | None = None, open_lift: bool = False,
                       lift_error: str | None = None, open_edit: str | bool | None = None,
-                      edit_error: str | None = None, status_code: int = 200):
+                      edit_error: str | None = None, open_disable: bool = False,
+                      disable_error: str | None = None, open_enable: bool = False,
+                      enable_error: str | None = None, open_restore: str | None = None,
+                      restore_host: str | None = None, restore_error: str | None = None,
+                      open_remove: str | bool | None = None, remove_error: str | None = None,
+                      remove_form: dict | None = None, status_code: int = 200):
     """The site page, also used when one of its dialogs comes back with an error."""
     model = await viewmodel.load(request.app)
     site = model.site(site_key)
@@ -111,6 +137,16 @@ async def render_site(request: Request, site_key: str, *, open_add: str | bool |
         "open_edit": open_edit if open_edit is not None
         else request.query_params.get("edit"),
         "edit_error": edit_error,
+        "open_disable": open_disable or bool(request.query_params.get("disable")),
+        "disable_error": disable_error,
+        "open_enable": open_enable or bool(request.query_params.get("enable")),
+        "enable_error": enable_error,
+        "open_restore": open_restore if open_restore is not None
+        else request.query_params.get("restore"),
+        "restore_host": restore_host or request.query_params.get("host"),
+        "restore_error": restore_error,
+        "open_remove": _open_block_name(site, open_remove, remove_form),
+        "remove_error": remove_error, "remove_form": remove_form or {},
         "open_rename": request.query_params.get("rename"),
         "open_cli": request.query_params.get("cli"),
     }, status_code=status_code)
@@ -190,9 +226,26 @@ def _domains_needing_attention(site, domains) -> list:
                            "shared": row.domain in shared,
                            # No certificate lines, or a shared lineage: `issue-cert` would refuse.
                            "can_issue": bool(owner.get("cert_name")) and not owner.get("shared_with")})
-    # Uncovered first, then whoever is expiring soonest.
-    unique.sort(key=lambda item: (0 if item["uncovered"] else 1,
-                                  item["row"].days_left
-                                  if item["row"].days_left is not None else 10 ** 6,
-                                  item["row"].domain, item["row"].host))
-    return unique
+    # One row per domain with a per-host mark: two hosts used to double the attention table too.
+    grouped: dict[str, dict] = {}
+    for item in unique:
+        name = item["row"].domain
+        entry = grouped.setdefault(name, {"row": item["row"], "hosts": [], "uncovered": False,
+                                          "shared": False, "can_issue": False,
+                                          "uncovered_seen": False})
+        entry["hosts"].append({"host": item["row"].host, "uncovered": item["uncovered"]})
+        entry["uncovered"] = entry["uncovered"] or item["uncovered"]
+        entry["shared"] = entry["shared"] or item["shared"]
+        entry["can_issue"] = entry["can_issue"] or item["can_issue"]
+        if item["uncovered"] and not entry["uncovered_seen"]:
+            entry["row"] = item["row"]  # the verdict row for expiry/issue is the uncovered one
+            entry["uncovered_seen"] = True
+    result = list(grouped.values())
+    for entry in result:
+        entry["hosts"].sort(key=lambda item: item["host"])
+        entry.pop("uncovered_seen", None)
+    result.sort(key=lambda entry: (0 if entry["uncovered"] else 1,
+                                   entry["row"].days_left
+                                   if entry["row"].days_left is not None else 10 ** 6,
+                                   entry["row"].domain))
+    return result

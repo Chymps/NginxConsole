@@ -1203,3 +1203,39 @@ The first batch of `REVIEW-2026-12-05.md`, in its severity order.
 - **Smoke**: waits are deadline-based (0.2 s polls for up to 60 s, plus a wait for the first
   inventory before asserting on the overview); the 30-iteration loops silently became 6 s waits
   when the poll interval was tightened.
+## Review features: disable/enable, restore, renewal visibility, recent errors (2026-12-05)
+
+- **`disable`/`enable`** move only the `sites-enabled` entry. Disable archives a copy first (never
+  deletes `sites-available`), both go through `nginx -t` and one reload, and a failure restores the
+  entry. A hand-written file is refused (`not_managed`). The inventory now also lists
+  `sites-available` files that are not enabled (`enabled: false`), so the site page can offer
+  **Enable Site** and a `disabled` tag. Both are change requests (`disable`/`enable`) with a
+  vhost → test → reload timeline.
+- **`archives SITE`/`restore SITE ARCHIVE`** list and copy back a vhost's archived versions. The
+  listing ships in the inventory per site; restore is a change request and reuses `apply_file`, so
+  a bad candidate rolls the previous file back. The site page gains
+  *Advanced → Previous versions* with a Restore dialog.
+- **Renewal visibility**: `inventory` adds `renewal` (`timer_active`, `timer_next`,
+  `last_log_mtime`) from systemctl and the log's mtime only; every call is optional. `/certs`
+  shows it per host and flags an inactive timer.
+- **Recent errors**: each site's inventory carries the `error_log` path (block, then http level,
+  then `/var/log/nginx/error.log`) and the last 20 lines / 8 KB of that file; *File contents* has a
+  collapsed **Recent errors** per host.
+- **sudoers** gains `disable *`, `enable *` and `restore *` (twelve patterns); `archives` is
+  read-only and reached through the inventory rather than a new privilege.
+## Review fixes 7: the rest of the feature list, and the rig on 22.04 (2026-12-05)
+
+- **Day-to-day management is in the browser**: `edit-block` (upstream + body), `remove-names`,
+  `disable`/`enable`, `archives`/`restore`, and the inventory's error-log tail. The site page has a
+  dialog for each, all through the same review → Begin → chain, with the vhost/test/reload timeline.
+  A disabled site stays listed (inventory reads `sites-available` too) and carries its tag.
+- **Certificates page**: the certbot timer's state/next run and the last renewal log time, per host.
+- **Domains tables are one row per domain** with a ✓/✗ mark per host, instead of one row per host
+  in both the overview and the site's attention table.
+- **The rig is production-shaped**: Ubuntu 22.04, Python 3.10.12, the console installed from the
+  real `deploy/bundle.sh` tarball and `vendor/`, and `planckly` is the hand-written file with no
+  managed header. `twins.py` now walks the production path (read-only cards → lift → extract →
+  register → add-names) and falls back to the console's File contents when the process cannot reach
+  the Docker API. Verified green; `docker exec cat` on both hosts shows the added name, and
+  `python3` is 3.10.12 with `/opt/nginx-console/vendor` present.
+- `dev/check_fast.py` is ruff + `tests/app` + `tests/helper -x`, the per-change loop in one command.

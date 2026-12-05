@@ -87,6 +87,19 @@ def check_site(value: str) -> str:
     return text
 
 
+def check_archive(value: str) -> str:
+    """An archive path from the inventory. The helper checks containment; this only refuses junk.
+
+    Spaces are allowed (the archive lives under a path that may contain one); the value reaches
+    the helper as one argv element, never a shell string.
+    """
+    text = (value or "").strip()
+    if (not text or len(text) > 1024 or text.startswith("-")
+            or any(ch in text for ch in "\x00\r\n\t")):
+        raise Invalid("archive", "invalid archive path")
+    return text
+
+
 def check_names(raw: list[str] | str, config: Config) -> list[str]:
     names = normalise_names(raw)
     if not names:
@@ -124,13 +137,16 @@ def check_body(value: str) -> str:
 
 @dataclass(frozen=True)
 class ChangeRequest:
-    action: str   # add | add-block | add-names | issue-cert | edit-block | extract-block | lift-shared
+    # add | add-block | add-names | remove-names | issue-cert | edit-block | lift-shared
+    # | extract-block | disable | enable | restore | register | register-adopt
+    action: str
     names: list[str]
     upstream_host: str | None = None
     port: int | None = None
     max_body: str | None = None
     site: str | None = None          # the managed file to change
     block: str | None = None         # the server block to change
+    archive: str | None = None       # restore: the archived file to copy back
     share: bool = False              # register: include the credentials so another host can adopt
     keep_cert: bool = False          # extract-block: move the block but keep its current lineage
     extra: dict = field(default_factory=dict, compare=False)
@@ -140,14 +156,16 @@ class ChangeRequest:
         if self.action == "extract-block":
             payload.update({"site": self.site, "block": self.block,
                             "keep_cert": bool(getattr(self, "keep_cert", False))})
-        if self.action == "lift-shared":
+        if self.action in ("lift-shared", "disable", "enable"):
             payload["site"] = self.site
+        if self.action == "restore":
+            payload.update({"site": self.site, "archive": self.archive})
         if self.action in ("add", "add-block"):
             payload.update({"upstream_host": self.upstream_host, "port": self.port,
                             "max_body": self.max_body})
-        if self.action in ("add-block", "add-names", "issue-cert", "edit-block"):
+        if self.action in ("add-block", "add-names", "remove-names", "issue-cert", "edit-block"):
             payload["site"] = self.site
-        if self.action in ("add-names", "issue-cert", "edit-block") and self.block:
+        if self.action in ("add-names", "remove-names", "issue-cert", "edit-block") and self.block:
             payload["block"] = self.block
         if self.action == "edit-block":
             payload.update({"upstream_host": self.upstream_host, "port": self.port,
@@ -179,6 +197,7 @@ class ChangeRequest:
             max_body=args.get("max_body"),
             site=args.get("site"),
             block=args.get("block"),
+            archive=args.get("archive"),
             share=bool(args.get("share")),
             keep_cert=bool(args.get("keep_cert")),
         )
@@ -202,6 +221,16 @@ def build_add_names(site: str, names: list[str] | str, config: Config,
         normalised = normalise_names([block])
         which = check_name(normalised[0] if normalised else block, config)
     return ChangeRequest(action="add-names", names=check_names(names, config),
+                         site=check_site(site), block=which)
+
+
+def build_remove_names(site: str, names: list[str] | str, config: Config,
+                       block: str | None = None) -> ChangeRequest:
+    which = None
+    if block:
+        normalised = normalise_names([block])
+        which = check_name(normalised[0] if normalised else block, config)
+    return ChangeRequest(action="remove-names", names=check_names(names, config),
                          site=check_site(site), block=which)
 
 
@@ -280,6 +309,10 @@ def helper_argv(request: ChangeRequest, helper: str, *, dry_run: bool) -> list[s
         argv = cmd + ["add-names", str(request.site)] + list(request.names)
         if request.block:
             argv += ["--block", request.block]
+    elif request.action == "remove-names":
+        argv = cmd + ["remove-names", str(request.site)] + list(request.names)
+        if request.block:
+            argv += ["--block", request.block]
     elif request.action == "issue-cert":
         argv = cmd + ["issue-cert", str(request.site), "--block", str(request.block)]
     elif request.action == "edit-block":
@@ -292,6 +325,10 @@ def helper_argv(request: ChangeRequest, helper: str, *, dry_run: bool) -> list[s
             argv += ["--keep-cert"]
     elif request.action == "lift-shared":
         argv = cmd + ["lift-shared", str(request.site)]
+    elif request.action in ("disable", "enable"):
+        argv = cmd + [request.action, str(request.site)]
+    elif request.action == "restore":
+        argv = cmd + ["restore", str(request.site), str(request.archive)]
     else:
         raise Invalid("action", "unknown action %r" % request.action)
     if dry_run:
@@ -315,3 +352,19 @@ def build_extract_block(site: str, block: str, keep_cert: bool, config: Config) 
 def build_lift_shared(site: str, config: Config) -> ChangeRequest:
     """Move the http-level directives a site file defines into conf.d, once."""
     return ChangeRequest(action="lift-shared", names=[], site=check_site(site))
+
+
+def build_disable(site: str, config: Config) -> ChangeRequest:
+    """Take a managed site out of sites-enabled, archiving a copy first. Reversible."""
+    return ChangeRequest(action="disable", names=[], site=check_site(site))
+
+
+def build_enable(site: str, config: Config) -> ChangeRequest:
+    """Put a managed site back into sites-enabled from sites-available."""
+    return ChangeRequest(action="enable", names=[], site=check_site(site))
+
+
+def build_restore(site: str, archive: str, config: Config) -> ChangeRequest:
+    """Copy one archived version of a managed vhost back over the live file."""
+    return ChangeRequest(action="restore", names=[], site=check_site(site),
+                         archive=check_archive(archive))

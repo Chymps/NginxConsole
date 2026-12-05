@@ -28,6 +28,8 @@ REQUESTS = {
                                port=9090, max_body="32m"),
     "add-names": ChangeRequest(action="add-names", names=["api.planckly.com"],
                                site="app.planckly.com", block="app.planckly.com"),
+    "remove-names": ChangeRequest(action="remove-names", names=["api.planckly.com"],
+                                  site="app.planckly.com", block="app.planckly.com"),
     "issue-cert": ChangeRequest(action="issue-cert", names=[], site="app.planckly.com",
                                 block="app.planckly.com"),
     "edit-block": ChangeRequest(action="edit-block", names=[], site="app.planckly.com",
@@ -42,6 +44,10 @@ REQUESTS = {
                                    block="chat2.planckly.com"),
     "extract-block-keep": ChangeRequest(action="extract-block", names=[], site="planckly",
                                         block="chat2.planckly.com", keep_cert=True),
+    "disable": ChangeRequest(action="disable", names=[], site="app.planckly.com"),
+    "enable": ChangeRequest(action="enable", names=[], site="app.planckly.com"),
+    "restore": ChangeRequest(action="restore", names=[], site="app.planckly.com",
+                             archive="/root/nginx-add-proxy/pre-20260101000000-app.planckly.com"),
 }
 
 
@@ -84,19 +90,23 @@ def test_nothing_else_is_permitted():
         ("add", "*"),
         ("add-block", "*"),
         ("add-names", "*"),
+        ("remove-names", "*"),
         ("issue-cert", "*"),
         ("edit-block", "*"),
         ("extract-block", "*"),
         ("lift-shared", "*"),
         ("register", "*"),
+        ("disable", "*"),
+        ("enable", "*"),
+        ("restore", "*"),
         ("inventory", "--json"),
-    }, "deploy/sudoers allows more or less than the nine subcommands the code can emit"
+    }, "deploy/sudoers allows more or less than the thirteen subcommands the code can emit"
 
 
 def test_destructive_and_human_commands_are_unreachable():
-    joined = " ".join(" ".join(pattern) for pattern in patterns())
-    for forbidden in (" prepare", " remove", "test", "list"):
-        assert forbidden not in " " + joined, "%s must not be reachable from the service" % forbidden
+    verbs = {pattern[1] for pattern in patterns()}
+    for forbidden in ("prepare", "remove", "test", "list"):
+        assert forbidden not in verbs, "%s must not be reachable from the service" % forbidden
 
 
 def test_the_grant_is_narrow():

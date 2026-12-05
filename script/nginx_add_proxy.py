@@ -37,6 +37,12 @@ import tempfile
 SCHEMA = 1
 MAX_NAMES = 25
 MAX_RAW_BYTES = 64 * 1024
+# The console shows recent errors read-only. Two caps: a byte window so a huge file is not read,
+# and a line count so the page stays small.
+MAX_ERROR_TAIL_BYTES = 8 * 1024
+MAX_ERROR_TAIL_LINES = 20
+DEFAULT_ERROR_LOG = "/var/log/nginx/error.log"
+DEFAULT_LE_LOG = "/var/log/letsencrypt/letsencrypt.log"
 
 EXIT_OK = 0
 EXIT_USAGE = 2
@@ -148,6 +154,7 @@ class Context:
         self.nginx_dir = env.get("NAP_NGINX_DIR", "/etc/nginx")
         self.le_dir = env.get("NAP_LE_DIR", "/etc/letsencrypt")
         self.archive_dir = env.get("NAP_ARCHIVE_DIR", "/root/nginx-add-proxy")
+        self.le_log = env.get("NAP_LE_LOG", DEFAULT_LE_LOG)
         self.lock_file = env.get("NAP_LOCK_FILE", "/run/nginx-add-proxy.lock")
         self.reg_file = env.get("NAP_REG_FILE", os.path.join(self.le_dir, "acme-dns", "registrations.json"))
         self.acme_hook = env.get("NAP_ACME_HOOK", "/usr/local/bin/acme-dns-hook")
@@ -623,23 +630,74 @@ def sites(ctx: Context) -> list[Site]:
     return list(found.values())
 
 
+def available_sites(ctx: Context) -> list[Site]:
+    """Every vhost in sites-available, enabled or not.
+
+    A disabled site used to vanish from the inventory entirely: `disable` unlinks it from
+    sites-enabled, and `sites()` is the nginx-facing reader. The console has to keep showing it
+    (with `enabled: false`) so an operator can enable it again. Edits still go through `sites()`:
+    a file nginx does not load is not something a change should quietly rewrite.
+    """
+    found: dict[str, Site] = {}
+    for site in sites(ctx):
+        found[os.path.realpath(site.path)] = site
+    directory = ctx.sites_available
+    if os.path.isdir(directory):
+        for entry in sorted(os.listdir(directory)):
+            path = os.path.join(directory, entry)
+            if not os.path.isfile(path):
+                continue  # a directory named like a site is not a vhost
+            real = os.path.realpath(path)
+            if real in found:
+                continue
+            try:
+                found[real] = Site(path, enabled=False)
+            except OSError:
+                continue
+    return list(found.values())
+
+
 def managed_sites(ctx: Context) -> list[Site]:
     return [site for site in sites(ctx) if site.managed]
 
 
+def _site_matches(site: Site, key: str) -> bool:
+    """The names `find_site` has always accepted: primary, a server_name, the file, its stem."""
+    stem = os.path.basename(site.path)
+    return (site.primary == key or key in site.names or stem == key
+            or stem.rsplit(".", 1)[0] == key)
+
+
 def find_site(ctx: Context, key: str) -> Site:
     for site in sites(ctx):
-        stem = os.path.basename(site.path)
-        if site.primary == key or key in site.names or stem == key or stem.rsplit(".", 1)[0] == key:
+        if _site_matches(site, key):
             if not site.managed:
                 raise Fail(EXIT_CONFLICT, "not_managed",
                            "%s is not a managed site — this tool will not edit it" % site.path)
             return site
+    for site in available_sites(ctx):
+        if _site_matches(site, key):
+            raise Fail(EXIT_CONFLICT, "site_disabled",
+                       "%s is disabled — enable it before changing it" % site.path)
     raise Fail(EXIT_CONFLICT, "not_managed", "no managed site matches %r" % key)
 
 
+def find_available_site(ctx: Context, key: str, *, managed_only: bool = True) -> Site:
+    """Find a site in sites-available, so `enable`/`disable` can see a disabled one."""
+    for site in available_sites(ctx):
+        if not _site_matches(site, key):
+            continue
+        if managed_only and not site.managed:
+            raise Fail(EXIT_CONFLICT, "not_managed",
+                       "%s is not a managed site — this tool will not change it" % site.path)
+        return site
+    raise Fail(EXIT_PREREQ, "site_missing", "no site file matches %r" % key)
+
+
 def name_in_use(ctx: Context, name: str, ignore: str | None = None) -> str | None:
-    for site in sites(ctx):
+    # A name in a disabled file still counts: enabling that file later would collide, and the
+    # file is meant to come back.
+    for site in available_sites(ctx):
         if ignore and os.path.realpath(site.path) == os.path.realpath(ignore):
             continue
         if name in site.all_names:
@@ -1236,6 +1294,106 @@ def disable(ctx: Context, link_name: str) -> None:
         os.unlink(link)
 
 
+def enabled_link(ctx: Context, target: str) -> str | None:
+    """The sites-enabled entry that loads `target`, whatever the link is called."""
+    directory = ctx.sites_enabled
+    if not os.path.isdir(directory):
+        return None
+    real = os.path.realpath(target)
+    for entry in sorted(os.listdir(directory)):
+        path = os.path.join(directory, entry)
+        if os.path.realpath(path) == real:
+            return entry
+        try:
+            # A development tree may hard-link instead of symlinking; samefile sees through both.
+            if os.path.samefile(path, target):
+                return entry
+        except OSError:
+            continue
+    return None
+
+
+def archive_copy(ctx: Context, path: str, reason: str) -> str:
+    """Copy a vhost into the archive and return its path. `disable` keeps the original file."""
+    os.makedirs(ctx.archive_dir, exist_ok=True)
+    stamp = _stamp()
+    base = "%s-%s-%s" % (reason, stamp, os.path.basename(path))
+    target = os.path.join(ctx.archive_dir, base)
+    counter = 2
+    while os.path.exists(target):  # two operations in one second must not overwrite each other
+        target = os.path.join(ctx.archive_dir, "%s-%d-%s" % (reason, counter, os.path.basename(path)))
+        counter += 1
+    shutil.copy2(path, target)
+    return target
+
+
+def _iso_time(epoch: float) -> str:
+    import datetime
+    return datetime.datetime.fromtimestamp(epoch, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def site_archives(ctx: Context, filename: str) -> list[dict]:
+    """The archived copies that belong to one site file, newest first.
+
+    Every archive name ends in the vhost's own file name (the helper writes
+    `<reason>-<stamp>-<file>`), and an `add-names` backup is a directory holding the same file.
+    Matching is on the final path component, never a substring, so `app` cannot claim `myapp`.
+    """
+    if not os.path.isdir(ctx.archive_dir):
+        return []
+    matches: list[str] = []
+    for entry in sorted(os.listdir(ctx.archive_dir)):
+        path = os.path.join(ctx.archive_dir, entry)
+        if os.path.isfile(path):
+            # `failed-<stamp>-<file>`, `disabled-<stamp>-<file>`, `pre-<stamp>-<file>`.
+            if entry == filename or entry.endswith("-" + filename):
+                matches.append(path)
+            continue
+        # `add-names` and `lift-shared` write a directory holding the vhost under its own name.
+        inner = os.path.join(path, filename)
+        if os.path.isfile(inner):
+            matches.append(inner)
+    rows = []
+    for path in matches:
+        try:
+            stat = os.stat(path)
+        except OSError:
+            continue
+        stamp = _iso_time(stat.st_mtime)
+        # `mtime` is what the console renders; `time` is kept as the plain "when" field for the
+        # CLI/JSON reader, so neither name is a surprise.
+        rows.append({"path": path, "file": os.path.basename(path), "size": stat.st_size,
+                     "mtime": stamp, "time": stamp, "mtime_epoch": stat.st_mtime})
+    rows.sort(key=lambda row: (row["mtime_epoch"], row["path"]), reverse=True)
+    for row in rows:
+        row.pop("mtime_epoch", None)
+    return rows
+
+
+def resolve_archive(ctx: Context, value: str, filename: str) -> str:
+    """Validate a restore source: inside the archive directory, and this site's own file.
+
+    Spaces are allowed: argv is a list, never a shell, and the development checkout lives under a
+    path with one. Newlines and NUL are not, and the resolved path must stay inside the archive.
+    """
+    text = (value or "").strip()
+    if not text or text.startswith("-") or any(ch in text for ch in "\x00\r\n\t"):
+        raise Fail(EXIT_USAGE, "invalid_archive", "invalid archive path")
+    candidate = text if os.path.isabs(text) else os.path.join(ctx.archive_dir, text)
+    root = os.path.realpath(ctx.archive_dir)
+    real = os.path.realpath(candidate)
+    if not (real == root or real.startswith(root + os.sep)):
+        raise Fail(EXIT_CONFLICT, "archive_outside",
+                   "that archive is not under %s" % ctx.archive_dir)
+    if not os.path.isfile(real):
+        raise Fail(EXIT_PREREQ, "archive_missing", "no such archive: %s" % text)
+    base = os.path.basename(real)
+    if not (base == filename or base.endswith("-" + filename)):
+        raise Fail(EXIT_CONFLICT, "archive_not_for_site",
+                   "%s is not an archived copy of %s" % (base, filename))
+    return real
+
+
 # --------------------------------------------------------------------------- actions
 
 def check_map(ctx: Context) -> None:
@@ -1396,14 +1554,16 @@ def action_add(ctx: Context, args: argparse.Namespace, log: Log) -> dict:
     body = validate_body(args.max_body)
     primary = names[0]
 
+    # The file check comes first: a disabled site still owns its file (and its primary name), and
+    # `add` on it is `site_exists` — the answer the CLI has always given — not `name_in_use`.
+    if os.path.exists(ctx.site_path(primary)):
+        raise Fail(EXIT_CONFLICT, "site_exists",
+                   "%s already exists — use add-names to extend it" % ctx.site_path(primary))
     for name in names:
         holder = name_in_use(ctx, name)
         if holder:
             raise Fail(EXIT_CONFLICT, "name_in_use",
                        "%s already appears in %s" % (name, holder))
-    if os.path.exists(ctx.site_path(primary)):
-        raise Fail(EXIT_CONFLICT, "site_exists",
-                   "%s already exists — use add-names to extend it" % ctx.site_path(primary))
     check_map(ctx)
 
     result: dict = {
@@ -1495,7 +1655,7 @@ def _target_block(site: "Site", wanted: str | None) -> dict:
 def _blocks_using_lineage(ctx: Context, site: "Site", block: dict, name: str) -> list[str]:
     """Other blocks that point at this lineage — so it is not this block's to change."""
     found: list[str] = []
-    for other in sites(ctx):
+    for other in available_sites(ctx):
         for candidate in other.blocks_meta:
             if not candidate.get("has_cert") or candidate["cert_name"] != name:
                 continue
@@ -1672,6 +1832,64 @@ def action_add_names(ctx: Context, args: argparse.Namespace, log: Log) -> dict:
     apply_file(ctx, result, path=site.path, content=new_raw, previous=site.raw)
     log("block %s now covers %s" % (block["block"], ", ".join(new_names)))
     result["probes"] = [probe(ctx, name) for name in new_names]
+    for item in result["probes"]:
+        if item["status"] == "000":
+            result["warnings"].append("no response on loopback for https://%s/" % item["name"])
+    return result
+
+
+def action_remove_names(ctx: Context, args: argparse.Namespace, log: Log) -> dict:
+    """Remove names from one block and rewrite only the lines that list them.
+
+    The certificate is left alone: its SANs still cover the removed names, which is harmless (the
+    lineage is not re-issued for fewer names unless asked). Removing the block's primary name is
+    refused — that name is the block's identity and the lineage's name.
+    """
+    site = find_site(ctx, args.site)
+    if not site.managed:
+        raise Fail(EXIT_CONFLICT, "not_managed",
+                   "%s was not written by this tool — edit it by hand" % site.path)
+    block = _target_block(site, getattr(args, "block", None))
+    requested = normalise_names(list(args.names))
+    for name in requested:
+        validate_name(name)
+    current = list(block["names"])
+    missing = [name for name in requested if name not in current]
+    if missing:
+        raise Fail(EXIT_USAGE, "not_on_block",
+                   "%s is not on block %s" % (", ".join(missing), block["block"]))
+    if block["block"] in requested or current[0] in requested:
+        raise Fail(EXIT_USAGE, "primary_name",
+                   "%s is the block's identity (the certificate is named after it) — extract the "
+                   "block first if it must lose that name" % current[0])
+    remaining = [name for name in current if name not in requested]
+    if not remaining:
+        raise Fail(EXIT_USAGE, "last_name",
+                   "a block must keep at least one name — disable the site instead")
+    result: dict = {
+        "schema": SCHEMA, "ok": True, "error": None,
+        "action": "remove-names", "dry_run": bool(args.dry_run), "applied": False,
+        "site": site.primary, "block": block["block"],
+        "names": {"before": current, "after": remaining, "removed": requested},
+        "upstream": {"host": block["upstream_host"], "port": int(block["upstream_port"] or 0),
+                     "reachable": upstream_reachable(block["upstream_host"],
+                                                     int(block["upstream_port"] or 0))},
+        "cert": {"mode": "unchanged", "cert_name": block["cert_name"], "foreign": False},
+        "prereqs": [], "vhost": {"path": site.path, "action": "update", "diff": ""},
+        "warnings": [], "nginx_test": None, "reload": None, "probes": [], "archived": None,
+    }
+    body = site.raw[block["start"]:block["end"]]
+    new_raw = (site.raw[:block["start"]] + add_names_to_block_text(body, remaining)
+               + site.raw[block["end"]:])
+    new_raw = _update_names_header(new_raw, block, remaining)
+    new_raw = _update_http_redirects(new_raw, current, remaining)
+    result["vhost"]["diff"] = unified_diff(site.raw, new_raw, site.path)
+    if args.dry_run:
+        return result
+
+    apply_file(ctx, result, path=site.path, content=new_raw, previous=site.raw)
+    log("block %s no longer serves %s" % (block["block"], ", ".join(requested)))
+    result["probes"] = [probe(ctx, name) for name in remaining]
     for item in result["probes"]:
         if item["status"] == "000":
             result["warnings"].append("no response on loopback for https://%s/" % item["name"])
@@ -1891,6 +2109,138 @@ def action_edit_block(ctx: Context, args: argparse.Namespace, log: Log) -> dict:
     for item in result["probes"]:
         if item["status"] == "000":
             result["warnings"].append("no response on loopback for https://%s/" % item["name"])
+    return result
+
+
+# ------------------------------------------------------- disable, enable, restore (reversible)
+#
+# Only the sites-enabled entry moves for disable/enable; the vhost itself is never deleted and
+# disable leaves a copy in the archive first. Both go through the same nginx -t gate and one
+# reload as every other write, and a failure puts the link back exactly where it was.
+# Restore copies an archived file over sites-available/<site> and reuses `apply_file`.
+
+def _lifecycle_result(site: "Site", action: str, *, dry_run: bool) -> dict:
+    return {
+        "schema": SCHEMA, "ok": True, "error": None,
+        "action": action, "dry_run": bool(dry_run), "applied": False,
+        "site": site.primary, "file": os.path.basename(site.path), "enabled": site.enabled,
+        "vhost": {"path": site.path, "file": os.path.basename(site.path),
+                  "action": action, "summary": "", "diff": ""},
+        "archive": None, "archived": None,
+        "warnings": [], "nginx_test": None, "reload": None,
+    }
+
+
+def _gate_and_reload(ctx: Context, result: dict, *, on_failure) -> None:
+    """`nginx -t`, then one reload; a failure calls `on_failure` and exits 5 or 8."""
+    test = nginx_test(ctx)
+    result["nginx_test"] = test
+    if not test["ok"]:
+        on_failure()
+        result["applied"] = False
+        raise Fail(EXIT_NGINX_TEST, "nginx_test_failed",
+                   "nginx -t rejected the change; the previous state was restored", data=result)
+    loaded = reload_nginx(ctx)
+    result["reload"] = loaded
+    if not loaded["ok"]:
+        on_failure()
+        result["applied"] = False
+        raise Fail(EXIT_RELOAD, "reload_failed",
+                   "the configuration is valid but reloading nginx failed: %s — the previous "
+                   "state was restored" % loaded["output"], data=result)
+    result["applied"] = True
+
+
+def action_disable(ctx: Context, args: argparse.Namespace, log: Log) -> dict:
+    """Archive a copy of the vhost and remove its sites-enabled entry. Never delete the file."""
+    site = find_available_site(ctx, args.site)
+    if not site.enabled:
+        raise Fail(EXIT_CONFLICT, "already_disabled", "%s is already disabled" % site.path)
+    link_name = enabled_link(ctx, site.path) or os.path.basename(site.path)
+    result = _lifecycle_result(site, "disable", dry_run=args.dry_run)
+    result["vhost"]["summary"] = (
+        "Remove the sites-enabled entry %s; %s stays in sites-available."
+        % (link_name, os.path.basename(site.path)))
+    if args.dry_run:
+        return result
+
+    archived = archive_copy(ctx, site.path, "disabled")
+    result["archived"] = archived
+    disable(ctx, link_name)
+    log("archived %s to %s and disabled %s" % (site.path, archived, link_name))
+
+    def restore() -> None:
+        enable(ctx, link_name, site.path)
+        try:
+            os.unlink(archived)  # the copy was only made for this attempt
+        except OSError:
+            pass
+        result["archived"] = None
+
+    _gate_and_reload(ctx, result, on_failure=restore)
+    result["enabled"] = False
+    return result
+
+
+def action_enable(ctx: Context, args: argparse.Namespace, log: Log) -> dict:
+    """Recreate the sites-enabled entry from sites-available, with the usual gate."""
+    site = find_available_site(ctx, args.site)
+    if site.enabled:
+        raise Fail(EXIT_CONFLICT, "already_enabled", "%s is already enabled" % site.path)
+    link_name = os.path.basename(site.path)
+    result = _lifecycle_result(site, "enable", dry_run=args.dry_run)
+    result["vhost"]["summary"] = (
+        "Create the sites-enabled entry %s pointing at %s." % (link_name, site.path))
+    if args.dry_run:
+        return result
+
+    enable(ctx, link_name, site.path)
+    log("enabled %s" % link_name)
+
+    def restore() -> None:
+        disable(ctx, link_name)
+
+    _gate_and_reload(ctx, result, on_failure=restore)
+    result["enabled"] = True
+    return result
+
+
+def action_archives(ctx: Context, args: argparse.Namespace) -> dict:
+    site = find_available_site(ctx, args.site, managed_only=False)
+    filename = os.path.basename(site.path)
+    return {"schema": SCHEMA, "ok": True, "error": None, "action": "archives",
+            "site": site.primary, "file": filename, "enabled": site.enabled,
+            "archives": site_archives(ctx, filename)}
+
+
+def action_restore(ctx: Context, args: argparse.Namespace, log: Log) -> dict:
+    """Put an archived version of this vhost back, then test and reload once."""
+    site = find_available_site(ctx, args.site)
+    filename = os.path.basename(site.path)
+    source = resolve_archive(ctx, args.archive, filename)
+    try:
+        with open(source, "r", encoding="utf-8", errors="replace") as handle:
+            content = handle.read()
+        stat = os.stat(source)
+    except OSError as exc:
+        raise Fail(EXIT_UNEXPECTED, "archive_unreadable",
+                   "cannot read %s: %s" % (source, exc)) from exc
+    result = _lifecycle_result(site, "restore", dry_run=args.dry_run)
+    stamp = _iso_time(stat.st_mtime)
+    result["archive"] = {"path": source, "file": os.path.basename(source),
+                         "size": stat.st_size, "mtime": stamp, "time": stamp}
+    result["vhost"]["summary"] = (
+        "Copy %s over %s, test the configuration and reload once."
+        % (os.path.basename(source), filename))
+    result["vhost"]["diff"] = unified_diff(site.raw, content, site.path)
+    if args.dry_run:
+        return result
+
+    apply_file(ctx, result, path=site.path, content=content, previous=site.raw)
+    # `apply_file` also makes sure the sites-enabled entry exists, so a restore of a disabled
+    # file brings it back into service; the result says so.
+    result["enabled"] = True
+    log("restored %s from %s" % (site.path, source))
     return result
 
 
@@ -2428,8 +2778,123 @@ def action_extract_block(ctx: Context, args: argparse.Namespace, log: Log) -> di
             result["warnings"].append("no response on loopback for https://%s/" % item["name"])
     return result
 
+def _timer_next(listing: str) -> str | None:
+    """The NEXT column of `systemctl list-timers` for certbot.timer, as systemctl prints it.
+
+    The columns are separated by two or more spaces and the date itself contains single spaces,
+    so the split is on the gap, not on whitespace. A timer that is not scheduled prints no row.
+    """
+    for line in listing.splitlines():
+        if "certbot.timer" not in line:
+            continue
+        columns = re.split(r"\s{2,}", line.strip())
+        if columns and columns[0] and columns[0] != "NEXT":
+            return columns[0]
+    return None
+
+
+def _renewal_payload(ctx: Context) -> dict:
+    """Renewal visibility: is certbot.timer active, when it runs next, when it last logged.
+
+    Every call is optional. A host without systemd, without certbot, or without the log file
+    still gets an inventory — with nulls where the fact is unknown. The log's *contents* are
+    never read; only its mtime.
+    """
+    payload: dict = {"timer_active": None, "timer_next": None, "last_log_mtime": None}
+    try:
+        proc = run(ctx.systemctl + ["is-active", "certbot.timer"], timeout=10)
+        states = [line.strip() for line in (proc.stdout or "").splitlines() if line.strip()]
+        if states:
+            payload["timer_active"] = states[0] == "active"
+    except Exception:  # noqa: BLE001 - visibility must never fail an inventory
+        pass
+    try:
+        proc = run(ctx.systemctl + ["list-timers", "certbot.timer", "--no-pager"], timeout=10)
+        payload["timer_next"] = _timer_next(proc.stdout or "")
+    except Exception:  # noqa: BLE001
+        pass
+    if payload["timer_next"] is None:
+        try:
+            proc = run(ctx.systemctl + ["show", "certbot.timer", "-p",
+                                        "NextElapseUSecMonotonic"], timeout=10)
+            match = re.search(r"NextElapseUSecMonotonic=(\S+)", proc.stdout or "")
+            if match and match.group(1) not in ("0", "n/a"):
+                payload["timer_next"] = match.group(1)
+        except Exception:  # noqa: BLE001
+            pass
+    try:
+        payload["last_log_mtime"] = _iso_time(os.stat(ctx.le_log).st_mtime)
+    except OSError:
+        pass
+    return payload
+
+
+def _first_token(value: str) -> str:
+    """The path in `error_log PATH [level];`, handling a quoted path that contains spaces."""
+    text = value.strip()
+    if text and text[0] in "\"'":
+        end = text.find(text[0], 1)
+        if end > 0:
+            return text[1:end]
+    parts = text.split()
+    return parts[0] if parts else ""
+
+
+def _error_log_value(text: str) -> str:
+    """An `error_log PATH [level];` line in raw config, skipping comments."""
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        match = re.match(r"error_log\s+(.+?);", stripped)
+        if match:
+            return _first_token(match.group(1))
+    return ""
+
+
+def _error_log_path(ctx: Context, site: Site) -> str:
+    """The log this site's errors go to: the block's error_log, else http level, else default."""
+    for block in site.blocks_meta:
+        value = _error_log_value(site.raw[block["start"]:block["end"]])
+        if value:
+            return value
+    # The file's own http-level line, if it has one. Server spans are removed from the raw text
+    # (same offsets as the comment-free copy) so an inner error_log cannot be mistaken for it.
+    outside = site.raw
+    for start, end in reversed(blocks(site.clean, "server")):
+        outside = outside[:start] + outside[end:]
+    value = _error_log_value(outside)
+    if value:
+        return value
+    value = _error_log_value(_global_config_text(ctx))
+    if value:
+        return value
+    return DEFAULT_ERROR_LOG
+
+
+def _tail_lines(path: str) -> list[str]:
+    """The last few lines of a log, bounded by both a byte window and a line count."""
+    try:
+        with open(path, "rb") as handle:
+            handle.seek(0, os.SEEK_END)
+            size = handle.tell()
+            start = max(0, size - MAX_ERROR_TAIL_BYTES)
+            handle.seek(start)
+            data = handle.read(MAX_ERROR_TAIL_BYTES)
+    except OSError:
+        return []
+    text = data.decode("utf-8", "replace")
+    if start > 0:
+        # The window starts mid-line; drop that partial first line.
+        cut = text.find("\n")
+        if cut < 0:
+            return []
+        text = text[cut + 1:]
+    return text.splitlines()[-MAX_ERROR_TAIL_LINES:]
+
+
 def action_inventory(ctx: Context) -> dict:
-    all_sites = sites(ctx)
+    all_sites = available_sites(ctx)
     certs = lineages(ctx)
     # One SAN lookup per lineage for the whole run: every block that shares a certificate would
     # otherwise spawn openssl again (and rebuild the Context) just to read the same file.
@@ -2449,6 +2914,7 @@ def action_inventory(ctx: Context) -> dict:
                   "test_ok": test["ok"], "test_output": test["output"],
                   "started_at": None},
         "disk": {"letsencrypt_free_bytes": disk_free},
+        "renewal": _renewal_payload(ctx),
         "certs": certs,
         # One per host, not per site: it is the http-level file the console owns.
         "shared_file": _shared_file_payload(ctx),
@@ -2469,11 +2935,17 @@ def _site_payload(site: Site, ctx: Context,
     file_logs, file_maps = _http_names(body)
     global_logs, global_maps = _http_names(_global_config_text(ctx))
     uses_logs, uses_maps = file_logs | global_logs, file_maps | global_maps
+    error_log = _error_log_path(ctx, site)
     payload = {
         "file": os.path.basename(site.path),
         "path": site.path,
         "enabled": site.enabled,
         "managed": site.managed,
+        # The site page's Previous versions panel: the archived copies that belong to this file.
+        "archives": site_archives(ctx, os.path.basename(site.path)),
+        # Read-only recent errors: the path the config names, never another site's log.
+        "error_log": error_log,
+        "error_tail": _tail_lines(error_log),
         "raw": body[:MAX_RAW_BYTES],
         "raw_bytes": len(body.encode("utf-8", "replace")),
         "raw_truncated": len(body.encode("utf-8", "replace")) > MAX_RAW_BYTES,
@@ -2651,6 +3123,13 @@ def build_parser() -> argparse.ArgumentParser:
     iss.add_argument("--dry-run", action="store_true")
     iss.add_argument("--json", action="store_true")
 
+    remn = sub.add_parser("remove-names", help="remove names from one server block")
+    remn.add_argument("site")
+    remn.add_argument("names", nargs="+")
+    remn.add_argument("--block", help="which server block (default: the only one)")
+    remn.add_argument("--dry-run", action="store_true")
+    remn.add_argument("--json", action="store_true")
+
     eb = sub.add_parser("edit-block", help="change one block's upstream or max body")
     eb.add_argument("site")
     eb.add_argument("--block", required=True, help="which server block")
@@ -2659,6 +3138,26 @@ def build_parser() -> argparse.ArgumentParser:
     eb.add_argument("--max-body", required=True, help="client_max_body_size")
     eb.add_argument("--dry-run", action="store_true")
     eb.add_argument("--json", action="store_true")
+
+    off = sub.add_parser("disable", help="archive a managed site and remove its sites-enabled entry")
+    off.add_argument("site")
+    off.add_argument("--dry-run", action="store_true")
+    off.add_argument("--json", action="store_true")
+
+    on = sub.add_parser("enable", help="recreate a managed site's sites-enabled entry")
+    on.add_argument("site")
+    on.add_argument("--dry-run", action="store_true")
+    on.add_argument("--json", action="store_true")
+
+    versions = sub.add_parser("archives", help="list archived versions of a managed site")
+    versions.add_argument("site")
+    versions.add_argument("--json", action="store_true")
+
+    back = sub.add_parser("restore", help="restore an archived version of a managed site")
+    back.add_argument("site")
+    back.add_argument("archive", help="a path from `archives SITE`")
+    back.add_argument("--dry-run", action="store_true")
+    back.add_argument("--json", action="store_true")
 
     lift = sub.add_parser("lift-shared",
                           help="move a site file's http-level directives into conf.d")
@@ -2713,7 +3212,7 @@ def print_human(result: dict) -> None:
         print("error: %s" % result["error"]["message"])
         return
     action = result.get("action")
-    if action in ("add", "add-names", "add-block", "issue-cert", "edit-block"):
+    if action in ("add", "add-names", "add-block", "issue-cert", "edit-block", "remove-names"):
         names = result["names"]
         print("%s %s  (%s)" % (action, result["site"], "dry-run" if result["dry_run"] else "applied"))
         print("  names:    %s" % " ".join(names["after"]))
@@ -2742,9 +3241,34 @@ def print_human(result: dict) -> None:
             for row in result["names"]:
                 if row["target"]:
                     print("    %-46s CNAME  %s" % (row["cname"], row["target"]))
+    elif action in ("disable", "enable", "restore"):
+        print("%s %s  (%s)" % (action, result["site"],
+                               "dry-run" if result["dry_run"] else
+                               ("applied" if result["applied"] else "not applied")))
+        print("  vhost:    %s" % result["vhost"]["path"])
+        print("  enabled:  %s" % result["enabled"])
+        if result.get("archive"):
+            print("  archive:  %s (%d bytes)" % (result["archive"]["path"],
+                                                 result["archive"]["size"]))
+        if result.get("archived"):
+            print("  archived: %s" % result["archived"])
+        if result["dry_run"]:
+            print(result["vhost"]["diff"])
+        if result["nginx_test"]:
+            print("  nginx -t: %s" % ("ok" if result["nginx_test"]["ok"] else "FAILED"))
+        if result["reload"]:
+            print("  reload:   %s" % ("ok" if result["reload"]["ok"] else "FAILED"))
+    elif action == "archives":
+        print("archives for %s (%s)" % (result["site"], result["file"]))
+        for row in result["archives"]:
+            print("  %-40s %8d bytes  %s" % (row["file"], row["size"], row["mtime"]))
     elif action == "inventory":
+        renewal = result.get("renewal") or {}
         print("nginx %s active=%s test=%s" % (result["nginx"]["version"], result["nginx"]["active"],
                                               result["nginx"]["test_ok"]))
+        print("certbot.timer active=%s next=%s last log=%s"
+              % (renewal.get("timer_active"), renewal.get("timer_next") or "—",
+                 renewal.get("last_log_mtime") or "—"))
         print("certs:")
         for cert in result["certs"]:
             print("  %-32s %3s days  %s" % (cert["name"], cert["days_left"], " ".join(cert["names"])))
@@ -2822,6 +3346,9 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "add-names":
             with Lock(ctx.lock_file):
                 result = action_add_names(ctx, args, log)
+        elif args.command == "remove-names":
+            with Lock(ctx.lock_file):
+                result = action_remove_names(ctx, args, log)
         elif args.command == "add-block":
             with Lock(ctx.lock_file):
                 result = action_add_block(ctx, args, log)
@@ -2831,6 +3358,17 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "edit-block":
             with Lock(ctx.lock_file):
                 result = action_edit_block(ctx, args, log)
+        elif args.command == "disable":
+            with Lock(ctx.lock_file):
+                result = action_disable(ctx, args, log)
+        elif args.command == "enable":
+            with Lock(ctx.lock_file):
+                result = action_enable(ctx, args, log)
+        elif args.command == "archives":
+            result = action_archives(ctx, args)
+        elif args.command == "restore":
+            with Lock(ctx.lock_file):
+                result = action_restore(ctx, args, log)
         elif args.command == "extract-block":
             with Lock(ctx.lock_file):
                 result = action_extract_block(ctx, args, log)

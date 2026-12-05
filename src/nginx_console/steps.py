@@ -42,6 +42,14 @@ FAILURE_STEP = {
     "block_required": "vhost",
     "no_such_block": "vhost",
     "block_exists": "vhost",
+    "site_disabled": "vhost",
+    "already_disabled": "vhost",
+    "already_enabled": "vhost",
+    "archive_missing": "vhost",
+    "archive_not_for_site": "vhost",
+    "archive_outside": "vhost",
+    "archive_unreadable": "vhost",
+    "invalid_archive": "vhost",
 }
 
 TITLES = {
@@ -177,9 +185,10 @@ def _vhost(result: dict, request: ChangeRequest) -> dict:
     path = vhost.get("path") or ""
     diff = vhost.get("diff") or ""
     action = vhost.get("action") or "create"
+    summary = vhost.get("summary") or "%s %s" % (
+        "Create" if action == "create" else "Update", path)
     return _step("vhost", state="done" if result else "pending",
-                 summary="%s %s" % ("Create" if action == "create" else "Update", path),
-                 rows=[("path", path), ("action", action)], body=diff)
+                 summary=summary, rows=[("path", path), ("action", action)], body=diff)
 
 
 def _extract(result: dict, request: ChangeRequest) -> dict:
@@ -290,8 +299,8 @@ def steps_for(row: dict, request: ChangeRequest, config: Config) -> list[dict]:
                 step["state"] = "pending"
         return decorate(steps)
 
-    if request.action == "edit-block":
-        # No certificate and no DNS: the change is one block's proxy target and body size.
+    if request.action in ("edit-block", "disable", "enable", "restore", "remove-names"):
+        # No certificate and no DNS: a vhost write (or a sites-enabled link) then the usual gate.
         steps = [_vhost(result, request)]
         steps += [step for step in _after(result, context) if step["key"] != "probe"]
         failed = FAILURE_STEP.get(code)

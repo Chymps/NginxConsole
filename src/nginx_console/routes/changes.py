@@ -18,10 +18,14 @@ from ..validate import (
     build_add,
     build_add_block,
     build_add_names,
+    build_disable,
     build_edit_block,
+    build_enable,
     build_extract_block,
     build_issue_cert,
     build_lift_shared,
+    build_remove_names,
+    build_restore,
     helper_argv,
 )
 
@@ -75,6 +79,15 @@ def _summary(change: ChangeRequest) -> str:
     if change.action == "edit-block":
         return ("Change block %s of %s: proxy to %s:%s, max body %s"
                 % (change.block, change.site, change.upstream_host, change.port, change.max_body))
+    if change.action == "remove-names":
+        return "Stop serving %s on block %s of %s" % (
+            ", ".join(change.names), change.block, change.site)
+    if change.action == "disable":
+        return "Disable %s: archive a copy, then remove its sites-enabled entry" % change.site
+    if change.action == "enable":
+        return "Enable %s: restore its sites-enabled entry from sites-available" % change.site
+    if change.action == "restore":
+        return "Restore %s from %s" % (change.site, change.archive)
     return "Issue the certificate that block %s of %s needs" % (change.block, change.site)
 
 
@@ -92,12 +105,17 @@ async def _confirm(request: Request, config: Config, change: ChangeRequest, form
                          "output": "", "id": "plan"}, change, config)
         for host in hosts
     }
-    if change.action in ("extract-block", "lift-shared"):
+    if change.action in ("extract-block", "lift-shared", "restore"):
         # The files are computed by the helper from the file it is about to change; rendering
         # them here would be a second implementation. The steps after the dry run show both diffs.
         preview = {"text": "", "kind": "none", "path": "", "diff": "",
                    "note": "The new file and the old file's diff appear on the run page: the dry run "
                            "computes them from the files as they are on each host."}
+    elif change.action in ("disable", "enable"):
+        preview = {"text": "", "kind": "none", "path": "", "diff": "",
+                   "note": ("Only the sites-enabled entry moves: the vhost itself is not edited or "
+                            "deleted. Disable archives a copy first, then a failed nginx -t puts the "
+                            "entry back.")}
     else:
         current = await _current_text(request, change)
         preview = vhostrender.preview_text(config, change, current=current)
@@ -190,6 +208,27 @@ async def site_new_submit(request: Request):
     return await _start_run(request, change, _selected_hosts(form, config))
 
 
+@router.post("/sites/{site}/remove-names")
+async def site_remove_names_submit(request: Request, site: str):
+    """Remove names from a block, from the site page; errors come back with the dialog open."""
+    auth.require_user(request)
+    from .browse import render_site
+
+    config: Config = request.app.state.config
+    form = await request.form()
+    try:
+        change = build_remove_names(site, form.get("names") or "", config,
+                                    block=form.get("block") or None)
+    except Invalid as bad:
+        return await render_site(request, site, open_remove=True, remove_error=bad.message,
+                                 remove_form=dict(form), status_code=422)
+    if form.get("confirmed") != "1":
+        return await _confirm(request, config, change, form, cancel="/sites/%s" % site)
+    principal = auth.require_user(request)
+    await auth.require_stepup(request, principal, form.get("totp"))
+    return await _start_run(request, change, _selected_hosts(form, config))
+
+
 @router.post("/sites/{site}/add-names")
 async def site_add_names_submit(request: Request, site: str):
     """Submitted from the dialog on the site page; errors come back with it still open."""
@@ -263,6 +302,64 @@ async def site_lift_shared_submit(request: Request, site: str):
     except Invalid as bad:
         from .browse import render_site
         return await render_site(request, site, open_lift=True, lift_error=bad.message,
+                                 status_code=422)
+    if form.get("confirmed") != "1":
+        return await _confirm(request, config, change, form, cancel="/sites/%s" % site)
+    principal = auth.require_user(request)
+    await auth.require_stepup(request, principal, form.get("totp"))
+    return await _start_run(request, change, _selected_hosts(form, config))
+
+
+@router.post("/sites/{site}/disable")
+async def site_disable_submit(request: Request, site: str):
+    """Review, then start the chain that takes the site out of sites-enabled."""
+    auth.require_user(request)
+    config: Config = request.app.state.config
+    form = await request.form()
+    try:
+        change = build_disable(site, config)
+    except Invalid as bad:
+        from .browse import render_site
+        return await render_site(request, site, open_disable=True, disable_error=bad.message,
+                                 status_code=422)
+    if form.get("confirmed") != "1":
+        return await _confirm(request, config, change, form, cancel="/sites/%s" % site)
+    principal = auth.require_user(request)
+    await auth.require_stepup(request, principal, form.get("totp"))
+    return await _start_run(request, change, _selected_hosts(form, config))
+
+
+@router.post("/sites/{site}/enable")
+async def site_enable_submit(request: Request, site: str):
+    """Review, then start the chain that puts the site back into sites-enabled."""
+    auth.require_user(request)
+    config: Config = request.app.state.config
+    form = await request.form()
+    try:
+        change = build_enable(site, config)
+    except Invalid as bad:
+        from .browse import render_site
+        return await render_site(request, site, open_enable=True, enable_error=bad.message,
+                                 status_code=422)
+    if form.get("confirmed") != "1":
+        return await _confirm(request, config, change, form, cancel="/sites/%s" % site)
+    principal = auth.require_user(request)
+    await auth.require_stepup(request, principal, form.get("totp"))
+    return await _start_run(request, change, _selected_hosts(form, config))
+
+
+@router.post("/sites/{site}/restore")
+async def site_restore_submit(request: Request, site: str):
+    """Review, then start the chain that copies an archived version back over the vhost."""
+    auth.require_user(request)
+    config: Config = request.app.state.config
+    form = await request.form()
+    archive = form.get("archive") or ""
+    try:
+        change = build_restore(site, archive, config)
+    except Invalid as bad:
+        from .browse import render_site
+        return await render_site(request, site, open_restore=archive, restore_error=bad.message,
                                  status_code=422)
     if form.get("confirmed") != "1":
         return await _confirm(request, config, change, form, cancel="/sites/%s" % site)
@@ -518,7 +615,8 @@ async def change_page(request: Request, group: str):
 
 def _site_key(change: ChangeRequest) -> str:
     """The site page this change belongs to, for the redirect once it finishes."""
-    if change.action in ("add-block", "add-names", "issue-cert", "edit-block", "lift-shared"):
+    if change.action in ("add-block", "add-names", "remove-names", "issue-cert", "edit-block",
+                         "lift-shared", "disable", "enable", "restore"):
         return change.site or ""
     if change.action == "add" and change.names:
         return change.names[0]

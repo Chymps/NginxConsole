@@ -8,6 +8,7 @@
 {% set HELP = {
   'managed': 'The helper wrote this file, so the console can add names, blocks and certificates to it.',
   'hand-written': 'The helper did not write this file. It is shown read-only: the tool refuses to edit a file it did not render.',
+  'disabled': 'This site is in sites-available but not in sites-enabled, so nginx is not serving it. Nothing was deleted: Enable Site puts the entry back.',
   'shared certificate': 'This block uses a certificate lineage that also serves something else, so the console will not expand it — that would rewrite the other site\'s certificate too.',
   'covers every name': 'Every server_name in this block is present in the certificate it uses.',
   'not covered': 'No certificate lineage on this host covers this name yet.',

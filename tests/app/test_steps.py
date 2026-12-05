@@ -363,6 +363,29 @@ def test_the_helper_loads_from_a_path_without_a_py_suffix(tmp_path):
     assert "server_name load.planckly.com;" in text["text"]
 
 
+def test_disable_enable_and_restore_run_only_the_vhost_gate():
+    """No certificate and no DNS: the link moves (or the file is copied) then test and reload."""
+    from nginx_console.validate import build_disable, build_enable, build_restore
+
+    for change in (build_disable("app.planckly.com", config()),
+                   build_enable("app.planckly.com", config()),
+                   build_restore("app.planckly.com", "/root/nginx-add-proxy/pre-x-app", config())):
+        action = change.action
+        payload = result(action=action, site="app.planckly.com", enabled=action != "disable",
+                         vhost={"path": "/etc/nginx/sites-available/app.planckly.com",
+                                "action": action, "summary": "Remove the sites-enabled entry.",
+                                "diff": ""},
+                         archive={"path": "/root/nginx-add-proxy/pre-x-app", "file": "pre-x-app",
+                                  "size": 10, "mtime": "2026-12-05T00:00:00Z"},
+                         archived=None)
+        rows = steps.steps_for(
+            {"result": payload, "status": "succeeded", "kind": "apply", "id": "x"},
+            change, config())
+        keys = [step["key"] for step in rows]
+        assert keys == ["vhost", "test", "reload"], (action, keys)
+        assert rows[0]["summary"] == "Remove the sites-enabled entry."
+
+
 def test_edit_block_runs_only_the_vhost_gate():
     """Changing an upstream has no certificate and no DNS step — preview, test, reload."""
     from nginx_console.validate import build_edit_block
@@ -382,3 +405,21 @@ def test_edit_block_runs_only_the_vhost_gate():
         {"result": payload, "status": "succeeded", "kind": "apply", "id": "x"}, change, config())]
     assert "vhost" in keys and "test" in keys and "reload" in keys
     assert "cert" not in keys and "prereqs" not in keys
+
+
+def test_remove_names_runs_only_the_vhost_gate():
+    """Removing a name leaves the certificate alone: preview, test, reload."""
+    from nginx_console.validate import build_remove_names
+
+    change = build_remove_names("app.planckly.com", "www.app.planckly.com", config(),
+                                block="app.planckly.com")
+    payload = result(action="remove-names", site="app.planckly.com", block="app.planckly.com",
+                     names={"before": ["app.planckly.com", "www.app.planckly.com"],
+                            "after": ["app.planckly.com"], "removed": ["www.app.planckly.com"]},
+                     cert={"mode": "unchanged", "cert_name": "app.planckly.com",
+                           "foreign": False},
+                     vhost={"path": "/etc/nginx/sites-available/app.planckly.com",
+                            "action": "update", "diff": ""})
+    keys = [step["key"] for step in steps.steps_for(
+        {"result": payload, "status": "succeeded", "kind": "apply", "id": "x"}, change, config())]
+    assert "vhost" in keys and "cert" not in keys and "prereqs" not in keys

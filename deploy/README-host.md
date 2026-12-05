@@ -17,7 +17,7 @@ that lands on either host is rendered from both hosts' snapshots.
 | `/etc/nginx-console/config.json` | non-secret configuration; `host_id` differs per host |
 | `/etc/nginx-console/secret.key` | Fernet key for the TOTP secrets in the database. **Identical on both hosts**; losing it makes every TOTP secret unreadable |
 | `/etc/nginx-console/database_url` | `postgresql://…?sslmode=require`, 0600 root. Never in the repo, never echoed by any command |
-| `/etc/sudoers.d/nginx-console` | the eight helper commands the service user may run as root |
+| `/etc/sudoers.d/nginx-console` | the thirteen helper commands the service user may run as root |
 | `/etc/systemd/system/nginx-console.service` | the console service |
 | `/etc/systemd/system/nginx-console-backup.service` | the backup job (oneshot) |
 | `/etc/systemd/system/nginx-console-backup.timer` | runs the backup job daily at 03:10 |
@@ -69,7 +69,7 @@ needs to write the nginx and certificate trees and run certbot.
 CLI, run as root from a shell with `nginx-add-proxy-legacy`. `register` is the console's own,
 narrower version of `prepare`: it writes only `registrations.json` (atomically, 0600, with a
 backup), never touches nginx, never issues a certificate and never reloads. Every helper run is
-journaled in the `jobs` table, and the console can only ask for the eight commands above.
+journaled in the `jobs` table, and the console can only ask for the thirteen commands above.
 
 ## Backups
 

@@ -1,7 +1,9 @@
 # /etc/nginx-console sudoers drop-in — install as 0440 root:root, then `visudo -cf`.
 #
-# The console can run exactly these nine commands, as root, without a password. Each is one
-# subcommand of one root-owned binary; there is no shell, no editor, and no path argument.
+# The console can run exactly these thirteen commands, as root, without a password. Each is one
+# subcommand of one root-owned binary; there is no shell and no editor. `restore` is the one verb
+# with a path argument, and the helper refuses anything that is not under the archive directory
+# and named for that same site.
 # `prepare`, `remove` and a bare `test` are deliberately absent: prepare/remove live on the
 # human CLI (the legacy script), and `inventory --json` already reports nginx.test_ok.
 #
@@ -14,11 +16,15 @@ Cmnd_Alias NGINX_CONSOLE = \
     /usr/local/sbin/nginx-add-proxy add *, \
     /usr/local/sbin/nginx-add-proxy add-block *, \
     /usr/local/sbin/nginx-add-proxy add-names *, \
+    /usr/local/sbin/nginx-add-proxy remove-names *, \
     /usr/local/sbin/nginx-add-proxy issue-cert *, \
     /usr/local/sbin/nginx-add-proxy edit-block *, \
     /usr/local/sbin/nginx-add-proxy extract-block *, \
     /usr/local/sbin/nginx-add-proxy lift-shared *, \
     /usr/local/sbin/nginx-add-proxy register *, \
+    /usr/local/sbin/nginx-add-proxy disable *, \
+    /usr/local/sbin/nginx-add-proxy enable *, \
+    /usr/local/sbin/nginx-add-proxy restore *, \
     /usr/local/sbin/nginx-add-proxy inventory --json
 
 nginxadmin ALL=(root) NOPASSWD: NGINX_CONSOLE

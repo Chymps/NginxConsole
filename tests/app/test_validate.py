@@ -218,6 +218,38 @@ def test_extract_block_accepts_the_default_server_block_and_refuses_junk():
             build_extract_block("planckly", bad, False, config())
 
 
+def test_disable_and_enable_are_site_only_requests():
+    from nginx_console.validate import build_disable, build_enable
+
+    for action, change in (("disable", build_disable("app.planckly.com", config())),
+                           ("enable", build_enable("app.planckly.com", config()))):
+        assert change.action == action and change.site == "app.planckly.com"
+        argv = helper_argv(change, "/usr/local/sbin/nginx-add-proxy", dry_run=False)
+        assert argv[:3] == ["/usr/local/sbin/nginx-add-proxy", action, "app.planckly.com"], argv
+        assert "--json" in argv
+        assert ChangeRequest.from_args(change.as_args()) == change
+
+
+def test_restore_carries_the_archive_in_argv_and_the_job_row():
+    from nginx_console.validate import build_restore
+
+    archive = "/root/nginx-add-proxy/pre-20260101000000-app.planckly.com"
+    change = build_restore("app.planckly.com", archive, config())
+    assert change.action == "restore" and change.archive == archive
+    argv = helper_argv(change, "/usr/local/sbin/nginx-add-proxy", dry_run=False)
+    assert argv[:3] == ["/usr/local/sbin/nginx-add-proxy", "restore", "app.planckly.com"]
+    assert argv[3] == archive and "--json" in argv
+    assert ChangeRequest.from_args(change.as_args()) == change, "a queued job must keep the path"
+
+
+def test_restore_refuses_an_unsafe_archive_value():
+    from nginx_console.validate import build_restore
+
+    for bad in ("", "   ", "-rx", "a\nb", "a\tb", "x" * 1025):
+        with pytest.raises(Invalid):
+            build_restore("app.planckly.com", bad, config())
+
+
 def test_edit_block_round_trips_through_the_argv():
     from nginx_console.validate import build_edit_block
 
@@ -230,3 +262,14 @@ def test_edit_block_round_trips_through_the_argv():
     assert argv[argv.index("--max-body") + 1] == "32m"
     assert "--json" in argv
     assert ChangeRequest.from_args(change.as_args()) == change, "a queued job must keep every field"
+
+
+def test_remove_names_round_trips_through_the_argv():
+    from nginx_console.validate import build_remove_names
+
+    change = build_remove_names("app.planckly.com", "www.app.planckly.com", config(),
+                                block="app.planckly.com")
+    argv = helper_argv(change, "/usr/local/sbin/nginx-add-proxy", dry_run=False)
+    assert argv[1:4] == ["remove-names", "app.planckly.com", "www.app.planckly.com"]
+    assert argv[argv.index("--block") + 1] == "app.planckly.com"
+    assert ChangeRequest.from_args(change.as_args()) == change

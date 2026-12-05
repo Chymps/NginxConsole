@@ -138,5 +138,5 @@ services:
 ## What none of these prove
 
 The production host's own configuration: its sudoers, its systemd unit, its `/etc/nginx` includes.
-`tests/deploy/` pins what can be checked from here (the eight sudo verbs, the unit's hardening
+`tests/deploy/` pins what can be checked from here (the thirteen sudo verbs, the unit's hardening
 options, the paths), and `deploy/README-host.md` lists the rest as things to verify on the host.

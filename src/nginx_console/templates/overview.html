@@ -36,6 +36,7 @@
     <header>
       <a class="mono blockname" href="/sites/{{ site.key }}">{{ site.label }}</a>{{ rename_icon(site) }}
       {% if site.managed %}{{ tag('managed') }}{% else %}{{ tag('hand-written', 'dim') }}{% endif %}
+      {% if site.disabled %}{{ tag('disabled', 'warn') }}{% endif %}
       {% for item in site.flags %}{{ flag(item) }}{% endfor %}
     </header>
     <section class="blockpart">
@@ -84,10 +85,13 @@
     </thead>
     <tbody id="domains-body">
       {% for row in domains %}
-      <tr data-search="{{ row.domain }} {{ row.site_label }} {{ row.host }} {{ row.covered_by or '' }}">
+      <tr data-search="{{ row.domain }} {{ row.site_label }}{% for h in row.hosts %} {{ h.host }}{% endfor %} {{ row.covered_by or '' }}">
         <td class="mono">{{ row.domain }}</td>
         <td><a href="/sites/{{ row.site_key }}">{{ row.site_label }}</a></td>
-        <td class="muted">{{ row.host }}</td>
+        <td class="muted">
+          {% for h in row.hosts %}<span class="{{ 'ok' if h.covered_by else 'bad' }}"
+            title="{{ ('covered by ' ~ h.covered_by) if h.covered_by else 'no certificate on this host covers it' }}">{{ h.host }}{{ ' ✓' if h.covered_by else ' ✗' }}</span>{% if not loop.last %}, {% endif %}{% endfor %}
+        </td>
         <td class="mono">
           {% if row.covered_by %}<span class="ok">{{ row.covered_by }}</span>
           {% else %}<span class="bad">not covered</span>{% endif %}

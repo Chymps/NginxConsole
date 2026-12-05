@@ -7,10 +7,83 @@
 <div class="page-head">
   <h1>{{ site.label }}{{ rename_icon(site) }}
     {% if site.managed %}{{ tag('managed') }}{% else %}{{ tag('hand-written', 'dim') }}{% endif %}
+    {% if site.disabled %}{{ tag('disabled', 'warn') }}{% elif site.disabled_on %}{{ tag('disabled on ' ~ (site.disabled_on|join(', ')), 'warn') }}{% endif %}
     {% for item in site.flags %}{{ flag(item) }}{% endfor %}
   </h1>
   <p class="sub mono">{{ site.file }}{% if site.on_both_hosts %} · on {{ site.hosts|join(' and ') }}{% endif %}</p>
+  {% if site.managed %}
+  <div class="row">
+    {% if site.disabled %}
+    <a class="button primary" href="/sites/{{ site.key }}?enable=1" data-dialog="enable-site">{{ ico('play') }}Enable Site</a>
+    {% else %}
+    <a class="button ghost" href="/sites/{{ site.key }}?disable=1" data-dialog="disable-site"
+       title="Take the site out of sites-enabled. A copy is archived first; the file is never deleted.">{{ ico('x') }}Disable Site</a>
+    {% endif %}
+    {% if site.disabled_on and not site.disabled %}
+    <a class="button primary" href="/sites/{{ site.key }}?enable=1" data-dialog="enable-site">{{ ico('play') }}Enable Site</a>
+    {% endif %}
+  </div>
+  {% endif %}
 </div>
+
+{% if site.managed and not site.disabled %}
+<dialog id="disable-site"{{ ' open' if open_disable }}>
+  <form method="post" action="/sites/{{ site.key }}/disable">
+    <div class="dialog-head">
+      <h2>Disable {{ site.label }}</h2>
+      <button type="button" class="dialog-x" data-close aria-label="close">×</button>
+    </div>
+    <div class="dialog-body">
+      {% if disable_error %}<p class="bad">{{ disable_error }}</p>{% endif %}
+      <p>nginx stops serving this site on the hosts you choose below.
+        <strong>Nothing is deleted:</strong> the vhost stays in
+        <span class="mono">sites-available</span>, a copy is archived first, and <b>Enable Site</b>
+        puts the entry back.</p>
+      <p class="muted small">It goes through the usual review page: one <span class="mono">nginx -t</span>
+        and one reload, and a failure restores the <span class="mono">sites-enabled</span> entry.</p>
+      <fieldset>
+        <legend>apply on</legend>
+        <input type="hidden" name="hosts_requested" value="1">
+        {% for host in site.hosts if site.enabled_on(host) %}
+        <label class="check"><input type="checkbox" name="host_{{ host }}" checked> {{ host }}</label>
+        {% endfor %}
+      </fieldset>
+    </div>
+    <div class="dialog-foot">
+      <button type="button" class="button ghost" data-close>{{ ico('x') }}Cancel</button>
+      <button class="button primary">{{ ico('eye') }}Review And Disable</button>
+    </div>
+  </form>
+</dialog>
+{% endif %}
+
+{% if site.managed and site.disabled_on %}
+<dialog id="enable-site"{{ ' open' if open_enable }}>
+  <form method="post" action="/sites/{{ site.key }}/enable">
+    <div class="dialog-head">
+      <h2>Enable {{ site.label }}</h2>
+      <button type="button" class="dialog-x" data-close aria-label="close">×</button>
+    </div>
+    <div class="dialog-body">
+      {% if enable_error %}<p class="bad">{{ enable_error }}</p>{% endif %}
+      <p>Recreate the <span class="mono">sites-enabled</span> entry from
+        <span class="mono">sites-available/{{ site.file }}</span> on the hosts below. The vhost
+        itself is not edited.</p>
+      <fieldset>
+        <legend>apply on</legend>
+        <input type="hidden" name="hosts_requested" value="1">
+        {% for host in site.disabled_on %}
+        <label class="check"><input type="checkbox" name="host_{{ host }}" checked> {{ host }}</label>
+        {% endfor %}
+      </fieldset>
+    </div>
+    <div class="dialog-foot">
+      <button type="button" class="button ghost" data-close>{{ ico('x') }}Cancel</button>
+      <button class="button primary">{{ ico('eye') }}Review And Enable</button>
+    </div>
+  </form>
+</dialog>
+{% endif %}
 
 
 {% if site.shared %}
@@ -41,7 +114,9 @@
 
 <div class="panel-head blocks-head">
   <h2>Blocks</h2>
-  {% if site.managed %}
+  {% if site.managed and site.disabled %}
+  <span class="muted small">disabled — enable the site to change its blocks</span>
+  {% elif site.managed %}
   <a class="button" href="/sites/{{ site.key }}?addblock=1" data-dialog="add-block-dialog">{{ ico('plus') }}Add Server Block</a>
   {% else %}
   <span class="handwritten-note">hand-written file — add blocks with the CLI
@@ -82,13 +157,15 @@
       <h3>SSL certificate</h3>
       {% if not block.cert_name %}
         <p class="bad small">no certificate on this block</p>
-        {% if site.managed and block.can_issue %}
+        {% if site.managed and not site.disabled and block.can_issue %}
         <p><a class="button primary" href="/sites/{{ site.key }}?issue={{ block.block|urlencode }}"
               data-dialog="issue-{{ block.block|replace('.', '-') }}"
               title="Issue one certificate for every name in this block.">{{ ico('shield') }}Issue Certificate</a></p>
-        {% elif site.managed %}
+        {% elif site.managed and not site.disabled %}
         <p class="muted small">this block serves no TLS — the console cannot add a certificate to
           a block with no <span class="mono">ssl_certificate</span> line</p>
+        {% elif site.managed %}
+        <p class="muted small">the site is disabled — enable it to change its certificate</p>
         {% else %}
         <p class="muted small">hand-written file — issue it from the CLI</p>
         {% endif %}
@@ -106,7 +183,7 @@
           <span class="tag bad" title="This block points at the certificate above, but that certificate does not list every name in the block — the names with the open lock are the ones it misses.">doesn't cover this block</span>
           <span class="muted small">the certificate is not missing — it just does not list every name below</span>
         </p>
-        {% if site.managed %}
+        {% if site.managed and not site.disabled %}
           {% if not block.can_issue %}
           <p><span class="button primary disabled" aria-disabled="true"
                    title="This certificate is shared with {{ block.shared_with|join(', ') }} — expanding it would re-issue for their names too. Give this block its own certificate first (move it to its own file).">{{ ico('shield') }}Expand Certificate</span></p>
@@ -142,18 +219,25 @@
     </section>
 
     <footer>
-      {% if site.managed %}
+      {% if site.managed and site.disabled %}
+      <span class="muted small">disabled — enable the site to change it</span>
+      {% elif site.managed %}
       <a class="button ghost" href="/sites/{{ site.key }}?add={{ block.block|urlencode }}"
          data-dialog="add-names-{{ loop.index }}">{{ ico('plus') }}Add Names</a>
+      <a class="button ghost" href="/sites/{{ site.key }}?remove={{ block.block|urlencode }}"
+         data-dialog="remove-names-{{ loop.index }}"
+         title="Stop serving some of this block's names. The certificate is left as it is.">{{ ico('x') }}Remove Names</a>
       <a class="button ghost" href="/sites/{{ site.key }}?edit={{ block.block|urlencode }}"
          data-dialog="edit-{{ loop.index }}"
          title="Change where this block proxies to, and its max body. Only those lines move.">{{ ico('server') }}Edit Upstream</a>
       {% else %}
       <span class="muted small">hand-written file — add names with the CLI</span>
       {% endif %}
+      {% if not site.disabled %}
       <a class="button ghost" href="/sites/{{ site.key }}?extract={{ block.block|urlencode }}"
          data-dialog="extract-{{ loop.index }}"
          title="Copy this block, byte for byte, into a managed file of its own and remove it from here. The new site gets its own certificate when it can.">{{ ico('arrow') }}Move To Its Own File</a>
+      {% endif %}
     </footer>
   </article>
   {% endfor %}
@@ -233,7 +317,10 @@
     <tr>
       <td class="mono">{{ row.domain }}</td>
       <td class="muted mono">{{ row.block or '—' }}</td>
-      <td class="muted">{{ row.host }}</td>
+      <td class="muted">
+        {% for h in item.hosts %}<span class="{{ 'bad' if h.uncovered else 'ok' }}"
+          title="{{ 'this host has no certificate covering it' if h.uncovered else 'covered on this host' }}">{{ h.host }}{{ ' ✗' if h.uncovered else ' ✓' }}</span>{% if not loop.last %}, {% endif %}{% endfor %}
+      </td>
       <td class="mono">
         {% if item.uncovered %}<span class="bad">not covered</span>
         {% else %}<span class="ok">{{ row.covered_by }}</span>{% endif %}
@@ -324,7 +411,87 @@
 </section>
 </details>
 
+<details class="advanced">
+<summary><b>Advanced</b> — previous versions</summary>
+<section class="panel" id="versions">
+  <div class="panel-head"><h2>Previous versions</h2>
+    <span class="muted small">archived copies on each host — restoring copies one back</span></div>
+  {% if not site.managed %}
+  <p class="muted small">This file is hand-written and has no managed archives, so the console will
+    not restore over it.</p>
+  {% else %}
+  {% set archive_total = site.archives_by_host.values()|map('length')|sum %}
+  {% if not archive_total %}
+  <p class="muted small">No archived versions of this file yet. The helper archives a copy when a
+    site is disabled, before a change, and when nginx rejects a change.</p>
+  {% endif %}
+  {% for host in site.hosts %}
+  {% set rows = site.archives_by_host.get(host, []) %}
+  <div class="sharedhost">
+    <div class="sharedhost-head">
+      <b class="mono">{{ host }}</b>
+      <span class="muted small">{{ rows|length }} archive{{ '' if rows|length == 1 else 's' }}</span>
+    </div>
+    {% if rows %}
+    <table class="tight">
+      <tr><th>archived file</th><th>size</th><th>time (UTC)</th><th></th></tr>
+      {% for row in rows %}
+      <tr>
+        <td class="mono wrap">{{ row.file }}</td>
+        <td class="muted">{{ row.size }} B</td>
+        <td class="muted">{{ row.mtime }}</td>
+        <td>
+          {% if not site.disabled %}
+          <a class="button ghost" href="/sites/{{ site.key }}?restore={{ row.path|urlencode }}&amp;host={{ host }}"
+             data-dialog="restore-{{ host }}-{{ loop.index }}"
+             title="Review this version and copy it back over the live file.">{{ ico('arrow') }}Restore</a>
+          {% else %}
+          <span class="muted small">enable the site first</span>
+          {% endif %}
+        </td>
+      </tr>
+      {% endfor %}
+    </table>
+    {% else %}
+    <p class="muted small">none on this host</p>
+    {% endif %}
+  </div>
+  {% endfor %}
+  {% endif %}
+</section>
+</details>
+
 {% if site.managed %}
+{% for host in site.hosts %}
+{% for row in site.archives_by_host.get(host, []) %}
+<dialog id="restore-{{ host }}-{{ loop.index }}"{{ ' open' if open_restore == row.path and restore_host == host else '' }}>
+  <form method="post" action="/sites/{{ site.key }}/restore">
+    <input type="hidden" name="archive" value="{{ row.path }}">
+    <input type="hidden" name="hosts_requested" value="1">
+    <input type="hidden" name="host_{{ host }}" value="1">
+    <div class="dialog-head">
+      <h2>Restore {{ site.file }} on {{ host }}</h2>
+      <button type="button" class="dialog-x" data-close aria-label="close">×</button>
+    </div>
+    <div class="dialog-body">
+      {% if restore_error %}<p class="bad">{{ restore_error }}</p>{% endif %}
+      <p>Copy <span class="mono">{{ row.file }}</span> ({{ row.size }} bytes, archived
+        {{ row.mtime }}) back over <span class="mono">sites-available/{{ site.file }}</span>.</p>
+      <p class="muted small">The review page shows the exact diff, then one
+        <span class="mono">nginx -t</span> and one reload. A failed test puts the current file back:
+        nothing is lost by trying.</p>
+    </div>
+    <div class="dialog-foot">
+      <button type="button" class="button ghost" data-close>{{ ico('x') }}Cancel</button>
+      <button class="button primary">{{ ico('eye') }}Review And Restore</button>
+    </div>
+  </form>
+</dialog>
+{% endfor %}
+{% endfor %}
+{% endif %}
+
+{% if site.managed and not site.disabled %}
 {% for block in site.managed_blocks %}
 <dialog id="edit-{{ loop.index }}"{{ ' open' if open_edit == block.block }}>
   <form method="post" action="/sites/{{ site.key }}/blocks/{{ block.block|urlencode }}/edit">
@@ -374,6 +541,18 @@
       {% if site.truncated_by_host.get(host) %}<span class="tag warn">truncated</span>{% endif %}
     </summary>
     <pre class="file">{{ site.file_text(host) }}</pre>
+    {% set tail = site.error_tail_by_host.get(host) or [] %}
+    <details class="fileview">
+      <summary><b>Recent errors</b>
+        <span class="mono small">{{ site.error_log_by_host.get(host) or '/var/log/nginx/error.log' }}</span>
+        <span class="muted small">{{ tail|length }} line{{ '' if tail|length == 1 else 's' }}</span>
+      </summary>
+      {% if tail %}
+      <pre class="file">{{ tail|join('\n') }}</pre>
+      {% else %}
+      <p class="muted small">No recent lines — the log is empty or does not exist on this host.</p>
+      {% endif %}
+    </details>
   </details>
   {% endfor %}
 </section>
@@ -409,7 +588,7 @@ sudo nginx -t && sudo systemctl reload nginx</pre>
 </dialog>
 {% endif %}
 
-{% if site.managed %}
+{% if site.managed and not site.disabled %}
 {% for block in site.managed_blocks %}
 {% if block.uncovered and block.can_issue %}
 <dialog id="issue-{{ block.block|replace('.', '-') }}" {{ 'open' if open_issue and open_issue == block.block else '' }}>
@@ -436,6 +615,40 @@ sudo nginx -t && sudo systemctl reload nginx</pre>
   </form>
 </dialog>
 {% endif %}
+{% endfor %}
+
+{% for block in site.managed_blocks %}
+<dialog id="remove-names-{{ loop.index }}" {{ 'open' if open_remove and open_remove == block.block else '' }}>
+  <form method="post" action="/sites/{{ site.key }}/remove-names">
+    <input type="hidden" name="block" value="{{ block.block }}">
+    <div class="dialog-head">
+      <h2>Remove names from {{ block.block }}</h2>
+      <button type="button" class="dialog-x" data-close aria-label="close">×</button>
+    </div>
+    <div class="dialog-body">
+      {% if remove_error %}<p class="error">{{ remove_error }}</p>{% endif %}
+      <p class="muted small">This block serves
+        {% for name in block.names %}<span class="chip">{{ name }}</span>{% endfor %}.
+        The first name is the block's identity (and its certificate's name), so it cannot go.</p>
+      <label>names to remove — one per line, or comma separated
+        <textarea name="names" rows="2" required placeholder="{{ block.names[-1] }}">{% if remove_form and remove_form.get('block') == block.block %}{{ remove_form.get('names', '') }}{% endif %}</textarea>
+      </label>
+      <fieldset>
+        <legend>apply on</legend>
+        <input type="hidden" name="hosts_requested" value="1">
+        {% for host in site.hosts %}
+        <label class="check"><input type="checkbox" name="host_{{ host }}" checked> {{ host }}</label>
+        {% endfor %}
+      </fieldset>
+      <p class="hint">Only the <span class="mono">server_name</span> line and the port-80 redirect
+        change. The certificate keeps the removed names in its SANs, which is harmless.</p>
+    </div>
+    <div class="dialog-foot">
+      <button type="button" class="button ghost" data-close>{{ ico('x') }}Cancel</button>
+      <button class="button primary">{{ ico('eye') }}Preview</button>
+    </div>
+  </form>
+</dialog>
 {% endfor %}
 
 {% for block in site.managed_blocks %}

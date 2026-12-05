@@ -111,6 +111,28 @@ def preview_text(config: Config, request: ChangeRequest, current: str = "") -> d
         return {"kind": "none", "path": path, "text": text,
                 "note": "Only the server_name line moves (and the `# names:` line that describes "
                         "it): every location, header and comment in the block stays as it is."}
+    if request.action == "remove-names":
+        path = "/etc/nginx/sites-available/%s" % request.site
+        if not current:
+            return {"kind": "none", "path": path, "text": "",
+                    "note": "The block's server_name line loses those names, and the port-80 "
+                            "redirect block is rewritten for the rest. The certificate is left "
+                            "alone: its SANs still list the removed names, which is harmless."}
+        site = module.Site(path=path, enabled=True, raw=current)
+        block = next((b for b in site.blocks_meta
+                      if b["block"] == request.block or request.block in b["names"]), None)
+        if block is None:
+            return {"kind": "none", "path": path, "text": "",
+                    "note": "That block is no longer in the file this host reported."}
+        remaining = [name for name in block["names"] if name not in request.names]
+        body = site.raw[block["start"]:block["end"]]
+        text = site.raw[:block["start"]] + module.add_names_to_block_text(body, remaining) \
+            + site.raw[block["end"]:]
+        text = module._update_names_header(text, block, remaining)
+        text = module._update_http_redirects(text, block["names"], remaining)
+        return {"kind": "none", "path": path, "text": text,
+                "note": "The server_name line (and its `# names:` comment) loses those names, and "
+                        "the port-80 redirect is rewritten for the rest. Nothing else moves."}
     if request.action == "edit-block":
         path = "/etc/nginx/sites-available/%s" % request.site
         if not current:
