@@ -2,7 +2,7 @@
 
 For a coding agent. Read `DESIGN.md` completely first; it holds every decision, schema, contract and
 route. This file only orders the work. Section references (§) point into `DESIGN.md`.
-Status: plan only, nothing built · 2026-12-03.
+Status: phases 0–5 implemented and packaged; phase 6 (the hosts) not started. Current state: `NOTES.md`; review: `REVIEW-2026-12-05.md`. · 2026-12-03
 
 ## 0. Working rules
 
@@ -44,7 +44,7 @@ TOTP guards changes with a 20-minute window; destructive operations stay on the 
 
 ## 1. Phase 0 — setup and owner gates (parallel with Phase 1)
 
-- [ ] **T0.1 Source control.** `git init` in `nginx-console/` (not the parent — the other runbooks stay
+- [x] **T0.1 Source control.** `git init` in `nginx-console/` (not the parent — the other runbooks stay
       out of it), a `.gitignore` for `__pycache__/`, `*.pyc`, `vendor/`, `NOTES.local.md`, and one commit
       with `DESIGN.md` + `PLAN.md`. **Done when** `git log --oneline` shows one commit and
       `git status` is clean. Every later task is a commit on top.
@@ -52,17 +52,17 @@ TOTP guards changes with a 20-minute window; destructive operations stay on the 
       `openssl` 3.0.2, `dig`/`certbot`/`curl`/`flock`/`sudo` all present, ports 9100 and 9000 free,
       `/root` 0700, `/root/work` present, 13–14 GB free. Re-check only if a host is rebuilt;
       `deploy/bundle.sh` takes the Python minor and platform from here.
-- [ ] **[host]** Create `nginxadmin` on both hosts (§4, `-r -U -M -s /usr/sbin/nologin`). Generate
+- [x] **[host]** Create `nginxadmin` on both hosts (§4, `-r -U -M -s /usr/sbin/nologin`). Generate
       `secret.key` once (`python3 -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"`
       on a dev machine), copy the **same** file to `/etc/nginx-console/secret.key` (0600 root) on both
       hosts. Write `/etc/nginx-console/database_url` (0600 root) with the existing credentials, host
       `192.168.2.3`, port 5433, `sslmode=require`.
-- [ ] **[host]** Create `/root/work/nginx-console/{releases,bin,backups}` (0700 root) on both hosts —
+- [x] **[host]** Create `/root/work/nginx-console/{releases,bin,backups}` (0700 root) on both hosts —
       the one place root-only artefacts live (bundles, the admin CLI, the backup job and its archives).
-- [ ] **[host]** Prove api02 reaches the DB by running `nginx-console-admin migrate` there as well
+- [x] **[host]** Prove api02 reaches the DB by running `nginx-console-admin migrate` there as well
       (idempotent no-op). There is no health endpoint and no DB client on the hosts, so this is the
       only direct check.
-- [ ] **[owner]** Register the DNS names for the first real site (below) — the CNAMEs and the acme-dns
+- [x] **[owner]** Register the DNS names for the first real site (below) — the CNAMEs and the acme-dns
       registration copy that the console cannot do. This is the only Phase 0 item that is genuinely
       the human's.
 
@@ -70,21 +70,21 @@ TOTP guards changes with a 20-minute window; destructive operations stay on the 
 
 Everything here runs offline against fake roots. Spec: §5.
 
-- [ ] **T1.1 Scaffold + seams.** Single-file stdlib-only helper with `#!/usr/bin/python3 -I`, argument
+- [x] **T1.1 Scaffold + seams.** Single-file stdlib-only helper with `#!/usr/bin/python3 -I`, argument
       parsing, the `NAP_*` environment overrides, `flock`, and the JSON envelope/exit-code plumbing
       (§5.7). Create `tests/helper/conftest.py` with a fixture that builds a temp `nginx/` and
       `letsencrypt/` tree plus stub `certbot`, `nginx`, `systemctl`, `openssl` (or real openssl),
       `curl`, `dig`.
       *Done when:* `nginx-add-proxy test --json` runs against the stubs and returns the envelope.
-- [ ] **T1.2 Validation.** Implement §5.4. Create `tests/vectors/names.json` (valid and invalid names,
+- [x] **T1.2 Validation.** Implement §5.4. Create `tests/vectors/names.json` (valid and invalid names,
       ports, hosts, max-body, leading `-`, injection strings such as `127.0.0.1; }`).
       *Done when:* the helper passes every vector.
-- [ ] **T1.3 `inventory`.** Cert scan, renewal-hook detection, tolerant nginx parser, managed-header
+- [x] **T1.3 `inventory`.** Cert scan, renewal-hook detection, tolerant nginx parser, managed-header
       parsing including legacy single-line markers, `cert_owned`, `missing_in_cert`. Schema §5.8.
       Fixtures: a multi-block shared file like `planckly`, a managed legacy file, a managed new-format
       file, an orphan cert, an expired cert, a vhost pointing at a missing cert path.
       *Done when:* golden JSON tests pass and no output contains `PRIVATE KEY`.
-- [ ] **T1.4 `add` (single and multi-name).** Port the bash behaviour first, then add `--alias`.
+- [x] **T1.4 `add` (single and multi-name).** Port the bash behaviour first, then add `--alias`.
       Reuse the **existing vhost template verbatim**, with `server_name` as a list on both server
       blocks; write the full header (§5.3). Implement §5.5 including `name_in_use`, `site_exists`,
       `lineage_conflict`, prerequisites, dry-run plan, atomic write, `nginx -t` rollback, reload, probes
@@ -93,18 +93,18 @@ Everything here runs offline against fake roots. Spec: §5.
       `--dry-run` output (golden test; whitespace-only header additions allowed); (b) a 3-name `add`
       issues one certificate with the primary first and all names as SANs (assert the stub certbot argv);
       (c) every `add`-related row of the test matrix in section 8 of this file passes.
-- [ ] **T1.5 `add-names`.** §5.6: `covered` vs `expand`, `cert_not_owned`, backups, re-render,
+- [x] **T1.5 `add-names`.** §5.6: `covered` vs `expand`, `cert_not_owned`, backups, re-render,
       rollback table.
       *Done when:* tests cover covered/expand/not-owned/nothing-to-add/name-in-use, certbot argv keeps
       every existing SAN and the primary first, and each failure row leaves the stated state.
-- [ ] **T1.6 Signals and concurrency.** SIGTERM trap with rollback of a half-applied vhost; a second
+- [x] **T1.6 Signals and concurrency.** SIGTERM trap with rollback of a half-applied vhost; a second
       concurrent run exits 7.
       *Done when:* tests send SIGTERM mid-run (stub certbot sleeps) and assert the vhost and symlink
       are restored; two parallel runs yield one exit 7.
-- [ ] **T1.7 Legacy forwarding.** Rename the old script to `nginx-add-proxy-legacy` in the install
+- [x] **T1.7 Legacy forwarding.** Rename the old script to `nginx-add-proxy-legacy` in the install
       layout; `prepare` and `remove` `os.execv` into it; `list` text output unchanged.
       *Done when:* a test shows `prepare`/`remove` argv reach the legacy stub unchanged.
-- [ ] **T1.8 [host] Manual check on api01.** Install the helper next to the legacy script (do not
+- [x] **T1.8 [host] Manual check on api01.** Install the helper next to the legacy script (do not
       replace anything live), run `inventory --json` and `add NAME PORT --dry-run --json` for a name that
       does not exist yet. Compare with `nginx-add-proxy-legacy list`.
       *Done when:* the owner reports the output matches reality. **Gate for Phase 3.**
@@ -113,36 +113,36 @@ Everything here runs offline against fake roots. Spec: §5.
 
 Spec: §6.1–6.5. Needs only a local Postgres.
 
-- [ ] **T2.1 Project + config.** `pyproject.toml`, `requirements.lock` (hashes), ruff config, package
+- [x] **T2.1 Project + config.** `pyproject.toml`, `requirements.lock` (hashes), ruff config, package
       layout (§6.2), `config.py` (config.json + `$CREDENTIALS_DIRECTORY`, falling back to
       `/etc/nginx-console/*` and env vars for dev), `python -m nginx_console serve` on 127.0.0.1:9100.
       *Done when:* the login page renders against the test DB and a login succeeds; with the test DB
       stopped the process stays up and the login page shows the database error without hanging. No
       health endpoint is added — see `DESIGN.md` §1 non-goals.
-- [ ] **T2.2 Migrations.** `0001_init.sql` exactly as §6.4, the runner with advisory lock, version check
+- [x] **T2.2 Migrations.** `0001_init.sql` exactly as §6.4, the runner with advisory lock, version check
       at start, `migrate` command.
       *Done when:* migrate is idempotent, two concurrent runs both finish cleanly, the service refuses to
       start on a behind schema.
-- [ ] **T2.3 Security primitives.** `security.py`: argon2 (threadpool), TOTP with step and replay claim,
+- [x] **T2.3 Security primitives.** `security.py`: argon2 (threadpool), TOTP with step and replay claim,
       Fernet, token generation and hashing, and the step-up window helper
       (`mark_stepup(session, 20 min)` / `stepup_ok(session)`), which is the only place the 20 minutes is
       defined.
       *Done when:* unit tests cover replay refusal, ±1 step window, wrong code, key mismatch failing
       closed, and that a session inside its window passes without a code while one at or past the boundary
       does not.
-- [ ] **T2.4 Login, sessions, lockout.** §6.5: single login form **without a TOTP field**, generic
+- [x] **T2.4 Login, sessions, lockout.** §6.5: single login form **without a TOTP field**, generic
       errors, dummy verify for unknown users, progressive lockout, session cookie flags, idle/absolute
       expiry, Origin check, security headers (§6.9), and the `Local`/`UTC` toggle writing
       `sessions.tz_mode`.
       *Done when:* the auth rows of the test matrix pass.
-- [ ] **T2.5 Invites + admin CLI.** Invite acceptance (password, QR via segno, first-code confirm),
+- [x] **T2.5 Invites + admin CLI.** Invite acceptance (password, QR via segno, first-code confirm),
       `admin invite/list/disable`, `deploy/nginx-console-admin` wrapper, "reset access", and
       `admin set-db-url` (URL on stdin, `SELECT 1` proof, atomic 0600 write, prints the restart command,
       never echoes the URL — §8).
       *Done when:* a new admin can be created from the CLI and complete enrolment in a test; an invite
       cannot be reused or used after expiry; `set-db-url` refuses a bad URL without touching the file and
       replaces a good one with mode 0600.
-- [ ] **T2.6 Roles, step-up dependency, audit.** `require_role`, `require_stepup` dependency (asks for a
+- [x] **T2.6 Roles, step-up dependency, audit.** `require_role`, `require_stepup` dependency (asks for a
       code only outside the window), audit writer, `authz.denied` events.
       *Done when:* an operator gets 403 on `/users` and `/audit` and the denial is in `audit`.
 
@@ -150,49 +150,50 @@ Spec: §6.1–6.5. Needs only a local Postgres.
 
 Spec: §6.6, §6.7, §6.9. Start only after T1.8 so real output shapes are known.
 
-- [ ] **T3.1 `helper.py`.** Build argv from a validated `ChangeRequest`, run under `sudo -n`, stream
+- [x] **T3.1 `helper.py`.** Build argv from a validated `ChangeRequest`, run under `sudo -n`, stream
       stderr, parse stdout JSON, timeouts, SIGTERM-to-sudo cancellation. Tests run it against the fake
       helper script (a small Python script that emits canned stdout/stderr/exit codes).
       *Done when:* tests cover success, nonzero exit, invalid stdout, timeout, and that argv never goes
       through a shell.
-- [ ] **T3.2 Queue.** Claim query, chained `depends_on`, cancel sweep, startup recovery, output append
+- [x] **T3.2 Queue.** Claim query, chained `depends_on`, cancel sweep, startup recovery, output append
       and 200 KB tail cap, one running job per host. The claim runs inside a `SAVEPOINT`: without it a
       violation of `jobs_one_running_per_host` aborts the transaction, so catch it, roll back to the
       savepoint and retry on the next tick.
       *Done when:* tests simulate two "hosts" against one DB: a chained api01→api02 pair runs in order,
       an api01 failure cancels api02, a second running job on the same host is impossible, and a
       restart mid-job marks it failed.
-- [ ] **T3.3 Snapshots.** Snapshot loop, `refresh_requested`, staleness, `config_hash`/`app_version`,
+- [x] **T3.3 Snapshots.** Snapshot loop, `refresh_requested`, staleness, `config_hash`/`app_version`,
       flag derivation (`<30 days`, expired, orphan, path missing, no renew_hook, `missing_in_cert`).
       *Done when:* given canned inventory JSON for two hosts the overview, `/certs` and `/sites` render
       both hosts, mark a stale host, and show every flag.
-- [ ] **T3.4 Templates and base UI.** Base layout, vendored `htmx.min.js` (pinned, checksum noted),
-      the stylesheet, overview, certs and sites pages.
+- [x] **T3.4 Templates and base UI.** Base layout, the plain per-widget scripts (no htmx — decided
+      2026-12-03), the stylesheet, overview, certs and sites pages.
       *Done when:* pages render without any inline script or style and pass the CSP.
 
 ## 5. Phase 4 — the change flow
 
 Spec: §6.8. This is the product.
 
-- [ ] **T4.1 `ChangeRequest` + hashing.** Pydantic models for `add` and `add-names`, normalisation
+- [x] **T4.1 `ChangeRequest` + hashing.** Pydantic models for `add` and `add-names`, normalisation
       (lowercase, de-dupe, primary first, sorted rest), `args_hash`, `deny_ports`, upstream allow-list,
       shared vectors.
       *Done when:* the same vectors the helper uses pass in the app, and equal requests hash equal.
-- [ ] **T4.2 Preview.** `POST /changes/preview` and `GET /changes/{group}` (htmx polling), per-host
+- [x] **T4.2 Preview.** the review page and `GET /changes/{group}` (the page refreshes itself),
+      per-host
       result cards: prerequisites table with the exact CNAME to create, `cert.mode`, added names, diff,
       warnings, `reachable`.
       *Done when:* with the fake helper, previews for two hosts render, a prerequisite failure on one
       host is shown per name, and an unselected host creates no job.
-- [ ] **T4.3 Apply.** `POST /changes/{group}/apply` behind `require_stepup`; verifies freshness,
+- [x] **T4.3 Apply.** **Begin Process** on the review page behind `require_stepup`; verifies freshness,
       ownership, success of every preview and no earlier apply (unique index); creates chained jobs;
       stores nothing from the request except the group id and, when one was needed, the code.
       *Done when:* a stale preview, another user's preview, a failed preview, and a second apply are all
       refused and audited; an apply inside an active step-up window succeeds with no code field, and one
       outside it without a code is refused and audited.
-- [ ] **T4.4 Live logs.** `GET /jobs/{id}/stream` SSE with keepalive, job pages, job list,
+- [x] **T4.4 Live logs.** `GET /jobs/{id}/stream` SSE with keepalive, job pages, job list,
       queued-job cancel behind `require_stepup`.
       *Done when:* a test client receives incremental output and the terminal status event.
-- [ ] **T4.5 Forms.** `/sites/new`: names textarea (first line primary; newline or comma separated),
+- [x] **T4.5 Forms.** `/sites/new`: names textarea (first line primary; newline or comma separated),
       **upstream dropdown from `config.upstream_hosts`**, **free-text port**, max body, host checkboxes.
       `/sites/{site}/add-names` with current names, coverage and a textarea; an **Add names** button on
       every managed site in `/sites`.
@@ -202,9 +203,9 @@ Spec: §6.8. This is the product.
 
 ## 6. Phase 5 — users, audit, packaging
 
-- [ ] **T5.1 Users and audit pages.** Admin-only list, invite, role change, disable/enable, reset
+- [x] **T5.1 Users and audit pages.** Admin-only list, invite, role change, disable/enable, reset
       access, with the self-protection rules (§6.5); audit page with filters and pagination.
-- [ ] **T5.2 Packaging.** `deploy/bundle.sh` (wheels via `pip install --target … --only-binary=:all:`
+- [x] **T5.2 Packaging.** `deploy/bundle.sh` (wheels via `pip install --target … --only-binary=:all:`
       for the recorded Python minor and platform, byte-compiled, tarball), `deploy/install.sh`,
       `deploy/nginx-console.service`, `deploy/sudoers`, `deploy/vhost-snippet.conf`,
       `deploy/nginx-console-admin`, `deploy/nginx-console-backup.{sh,service,timer}`,
@@ -212,13 +213,13 @@ Spec: §6.8. This is the product.
       *Done when:* `visudo -cf deploy/sudoers` passes, `systemd-analyze verify` passes for all three
       units, the service unit contains none of the forbidden sandbox directives (a test greps for
       them), and the bundle size is recorded in `NOTES.md` (budget 80 MB).
-- [ ] **T5.3 Runbook** (`RUNBOOK.md`): invite the first admin; add a site; add a name to a site
+- [x] **T5.3 Runbook** (`RUNBOOK.md`): invite the first admin; add a site; add a name to a site
       (including the `prepare` + CNAME + registration copy that must precede it, per name, on each
       host); what to do when certbot or a CNAME check fails; reset a user; rotate the database password
       (`nginx-console-admin set-db-url` on both hosts, then restart, then log in); rotate nothing else
       without reading the `secret.key` warning; restore `/etc/nginx-console` from an archive; what the
       `Local`/`UTC` toggle does; roll back the vhost cutover.
-- [ ] **T5.4 Backup job.** `deploy/nginx-console-backup.sh` — `tar czf` of `/etc/nginx-console` (and
+- [x] **T5.4 Backup job.** `deploy/nginx-console-backup.sh` — `tar czf` of `/etc/nginx-console` (and
       nothing else) into `/root/work/nginx-console/backups/<host>-<date>.tar.gz`, 0600, then
       `find … -mtime +30 -delete` — plus a `.service` (`Type=oneshot`) and a `.timer`
       (`OnCalendar=*-*-* 03:10:00`, `RandomizedDelaySec=10m`, `Persistent=true`). Staggered after the
@@ -227,7 +228,7 @@ Spec: §6.8. This is the product.
       `config.json`, `secret.key` and `database_url`; the retention line removes a 31-day-old fixture
       and keeps a 29-day-old one; and a same-day re-run is deterministic (replaces the file, does not
       leave two).
-- [ ] **T5.5 Host README.** `deploy/README-host.md` — the map of the installation, installed by
+- [x] **T5.5 Host README.** `deploy/README-host.md` — the map of the installation, installed by
       `install.sh` as `/root/work/nginx-console/README.md` (0644). It must list, with the real paths:
       the three config files and what each is for; the app tree and which release is installed; the
       helper and `-legacy`; the sudoers file and the three commands it allows; the unit names, the

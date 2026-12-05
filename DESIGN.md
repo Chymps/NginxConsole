@@ -35,7 +35,7 @@ Non-goals (v1)
 | Area | Decision | Replaces |
 |---|---|---|
 | Language | **Python 3.10+** (system `python3`; Ubuntu 22.04 ships 3.10) | Node 20 + nvm + Fastify |
-| Web | FastAPI + uvicorn, server-rendered Jinja2 + htmx, native `EventSource` for logs | React + Vite |
+| Web | FastAPI + uvicorn, server-rendered Jinja2, plain per-widget scripts, native `EventSource` for logs | React + Vite, htmx |
 | DB access | psycopg 3 + plain SQL migrations (~40-line runner) | Prisma |
 | Dependencies on hosts | pre-built wheels vendored into `/opt/nginx-console/vendor`; no pip, venv or compiler on hosts | `/home/nginxadmin/.nvm` (~150 MB) |
 | Helper | `nginx-add-proxy` ported to **one stdlib-only Python file**; adds multi-name, `add-names`, `inventory`, `--json` | bash script |
@@ -104,6 +104,8 @@ Cmnd_Alias NGINX_CONSOLE = \
     /usr/local/sbin/nginx-add-proxy add-block *, \
     /usr/local/sbin/nginx-add-proxy add-names *, \
     /usr/local/sbin/nginx-add-proxy issue-cert *, \
+    /usr/local/sbin/nginx-add-proxy extract-block *, \
+    /usr/local/sbin/nginx-add-proxy lift-shared *, \
     /usr/local/sbin/nginx-add-proxy register *, \
     /usr/local/sbin/nginx-add-proxy inventory --json
 nginxadmin ALL=(root) NOPASSWD: NGINX_CONSOLE
@@ -223,9 +225,10 @@ The helper is the privileged seam, so it is the most carefully specified part.
 | `add NAME PORT [--alias NAME]... [--host ADDR] [--max-body SIZE] [--dry-run] [--json]` | `NAME` is the primary. `--alias` repeatable. Backwards compatible with `add DOMAIN PORT`. |
 | `add-block SITE NAME PORT [--alias NAME]... [--host ADDR] [--max-body SIZE] [--dry-run] [--json]` | Another server block **inside an existing managed file**, with its own certificate lineage. Existing blocks keep their exact text. |
 | `add-names SITE [--block BLOCK] NAME [NAME]... [--dry-run] [--json]` | Adds names to one block and expands **that block's** certificate. `--block` is required once a file holds more than one block. |
-| `issue-cert SITE --block BLOCK [--dry-run] [--json]` | Issue the certificate a block's existing names need, without touching the vhost. |
+| `issue-cert SITE --block BLOCK [--dry-run] [--json]` | Issue the certificate a block's existing names need. It only repoints that block's two `ssl_certificate` lines (and its `# cert-name:` line), so a bespoke block keeps its locations, `if` blocks and headers; a lineage another block also uses is refused (`cert_not_owned`) rather than expanded. |
 | `lift-shared SITE [--dry-run] [--json]` | **Moves http-level definitions**: takes `log_format`/`map`/`geo`/`upstream` out of a site file and appends them, once, to `conf.d/nginx-console-shared.conf`. Same http scope either way, so nothing changes for any site; both files gated by one `nginx -t` and one reload, rolled back on failure. It is what makes a block that uses them extractable (§6.11). |
-| `extract-block SITE BLOCK [--dry-run] [--keep-cert] [--json]` | **Moves one block**: writes it byte for byte into a managed file of its own and removes it from the old one, with one `nginx -t` gate and one reload, rolling both files back on failure. Issues a certificate for the moved block when it was sharing one (§6.10). |`n| `register NAME [NAME]... [--dry-run] [--json] [--share] [--adopt]` | **Additive**: register names with acme-dns and return the CNAME target to create. Writes only `registrations.json` (atomic, 0600, one backup); no nginx write, no certificate, no reload. `--share` adds the credentials to the JSON for the console to copy to the other host; `--adopt` writes the registrations read from **stdin**, which is how the second host gets the same account without a second API call or a password in argv. |
+| `extract-block SITE BLOCK [--dry-run] [--keep-cert] [--json]` | **Moves one block**: writes it byte for byte into a managed file of its own and removes it from the old one, with one `nginx -t` gate and one reload, rolling both files back on failure. Issues a certificate for the moved block when it was sharing one (§6.10). |
+| `register NAME [NAME]... [--dry-run] [--json] [--share] [--adopt]` | **Additive**: register names with acme-dns and return the CNAME target to create. Writes only `registrations.json` (atomic, 0600, one backup); no nginx write, no certificate, no reload. `--share` adds the credentials to the JSON for the console to copy to the other host; `--adopt` writes the registrations read from **stdin**, which is how the second host gets the same account without a second API call or a password in argv. |
 | `inventory --json` | Read-only snapshot of nginx, certs, sites (§5.8). |
 | `test [--json]` | `nginx -t`, for a human; not reachable from the console (§4). |
 | `list` | human text, unchanged. |
@@ -233,11 +236,17 @@ The helper is the privileged seam, so it is the most carefully specified part.
 
 ### 5.3 Site model
 
-A **site** is one managed vhost file `sites-available/<primary>.conf` (symlinked in `sites-enabled`)
-holding **one or more server blocks**. Every block is an HTTPS server block whose `server_name` lists
-that block's names, proxying to one upstream, and every block owns **its own certificate lineage**,
-named after the block's primary name and covering all of that block's names. A file with one block is
-the common case; `add-block` appends another without touching the existing text.
+A **site** is one managed vhost file `sites-available/<primary>` (symlinked in `sites-enabled`; new
+files carry no `.conf`, and discovery accepts either name) holding **one or more server blocks**.
+Every block is an HTTPS server block whose `server_name` lists that block's names, proxying to one
+upstream, and every block owns **its own certificate lineage**, named after the block's primary name
+and covering all of that block's names. Each block is paired with a `listen 80` redirect block for the
+same names (`add` and `add-block` write it; `add-names` keeps it in step), because a managed file has
+no other port-80 listener and `http://newname` would otherwise fall through to the default server. A
+file with one block is the common case; `add-block` appends another without touching the existing text.
+
+A file counts as **managed** only when its leading header carries the marker — not when the words
+appear somewhere in a comment — because that is what decides whether the helper may edit it.
 
 The header written by the helper, once per block (the first line of the file is still the marker):
 
@@ -279,8 +288,8 @@ domain:
   shape of the address.
 
 Shared test vectors live in `tests/vectors/names.json` and are used by **both** the helper tests and
-the app tests so the two validators cannot drift; the suffix and allow-list cases are app-only and live
-in `tests/vectors/console.json`.
+the app tests so the two validators cannot drift; the suffix and allow-list cases are app-only and
+live in `tests/app/test_validate.py`.
 
 ### 5.5 `add` algorithm
 
@@ -414,9 +423,10 @@ Every external path and binary is overridable by environment variable (`NAP_NGIN
 them. Tests point them at a temp tree with stub binaries; **no test ever touches real nginx or
 certbot**.
 
-On SIGTERM the helper must stop cleanly and roll back any half-applied vhost (the console cancels a
-job by signalling `sudo`, which relays the signal to the root child; the console cannot `killpg` a
-root process).
+On SIGTERM/SIGINT/SIGHUP the helper restores every file it has written since the last successful
+commit, prints what it restored and exits 128+signal. The console starts each job in its own process
+group and signals the *group*, so `sudo` dying cannot orphan the root child (killing a process group
+owned by root is allowed — only signalling an arbitrary root pid is not).
 
 ## 6. Console application
 
@@ -599,7 +609,7 @@ direct way to prove a host can reach the database.
 | Login | username + password only. A stolen password reads the inventory; it cannot change anything, because every state-changing action needs a code (§ Step-up). |
 | Lockout | per username: from the 5th consecutive **password** failure lock for `min(15 min, 30 s × 2^(n−5))`; success resets. A wrong TOTP on a step-up counts too. Progressive, so a stranger cannot hold an account locked for long. |
 | Session | random 32-byte token, only its sha256 in the DB; cookie `__Host-nc_session` (`Secure`, `HttpOnly`, `SameSite=Strict`, `Path=/`); idle 8 h, absolute 24 h; new token on login; all of a user's sessions deleted on role change, disable, or access reset. |
-| CSRF | `SameSite=Strict` plus: every non-GET must carry an `Origin` that matches `base_url`; reject if missing. |
+| CSRF | `SameSite=Strict` plus: every non-GET must carry an `Origin` that matches `base_url`; reject if missing. Enforced once, in the app middleware, so a new route cannot forget it; a refusal is audited. |
 | Step-up | every state-changing POST (apply, cancel, user admin, own password/TOTP change) needs a TOTP code **unless** the session is already stepped up: `sessions.stepup_until > now()`. A successful check sets `stepup_until = now() + 20 min`; login sets nothing (it carries no code), so the first change after signing in asks once and the next 20 minutes do not. One code per window, not one per click. Preview, logout and invite acceptance never need one. |
 | Roles | `operator`: everything the product does — see both hosts' certs and sites, add a proxy site, add names to an existing site, trigger a certificate expand, preview, apply, cancel a queued job, change own password and TOTP. `admin`: the same **plus** users and audit. Enforced by one dependency, `require_role`. Denials are audited. |
 | Invites | `python -m nginx_console admin invite NAME --role admin` or the admin UI creates a random token (24 h, single use, only its hash stored) and shows `base_url/invite/<token>` once. Accepting it sets the password, enrols TOTP (QR, first-code confirm). Re-inviting an existing user is "reset access": clears password and TOTP, kills sessions. This is also the bootstrap path for the first admin (run as root on the host). |
@@ -633,15 +643,17 @@ Each instance runs one background loop (about every 1 s):
    WHERE jobs.id = next.id RETURNING jobs.*;
    ```
    A unique-violation on `jobs_one_running_per_host` means a job is already running: sleep and retry.
-2. **Run** via `helper.py` with `asyncio.create_subprocess_exec` and an argv list, never a shell:
+2. **Run** via `helper.py` with an argv list, never a shell:
    `["sudo","-n",HELPER,"add",NAME,PORT,"--alias",A,…,"--host",H,"--max-body",M,"--json"]`
-   (`--dry-run` added for `preview`). stderr is appended to `jobs.output` about once a second;
-   stdout is parsed as the result JSON into `jobs.result`. Unparseable stdout fails the job
+   (`--dry-run` added for `preview`). The process starts in its own process group
+   (`start_new_session`) and its stderr is streamed line by line into `jobs.output`; stdout is
+   parsed as the result JSON into `jobs.result`. Unparseable stdout fails the job
    (`bad_helper_output`).
 3. **Finish**: `succeeded` iff exit 0 and `result.ok`; store `exit_code`; persist at most 200 KB of
    output (keep the tail); audit the result; for an `apply`, request an inventory refresh.
-4. **Timeout**: `apply_timeout_s` / `preview_timeout_s`; on expiry send SIGTERM to the `sudo` pid
-   (sudo relays it), wait 10 s, then mark failed. Do not use `killpg`.
+4. **Timeout**: `apply_timeout_s` / `preview_timeout_s`; on expiry send SIGTERM to the job's process
+   group — `sudo` alone would orphan the root helper — wait 10 s, then SIGKILL the group and mark it
+   failed. The waits are awaited, so the event loop is not blocked.
 5. **Sweep**: `UPDATE jobs SET status='cancelled' …` for queued jobs whose dependency is `failed` or
    `cancelled`.
 6. **Startup recovery**: any `running` job for this host becomes `failed` with the note
@@ -713,22 +725,26 @@ For `add`, the first name is the primary. `upstream_host` must equal one of `con
 
 | Route | Role | Purpose |
 |---|---|---|
-| `GET,POST /login`, `POST /logout` | none, any | |
-| `GET,POST /invite/{token}` | none | set password, enrol TOTP |
-| `GET /` | operator | per-host cards (nginx, version, `-t`, snapshot age, soonest expiry) and an alert list |
+| `GET,POST /login`, `POST /logout` | none, any | password login; the code is asked for changes, not sign-in |
+| `GET,POST /invite/{token}`, `POST /invite/{token}/confirm` | none | set password, scan the QR, prove one code; the invite is consumed only by the confirm |
+| `GET /` | operator | the host table, the site grid and the all-domains table (filtered in the browser, soonest expiry first) |
+| `GET /search?q=` | operator | sites, files, names, certificates and SANs, grouped by kind |
 | `GET /certs` | operator | lineages for both hosts with flags |
-| `GET /sites` | operator | vhosts by host; managed sites show name chips, cert expiry, coverage badge, **Add names** button |
-| `GET /sites/new` | operator | form: names (first line = primary, one per line or comma separated), upstream dropdown, port text field, max body (default 64m), target hosts |
-| `GET /sites/{site}/add-names` | operator | shows current names and cert coverage; textarea for new names; same preview/apply flow |
+| `GET /sites/new`, `POST /sites/new` | operator | names (first line = primary), upstream dropdown, port, max body, target hosts |
+| `GET /sites/{site}` | operator | block cards, *Domains needing attention*, *Shared directives*, *File contents*; the dialogs are also opened server-side by `?add=`, `?issue=`, `?addblock=`, `?lift=`, `?rename=`, `?help=hosts`, `?cli=blocks` |
+| `GET /sites/{site}/add-names` | operator | 302 to `/sites/{site}?add=1` (the dialog); the POST below is the change |
+| `POST /sites/{site}/add-names`, `/sites/{site}/blocks`, `/sites/{site}/blocks/{block}/issue`, `/sites/{site}/extract-block`, `/sites/{site}/lift-shared` | operator | one change each, through the chain in §6.8 |
 | `GET /changes/{group}`, `POST /changes/{group}/register` (inline), `POST /changes/{group}/recheck` | operator | §6.8 |
 | `GET /jobs`, `GET /jobs/{id}`, `GET /jobs/{id}/stream`, `POST /jobs/{id}/cancel` | operator | history, logs |
 | `GET,POST /users…` | admin | list, invite, change role, disable/enable, reset access |
 | `GET /audit` | admin | paginated, filter by user/action/host/date |
+| `GET /tz/{mode}` | operator | writes `sessions.tz_mode`, redirects back |
 
 Response headers on everything: `Content-Security-Policy: default-src 'self'; frame-ancestors 'none'`,
 `X-Content-Type-Options: nosniff`, `Referrer-Policy: same-origin`, `Cache-Control: no-store` on
-authenticated pages. Put `<meta name="htmx-config" content='{"includeIndicatorStyles":false}'>` in the
-base template so htmx adds no inline styles. Autoescape on; never mark user data `|safe`.
+authenticated pages. No htmx: the change page refreshes with `<meta http-equiv="refresh">` and the
+job log uses `EventSource`, so no third-party bundle and no inline style is needed. Autoescape on;
+never mark user data `|safe`.
 
 **Time display.** Every timestamp is stored as `timestamptz` (UTC) and rendered from it; nothing is
 stored in local time. The header carries a two-state toggle, `Local` / `UTC`, implemented as a plain
@@ -737,9 +753,73 @@ strict. `local` means `config.display_timezone` (default `Europe/London`), not t
 the browser's, because the server cannot read the browser's zone without script. Hours in job output stay
 verbatim; only the console's own timestamps are converted.
 
-Audit actions: `login.ok`, `login.fail`, `login.locked`, `logout`, `invite.created`, `invite.accepted`,
-`user.role`, `user.disable`, `user.enable`, `access.reset`, `change.preview`, `change.apply`,
-`job.finished`, `job.cancelled`, `authz.denied`.
+Audit actions: `login.ok`, `login.fail`, `login.locked`, `stepup.fail`, `stepup.locked`, `logout`,
+`request.origin_rejected`, `invite.created`, `invite.password_set`, `invite.confirmed`,
+`invite.accepted`, `user.role`, `user.disable`, `user.enable`, `access.reset`, `change.preview`,
+`change.apply`, `job.finished`, `job.cancelled`, `authz.denied`.
+
+### 6.10 Extracting a block into its own file
+
+A file that grew too many blocks can be untangled one block at a time, and a hand-written file can
+become managed the same way. `extract-block SITE BLOCK [--dry-run] [--keep-cert]`:
+
+- **`add-names` edits one line.** The block's `server_name` (and the `# names:` comment beside it) is rewritten and every other byte stays, so a hand-written body survives; the block card flags the features the simple proxy cannot express (`custom config`). The review page shows that as a git-style diff.
+- **The block's bytes move; they are not re-rendered.** Its locations, headers, `if` blocks and
+  comments are the reason it was hand-written, so the new file is a managed header plus the block
+  exactly as it was. Only the two `ssl_certificate` lines are rewritten, and only when the block gets
+  a certificate of its own.
+- **Zero downtime, by construction.** nginx serves the config it loaded, so both files are written
+  first and the reload happens once, after `nginx -t` passes. If the test fails, both files are put
+  back byte for byte, the new file and its `sites-enabled` link are removed, the rejected file is
+  archived, and nothing was ever reloaded — a change that fails leaves the running config untouched.
+  The whole operation takes the helper lock, so it cannot interleave with another change on the host.
+- **The certificate** is decided before anything is written: a block whose lineage is already named
+  after it takes that lineage with it (`reuse`); a block sharing somebody else's gets a certificate of
+  its own (`issue`, which needs the same prerequisites as any issue — a registration and a resolving
+  CNAME, or the change stops at the DNS step); `--keep-cert` shares it deliberately.
+- **The old certificate is left alone.** Its SANs still cover the moved names even though nothing
+  serves them from it. That is harmless — two valid certificates may cover one name, and browsers do
+  not care which was presented — so nothing re-issues it. The console flags it instead: the block on
+  the site page shows "also covered by `<lineage>`", with a tooltip saying nothing is removed.
+- **The old file stays.** Its other blocks stay where they were, its header is rewritten from the
+  block that is now first (that is what `blocks_meta` reads), and if it has no blocks left it stays
+  valid and enabled. Deleting a file is still a CLI act, never the console's.
+- A name served by another *file* is refused (`name_in_use`); the same name twice inside one file is
+  fine, because certbot already writes a `listen 80` redirect block beside every TLS block.
+
+### 6.11 Lifting a file's http-level directives
+
+`log_format`, `map`, `geo` and `upstream` are **http-level**: a site file may define them at the top
+and its blocks use them. They are not part of any block, so a block cannot carry them into a file of
+its own — and copying them would duplicate the definition, which nginx refuses (`unknown log format`,
+or a duplicate-name error). `lift-shared SITE` moves each one, **once**, into
+`/etc/nginx/conf.d/nginx-console-shared.conf`, which the host's `nginx.conf` already includes inside
+`http {}` before the sites.
+
+- **Safe because it is the same scope.** The directive is http-level in both places, so every site and
+  block that used it keeps resolving it; nothing is renamed, reordered or re-rendered, and the block
+  texts are untouched.
+- **One-time, by construction.** After the move the directive exists exactly once, in conf.d; the
+  verb then answers `nothing_to_lift`. A second copy cannot appear without nginx rejecting the config,
+  and a definition that already exists globally with *different* text is refused (`already_global`)
+  instead of the tool picking one.
+- **The same gate as everything else.** The site file and the conf.d file are both written, then one
+  `nginx -t`, then one reload; a failed test restores both files and removes the conf.d file if it did
+  not exist. It refuses outright (`include_missing`) when `nginx.conf` does not include `conf.d/*.conf`,
+  because the lifted directives would simply not be loaded.
+- **A prerequisite the console names before you hit it.** A block that uses one of its file's
+  http-level directives cannot move until it is lifted, and the console says so on the block card
+  (`needs lift`) and in the move dialog, where the move button is disabled with the reason. The
+  helper still refuses the split itself (`shared_definition`) if it is asked anyway, because the
+  console is not the only caller.
+- The console offers the lift from the site page: a panel names the directives the file defines and a
+  dialog explains the move, then the usual review → Begin Process chain.
+- **The lift is visible afterwards, per host.** The panel does not disappear with the site-file
+  directives: it lists, for each host, whether `conf.d/nginx-console-shared.conf` exists, what it
+  defines, which blocks of this file use each definition, and its exact text (the inventory ships the
+  file), and it adds `not loaded` when `nginx.conf` does not include `conf.d/*.conf`. A lift that was
+  never made, or did not survive, is therefore a fact on the page rather than a memory — which is what
+  "I already lifted it" needs in order to be checkable.
 
 ## 7. Security invariants (each has a test)
 
@@ -752,7 +832,9 @@ Audit actions: `login.ok`, `login.fail`, `login.locked`, `logout`, `invite.creat
 6. `operator` cannot reach `/users` or `/audit`; every denial is audited.
 7. `nginxadmin` has no read access under `/etc/nginx` or `/etc/letsencrypt`.
 8. The upstream host is always an allow-listed value; `deny_ports` is enforced server-side.
-9. A console outage never affects nginx; a DB outage only blocks logins, with a clear error.
+9. Every non-GET carries an `Origin` matching `base_url`; the middleware refuses and audits it, so no
+   route can be the one that forgot.
+10. A console outage never affects nginx; a DB outage only blocks logins, with a clear error.
 
 ## 8. Deployment
 
@@ -844,64 +926,3 @@ the host. Nothing is written to `/root/db_backup`.
 - A database dump inside the backup job, once a client on the hosts is acceptable; today the database is
   restored by re-inviting users.
 - An off-site copy of `/root/work/nginx-console/backups` (the archive currently never leaves the host).
-### 6.10 Extracting a block into its own file
-
-A file that grew too many blocks can be untangled one block at a time, and a hand-written file can
-become managed the same way. `extract-block SITE BLOCK [--dry-run] [--keep-cert]`:
-
-- **`add-names` edits one line.** The block's `server_name` (and the `# names:` comment beside it) is rewritten and every other byte stays, so a hand-written body survives; the block card flags the features the simple proxy cannot express (`custom config`). The review page shows that as a git-style diff.- **The block's bytes move; they are not re-rendered.** Its locations, headers, `if` blocks and
-  comments are the reason it was hand-written, so the new file is a managed header plus the block
-  exactly as it was. Only the two `ssl_certificate` lines are rewritten, and only when the block gets
-  a certificate of its own.
-- **Zero downtime, by construction.** nginx serves the config it loaded, so both files are written
-  first and the reload happens once, after `nginx -t` passes. If the test fails, both files are put
-  back byte for byte, the new file and its `sites-enabled` link are removed, the rejected file is
-  archived, and nothing was ever reloaded — a change that fails leaves the running config untouched.
-  The whole operation takes the helper lock, so it cannot interleave with another change on the host.
-- **The certificate** is decided before anything is written: a block whose lineage is already named
-  after it takes that lineage with it (`reuse`); a block sharing somebody else's gets a certificate of
-  its own (`issue`, which needs the same prerequisites as any issue — a registration and a resolving
-  CNAME, or the change stops at the DNS step); `--keep-cert` shares it deliberately.
-- **The old certificate is left alone.** Its SANs still cover the moved names even though nothing
-  serves them from it. That is harmless — two valid certificates may cover one name, and browsers do
-  not care which was presented — so nothing re-issues it. The console flags it instead: the block on
-  the site page shows "also covered by `<lineage>`", with a tooltip saying nothing is removed.
-- **The old file stays.** Its other blocks stay where they were, its header is rewritten from the
-  block that is now first (that is what `blocks_meta` reads), and if it has no blocks left it stays
-  valid and enabled. Deleting a file is still a CLI act, never the console's.
-- A name served by another *file* is refused (`name_in_use`); the same name twice inside one file is
-  fine, because certbot already writes a `listen 80` redirect block beside every TLS block.
-
-### 6.11 Lifting a file's http-level directives
-
-`log_format`, `map`, `geo` and `upstream` are **http-level**: a site file may define them at the top
-and its blocks use them. They are not part of any block, so a block cannot carry them into a file of
-its own — and copying them would duplicate the definition, which nginx refuses (`unknown log format`,
-or a duplicate-name error). `lift-shared SITE` moves each one, **once**, into
-`/etc/nginx/conf.d/nginx-console-shared.conf`, which the host's `nginx.conf` already includes inside
-`http {}` before the sites.
-
-- **Safe because it is the same scope.** The directive is http-level in both places, so every site and
-  block that used it keeps resolving it; nothing is renamed, reordered or re-rendered, and the block
-  texts are untouched.
-- **One-time, by construction.** After the move the directive exists exactly once, in conf.d; the
-  verb then answers `nothing_to_lift`. A second copy cannot appear without nginx rejecting the config,
-  and a definition that already exists globally with *different* text is refused (`already_global`)
-  instead of the tool picking one.
-- **The same gate as everything else.** The site file and the conf.d file are both written, then one
-  `nginx -t`, then one reload; a failed test restores both files and removes the conf.d file if it did
-  not exist. It refuses outright (`include_missing`) when `nginx.conf` does not include `conf.d/*.conf`,
-  because the lifted directives would simply not be loaded.
-- **A prerequisite the console names before you hit it.** A block that uses one of its file's
-  http-level directives cannot move until it is lifted, and the console says so on the block card
-  (`needs lift`) and in the move dialog, where the move button is disabled with the reason. The
-  helper still refuses the split itself (`shared_definition`) if it is asked anyway, because the
-  console is not the only caller.
-- The console offers the lift from the site page: a panel names the directives the file defines and a
-  dialog explains the move, then the usual review → Begin Process chain.
-- **The lift is visible afterwards, per host.** The panel does not disappear with the site-file
-  directives: it lists, for each host, whether `conf.d/nginx-console-shared.conf` exists, what it
-  defines, which blocks of this file use each definition, and its exact text (the inventory ships the
-  file), and it adds `not loaded` when `nginx.conf` does not include `conf.d/*.conf`. A lift that was
-  never made, or did not survive, is therefore a fact on the page rather than a memory — which is what
-  "I already lifted it" needs in order to be checkable.

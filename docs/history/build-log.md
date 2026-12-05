@@ -1153,3 +1153,15 @@ The first batch of `REVIEW-2026-12-05.md`, in its severity order.
   `add-names` no longer asks which of the two to edit.
 - **`managed` means the leading header says so.** The marker was searched for anywhere, so a comment
   mentioning it made a hand-written file editable (1.8).
+## Review fixes 4: documentation drift (2026-12-05)
+
+- **DESIGN.md**: the broken `|`n|` row split into `extract-block` and `register`; the sudoers block
+  and its paragraph now name the eight verbs; `sites-available/<primary>.conf` → `<primary>` plus the
+  port-80 redirect block; `managed` defined from the leading header; `issue-cert` described as the
+  certificate-line splice; `tests/vectors/console.json` (never existed) → the app validator tests;
+  htmx removed from the stack table and §6.9's meta tag; §6.10/§6.11 moved in front of §7 and their
+  run-together bullet split; §6.6 no longer claims `create_subprocess_exec`/no-`killpg`; §5.9 now
+  describes the implemented SIGTERM rollback; §6.5's CSRF row says the middleware enforces it; §6.9's
+  route table matches the real routes; audit actions and invariants updated (Origin is invariant 9).
+- **PLAN.md** status line and the phase 0–5 boxes; htmx wording in T3.4/T4.2, `apply` endpoint in T4.3.
+- **TESTING.md** and `dev/hosts/README.md`: "six" sudo commands → eight.

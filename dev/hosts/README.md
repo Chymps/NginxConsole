@@ -27,7 +27,7 @@ blocks, a default server, certbot's own comments, and a certificate shared by th
 ## What is real, and what is not
 
 Real: two separate filesystems, two nginx processes actually reloading, the helper invoked through
-`sudo` with the six allowed verbs and nothing else, the console running as `nginxadmin`, the sealed
+`sudo` with the eight allowed verbs and nothing else, the console running as `nginxadmin`, the sealed
 `acme_registrations` row in the shared database, the chain (dry run → real run) with `depends_on`,
 and the adopt job that copies a registration to the other host.
 
