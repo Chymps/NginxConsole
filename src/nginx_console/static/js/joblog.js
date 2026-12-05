@@ -19,6 +19,14 @@
   source.onmessage = function (event) {
     var payload;
     try { payload = JSON.parse(event.data); } catch (e) { return; }
+    if (payload.reset) {
+      /* The stored tail rolled over: the server sends the whole window again, so replace
+       * rather than append. */
+      log.textContent = payload.text || "";
+      log.scrollTop = log.scrollHeight;
+      lines = 1;
+      return;
+    }
     if (payload.line !== undefined) {
       if (lines === 0) { log.textContent = ""; }
       log.textContent += payload.line + "\n";

@@ -1103,3 +1103,23 @@ with the file text and "used by", lifted but not included) and the failed-run pa
 the JS harness opens the failed step; the smoke and the two-host walkthrough assert the panel before
 and after the lift. The whole suite, `ruff`, the JS harness, the smoke and the two-host walkthrough
 are green.
+
+## Review fixes 1: issue-cert, wildcards, job endpoints (2026-12-05)
+
+The first batch of `REVIEW-2026-12-05.md`, in its severity order.
+
+- **`issue-cert` no longer re-renders the block.** It repoints the two `ssl_certificate` lines and
+  updates `# cert-name:` when the lineage moves; locations, `if` blocks, headers and block 0's
+  http-level `map`/`log_format` survive. It refuses to expand a lineage another block also uses
+  (`cert_not_owned`, the button is gone from the cards) and a block with no certificate line
+  (`no_certificate`). `_retarget_cert` matches to the first `;`, so a path with a space works.
+- **`covers()` was inverted for wildcards**: `*.a.com` covers `x.a.com` and not `x.y.a.com`.
+- **The job stream and cancel were broken by `request.app.state`** where the function wanted the
+  app. Both fixed; the stream now also notices when the stored 64 KB tail rolls over and sends a
+  `reset` the page replaces itself from (previously it stopped updating).
+- **A registration's adopt result no longer drives the run timeline** (it is a list of name rows,
+  and produced the 500 after Register). Malformed ids on `/jobs/…` and `/changes/…` are 404, not a
+  database error.
+- Tests: `tests/app/test_http_jobs.py` is the first HTTP-level suite (real ASGI app, fake pool) and
+  covers the stream, the reset, cancel, the 404s and the adopt row; helper tests pin the splice and
+  the ownership refusals.

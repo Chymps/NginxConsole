@@ -145,7 +145,13 @@ def _cert(context, config: Config, result: dict, request: ChangeRequest) -> dict
     else:
         mode = cert.get("mode") or ("issue" if request.action == "add" else "expand")
     cert_name = cert.get("cert_name") or (request.names[0] if request.names else "")
-    names = (result.get("names") or {}).get("after") or list(request.names)
+    names = result.get("names") or {}
+    if isinstance(names, dict):
+        names = names.get("after") or list(request.names)
+    else:
+        # A register/adopt result carries a list of name rows; the timeline only needs the names.
+        names = [row.get("name") if isinstance(row, dict) else row for row in names] or \
+            list(request.names)
     rows = [("mode", mode), ("lineage", cert_name), ("covers", ", ".join(names))]
     if mode in ("reuse", "covered"):
         return _step("cert", state="done" if result else "pending",

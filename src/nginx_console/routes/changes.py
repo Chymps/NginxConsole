@@ -35,6 +35,14 @@ def _render(request: Request, name: str, context: dict, status_code: int = 200):
                                                        status_code=status_code)
 
 
+def _uuid_or_404(value: str, what: str = "job") -> None:
+    """A malformed id in the path must be a 404, not a query Postgres refuses."""
+    try:
+        uuid.UUID(value)
+    except (ValueError, TypeError) as exc:
+        raise HTTPException(status_code=404, detail="no such %s" % what) from exc
+
+
 def _selected_hosts(form, config: Config) -> list[str]:
     chosen = [host for host in config.hosts if form.get("host_" + host)]
     return chosen or list(config.hosts)
@@ -384,7 +392,9 @@ def _cards(rows: list[dict], change: ChangeRequest, config: Config) -> list[dict
             order.append(host)
         by_host[host][row["kind"]] = row
         by_host[host]["jobs"].append(row)
-        if row.get("result"):
+        if row.get("result") and row["kind"] != "adopt":
+            # An adopt result describes the registration copy, not the change: its `names` is a
+            # list of name rows, so it cannot drive the timeline (and 500'd the page when it did).
             by_host[host]["result_row"] = row
     cards = []
     for host in order:
@@ -444,6 +454,7 @@ def _card_state(card: dict) -> str:
 @router.get("/changes/{group}", response_class=HTMLResponse)
 async def change_page(request: Request, group: str):
     principal = auth.require_user(request)
+    _uuid_or_404(group, "change group")
     pool = request.app.state.pool
     rows = await _group_jobs(pool, group)
     if not rows:
@@ -492,6 +503,7 @@ async def change_recheck(request: Request, group: str):
     open from Begin Process, so this usually costs no code.
     """
     principal = auth.require_user(request)
+    _uuid_or_404(group, "change group")
     pool = request.app.state.pool
     form = await request.form()
     await auth.require_stepup(request, principal, form.get("totp"))
@@ -534,6 +546,7 @@ async def change_register(request: Request, group: str):
     back, so the record appears inside the step instead of on another page.
     """
     principal = auth.require_user(request)
+    _uuid_or_404(group, "change group")
     form = await request.form()
     await auth.require_stepup(request, principal, form.get("totp"))
     pool = request.app.state.pool
@@ -619,6 +632,7 @@ async def job_list(request: Request):
 @router.get("/jobs/{job_id}", response_class=HTMLResponse)
 async def job_page(request: Request, job_id: str):
     auth.require_user(request)
+    _uuid_or_404(job_id)
     pool = request.app.state.pool
     async with pool.connection() as conn:
         async with conn.cursor() as cur:
@@ -637,37 +651,48 @@ async def job_page(request: Request, job_id: str):
     return _render(request, "job.html", {"job": job, "crumbs_here": "job %s" % job_id[:8]})
 
 
+async def _stream_events(request: Request, job_id: str):
+    """The SSE body: new lines as they appear, then the status, until the job ends.
+
+    `sent` is the text already sent rather than a length. The stored tail is capped
+    (`jobs.TAIL_CHARS`), so once a job's output passes the cap its length stops growing and a
+    length comparison would silently stop sending lines — the window rolls instead, and the browser
+    is told to replace what it shows.
+    """
+    sent = ""
+    for _ in range(1800):
+        if await request.is_disconnected():
+            break
+        state = await jobs.tail(request.app, job_id)
+        output = state["output"]
+        if output != sent:
+            if output.startswith(sent):
+                for line in output[len(sent):].splitlines():
+                    yield "data: %s\n\n" % json.dumps({"line": line})
+            else:
+                yield "data: %s\n\n" % json.dumps({"reset": True, "text": output})
+            sent = output
+        yield "data: %s\n\n" % json.dumps({"status": state["status"]})
+        if state["status"] in ("succeeded", "failed", "cancelled"):
+            break
+        await asyncio.sleep(1.0)
+
+
 @router.get("/jobs/{job_id}/stream")
 async def job_stream(request: Request, job_id: str):
     auth.require_user(request)
-
-    async def events():
-        sent = 0
-        for _ in range(1800):
-            if await request.is_disconnected():
-                break
-            state = await jobs.tail(request.app.state, job_id)
-            output = state["output"]
-            if len(output) > sent:
-                chunk = output[sent:]
-                sent = len(output)
-                for line in chunk.splitlines():
-                    yield "data: %s\n\n" % json.dumps({"line": line})
-            yield "data: %s\n\n" % json.dumps({"status": state["status"]})
-            if state["status"] in ("succeeded", "failed", "cancelled"):
-                break
-            await asyncio.sleep(1.0)
-
-    return StreamingResponse(events(), media_type="text/event-stream",
+    _uuid_or_404(job_id)
+    return StreamingResponse(_stream_events(request, job_id), media_type="text/event-stream",
                              headers={"X-Accel-Buffering": "no", "Cache-Control": "no-store"})
 
 
 @router.post("/jobs/{job_id}/cancel")
 async def job_cancel(request: Request, job_id: str):
     principal = auth.require_user(request)
+    _uuid_or_404(job_id)
     form = await request.form()
     await auth.require_stepup(request, principal, form.get("totp"))
-    ok = await jobs.cancel_queued(request.app.state, job_id)
+    ok = await jobs.cancel_queued(request.app, job_id)
     await auth.audit(request, "job.cancelled", ok=ok, detail={"job": job_id})
     if not ok:
         raise HTTPException(status_code=409, detail="only a queued job can be cancelled")
