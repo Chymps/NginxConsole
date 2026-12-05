@@ -111,8 +111,6 @@
       <span class="muted small">{{ info.raw_bytes }} bytes — exactly what nginx reads</span>
       {% if info.raw_truncated %}<span class="tag warn">truncated</span>{% endif %}
     </summary><pre class="file">{{ info.raw }}</pre></details>
-    {% elif info %}
-    <p class="muted small">no file there — nothing has been lifted on {{ host }}.</p>
     {% endif %}
   </div>
   {% endfor %}
