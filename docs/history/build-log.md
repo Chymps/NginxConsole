@@ -1267,3 +1267,18 @@ inconsistencies. All of them are fixed:
 
 Evidence: `pytest -n auto` 439 passed, 1 skipped; `ruff` clean; `dev/smoke.py` green; the rig was
 rebuilt and `twins.py` green, `http://<name>` → 301 on both hosts, `nginx -t` successful on both.
+## VERIFY section C: the test and dev-loop claims (2026-12-05)
+
+- **`smoke.py` is re-runnable.** Its reset step now also removes the block a previous run extracted
+  (`loyalty.game.planckly.com`) as well as restoring `planckly` and removing the lifted conf.d file;
+  two consecutive runs against one dev server are both green (the second in 78 s).
+- **A stopped run fails at once.** `wait_for_run` watches for "was cancelled"/"stopped at the step"
+  and raises with the page, instead of waiting out the 120 s deadline for a success that cannot come.
+- **`twins.py` no longer hides its disk check.** When the process cannot reach the Docker API it
+  fails with the instruction to run from a shell that can; `TWINS_SKIP_DOCKER_CHECK=1` is the
+  explicit opt-out and prints that the console's File contents was used instead. Verified: with the
+  opt-out, twins is green and a manual `docker exec` on both containers shows the added name (3
+  occurrences: header, TLS block, port-80 redirect).
+- **The database-down startup is tested.** `tests/app/test_startup.py` runs the real lifespan with
+  `make_pool` failing and asserts `db_ready is False`, the error kept, and `/login` → 503 with the
+  explanation.

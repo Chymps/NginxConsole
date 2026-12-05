@@ -54,7 +54,7 @@ Start-Process .venv\Scripts\python.exe -ArgumentList '-u','dev\devserver.py' `
 ```
 
 `dev\smoke.py` walks the product over HTTP (login → preview → apply → add names → register → logout)
-and is the acceptance check used so far:
+and is the acceptance check. It resets what a previous run created, so it can be run twice against one server:
 
 ```powershell
 .venv\Scripts\python.exe dev\smoke.py

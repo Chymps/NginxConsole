@@ -54,7 +54,8 @@ def reset_demo_site() -> None:
     fake = pathlib.Path(__file__).resolve().parent / "fake-root"
     if not fake.exists():
         return
-    for name in (NEW_SITE, EXTRA_NAME, "demo.planckly.com", "fixme.planckly.com"):
+    for name in (NEW_SITE, EXTRA_NAME, "demo.planckly.com", "fixme.planckly.com",
+                 "loyalty.game.planckly.com"):
         for suffix in ("", ".conf"):
             for folder in ("sites-available", "sites-enabled"):
                 path = fake / "nginx" / folder / (name + suffix)
@@ -278,7 +279,11 @@ def main() -> int:
             return review, started.headers["location"].rsplit("/", 1)[-1]
 
         def wait_for_run(group_id, want="followed automatically", timeout=120):
-            """Condition polling, not a fixed sleep: the page is re-read every 0.2 s."""
+            """Condition polling, not a fixed sleep: the page is re-read every 0.2 s.
+
+            A run that has already stopped cannot reach `want`, so fail at once with the reason
+            instead of waiting out the deadline (VERIFY C).
+            """
             deadline = time.time() + timeout
             page = ""
             while time.time() < deadline:
@@ -286,6 +291,10 @@ def main() -> int:
                 page = client.get("/changes/%s" % group_id).text
                 if want in page:
                     return page
+                stopped = ("was cancelled", "stopped at the step", "did not start")
+                if want == "followed automatically" and any(marker in page for marker in stopped):
+                    print(page[:1500].encode("ascii", "replace").decode())
+                    raise AssertionError("the run stopped instead of continuing (%s)" % want)
             print(page[:1500].encode("ascii", "replace").decode())
             raise AssertionError("the run page never said %r" % want)
 

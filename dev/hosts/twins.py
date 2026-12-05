@@ -4,9 +4,11 @@
     docker compose -f dev/hosts/docker-compose.yml up -d --build
     .venv/Scripts/python.exe dev/hosts/twins.py
 
-It drives the consoles over HTTP exactly as a browser would, and uses `docker exec` only at the
-end to look at what actually landed on each host's disk — which is the point of the exercise: two
-filesystems, two nginx processes, one shared registration.
+It drives the consoles over HTTP exactly as a browser would, and uses `docker exec` at the end to
+look at what actually landed on each host's disk — which is the point of the exercise: two
+filesystems, two nginx processes, one shared registration. That check is required; a process that
+cannot reach the Docker API fails with an instruction rather than silently trusting the console
+(`TWINS_SKIP_DOCKER_CHECK=1` is the explicit opt-out).
 
 The site is the production `planckly` file, hand-written and *not* managed (no `managed-by`
 header). So this walks the path the real hosts have: the page is read-only, the file's
@@ -20,6 +22,7 @@ the API is a named pipe and the sandbox refuses it to children).
 """
 from __future__ import annotations
 
+import os
 import re
 import subprocess
 import sys
@@ -266,11 +269,18 @@ def main() -> int:
     print("    the certificate step refused it: a lineage another block uses is not expanded")
 
     print("\n== the vhost landed on both filesystems")
-    # Direct question to each host's disk: exactly what the change is supposed to produce.
+    # Direct question to each host's disk: exactly what the change is supposed to produce. It is
+    # required: a silent fallback to the console's own view would hide a broken check (VERIFY C).
+    # `TWINS_SKIP_DOCKER_CHECK=1` is an explicit, loud opt-out for a sandboxed process.
+    skip_docker = os.environ.get("TWINS_SKIP_DOCKER_CHECK") == "1"
     direct = 0
     for host in CONSOLES:
         text = in_host(host, "cat", "/etc/nginx/sites-available/%s" % CHAT)
         if text is None:
+            if not skip_docker:
+                fail("%s: the disk check needs the Docker API, which this process cannot reach.\n"
+                     "    run twins.py from a shell that can, or set TWINS_SKIP_DOCKER_CHECK=1 "
+                     "to accept the console's File contents instead" % host)
             continue
         direct += 1
         assert "server_name %s %s;" % (CHAT, NEW_NAME) in text, \
