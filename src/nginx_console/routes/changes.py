@@ -295,12 +295,11 @@ def _run_state(preview: dict | None, apply_row: dict | None) -> str:
                 "are the commands it ran.")
     if apply_row and apply_row["status"] == "failed":
         return ("The real run stopped at the step marked red — its reason is above, and nothing "
-                "after it ran. Fix that step, then press Done to run the check and the change again.")
+                "after it ran.")
     if preview and preview["status"] == "failed":
         if apply_row and apply_row["status"] == "cancelled":
             return ("Dry run stopped at the step marked red — its reason is above. Nothing was "
-                    "written. The real run was cancelled because of it — fix that step, then press "
-                    "Done to run the check and the change again.")
+                    "written. The real run was cancelled because of it.")
         return ("Dry run stopped at the step marked red — its reason is above. Nothing "
                 "was written, and the real run will not start.")
     if preview and preview["status"] == "queued":
@@ -395,22 +394,29 @@ def _cards(rows: list[dict], change: ChangeRequest, config: Config) -> list[dict
         live = next((row for row in reversed(card["jobs"])
                      if row["status"] in ("queued", "running")), None)
         steps = steps_for(steps_row, change, config) if steps_row else []
+        retry = (not busy and not _step_acts(steps)
+                 and any(row["status"] == "failed" and row["kind"] != "adopt"
+                         for row in card["jobs"]))
+        state = _card_state(card)
+        # The page may only promise Done where it draws one: an unregistered name is fixed by the
+        # step's Register button, and a stopped chain whose step has no action of its own gets the
+        # Done on this card.
+        if retry:
+            state += (" Fix that step, then press Done to run the check and the change again.")
         cards.append({
             "host": host, "busy": busy, "steps_row": steps_row,
             "row": live or card["result_row"] or (card["jobs"][-1] if card["jobs"] else None),
             # The adopt sentence is about the *copy*, not the change: it may say "press Done" while
             # the re-armed chain behind it is already running. So it only wins while the real run has
             # not started or is waiting behind it — otherwise the card reports the run.
-            "state": _card_state(card),
+            "state": state,
             "steps": steps,
             "failed": any(row["status"] == "failed" for row in card["jobs"]),
             # A failed chain can be run again from here — but only the chain (a failed `adopt` is a
             # copy of the acme-dns registration, which a re-run would not retry), and only when the
             # page has no better action of its own. An unregistered name is fixed by the Register
             # button on the step, not by pressing Done and watching the same check fail again.
-            "retry": (not busy and not _step_acts(steps)
-                      and any(row["status"] == "failed" and row["kind"] != "adopt"
-                              for row in card["jobs"])),
+            "retry": retry,
             "error": _failure(card),
             "fix": _fix(card, change),
             "succeeded": bool(card["apply"] and card["apply"]["status"] == "succeeded"),

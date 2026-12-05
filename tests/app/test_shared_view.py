@@ -235,6 +235,7 @@ def test_a_failed_chain_has_a_done_button_and_says_why_it_stopped():
     cards = changes._cards(failed_rows(), change, config())
     card = cards[0]
     assert card["retry"] is True
+    assert "press Done" in card["state"], "the page promises the button it draws"
     assert "log_format chatserver" in card["error"], "the reason must be on the page"
     assert card["fix"]["href"] == "/sites/planckly?lift=1"
 
@@ -273,3 +274,5 @@ def test_an_unregistered_name_leaves_the_register_button_in_charge():
     card = changes._cards(rows, change, config())[0]
     assert card["steps"][0]["register"] == ["demo.planckly.com"]
     assert card["retry"] is False
+    assert "press Done" not in card["state"], \
+        "the page must not promise a Done it does not draw"
