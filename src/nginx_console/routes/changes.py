@@ -18,6 +18,7 @@ from ..validate import (
     build_add,
     build_add_block,
     build_add_names,
+    build_edit_block,
     build_extract_block,
     build_issue_cert,
     build_lift_shared,
@@ -71,6 +72,9 @@ def _summary(change: ChangeRequest) -> str:
             ", keeping the certificate it shares" if getattr(change, "keep_cert", False) else "")
     if change.action == "lift-shared":
         return "Lift the http-level directives out of %s into conf.d" % change.site
+    if change.action == "edit-block":
+        return ("Change block %s of %s: proxy to %s:%s, max body %s"
+                % (change.block, change.site, change.upstream_host, change.port, change.max_body))
     return "Issue the certificate that block %s of %s needs" % (change.block, change.site)
 
 
@@ -200,6 +204,27 @@ async def site_add_names_submit(request: Request, site: str):
     except Invalid as bad:
         return await render_site(request, site, open_add=True, add_error=bad.message,
                                  add_form=dict(form), status_code=422)
+    if form.get("confirmed") != "1":
+        return await _confirm(request, config, change, form, cancel="/sites/%s" % site)
+    principal = auth.require_user(request)
+    await auth.require_stepup(request, principal, form.get("totp"))
+    return await _start_run(request, change, _selected_hosts(form, config))
+
+
+@router.post("/sites/{site}/blocks/{block}/edit")
+async def site_edit_block_submit(request: Request, site: str, block: str):
+    """Change a block's upstream and/or max body, from the card's dialog."""
+    auth.require_user(request)
+    from .browse import render_site
+
+    config: Config = request.app.state.config
+    form = await request.form()
+    try:
+        change = build_edit_block(site, block, form.get("upstream_host") or "",
+                                  form.get("port") or "", form.get("max_body") or "64m", config)
+    except Invalid as bad:
+        return await render_site(request, site, open_edit=block, edit_error=bad.message,
+                                 status_code=422)
     if form.get("confirmed") != "1":
         return await _confirm(request, config, change, form, cancel="/sites/%s" % site)
     principal = auth.require_user(request)
@@ -493,7 +518,7 @@ async def change_page(request: Request, group: str):
 
 def _site_key(change: ChangeRequest) -> str:
     """The site page this change belongs to, for the redirect once it finishes."""
-    if change.action in ("add-block", "add-names", "issue-cert", "lift-shared"):
+    if change.action in ("add-block", "add-names", "issue-cert", "edit-block", "lift-shared"):
         return change.site or ""
     if change.action == "add" and change.names:
         return change.names[0]

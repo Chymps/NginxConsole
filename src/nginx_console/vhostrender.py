@@ -111,6 +111,30 @@ def preview_text(config: Config, request: ChangeRequest, current: str = "") -> d
         return {"kind": "none", "path": path, "text": text,
                 "note": "Only the server_name line moves (and the `# names:` line that describes "
                         "it): every location, header and comment in the block stays as it is."}
+    if request.action == "edit-block":
+        path = "/etc/nginx/sites-available/%s" % request.site
+        if not current:
+            return {"kind": "none", "path": path, "text": "",
+                    "note": "Only the block's proxy_pass and client_max_body_size lines move."}
+        # The helper's own splice function, so the preview is the text it will write.
+        site = module.Site(path=path, enabled=True, raw=current)
+        block = next((b for b in site.blocks_meta
+                      if b["block"] == request.block or request.block in b["names"]), None)
+        if block is None:
+            return {"kind": "none", "path": path, "text": "",
+                    "note": "That block is no longer in the file this host reported."}
+        body = site.raw[block["start"]:block["end"]]
+        new_body = module.edit_block_text(
+            body, host=str(request.upstream_host), port=int(request.port or 0),
+            max_body=str(request.max_body), old_host=block["upstream_host"],
+            old_port=int(block["upstream_port"] or 0))
+        text = site.raw[:block["start"]] + new_body + site.raw[block["end"]:]
+        text = module._update_header_line(text, block, "upstream",
+                                          "%s:%s" % (request.upstream_host, request.port))
+        text = module._update_header_line(text, block, "max-body", str(request.max_body))
+        return {"kind": "none", "path": path, "text": text,
+                "note": "Only the block's proxy_pass, its client_max_body_size line and the two "
+                        "header comments that describe them move."}
     return {"kind": "none", "path": None, "text": "",
             "note": "Only this block's two ssl_certificate lines are repointed at the lineage that "
                     "will serve it (and the `# cert-name:` line if it changes). Every location, "

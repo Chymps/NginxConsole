@@ -30,6 +30,9 @@ REQUESTS = {
                                site="app.planckly.com", block="app.planckly.com"),
     "issue-cert": ChangeRequest(action="issue-cert", names=[], site="app.planckly.com",
                                 block="app.planckly.com"),
+    "edit-block": ChangeRequest(action="edit-block", names=[], site="app.planckly.com",
+                                block="app.planckly.com", upstream_host="localhost",
+                                port=8081, max_body="32m"),
     "register": ChangeRequest(action="register", names=["demo.planckly.com"]),
     # the two flags the console's inline registration adds: `--share` on the host that calls
     # acme-dns, `--adopt` on the other one. Both must still match the single `register *` pattern.
@@ -82,11 +85,12 @@ def test_nothing_else_is_permitted():
         ("add-block", "*"),
         ("add-names", "*"),
         ("issue-cert", "*"),
+        ("edit-block", "*"),
         ("extract-block", "*"),
         ("lift-shared", "*"),
         ("register", "*"),
         ("inventory", "--json"),
-    }, "deploy/sudoers allows more or less than the eight subcommands the code can emit"
+    }, "deploy/sudoers allows more or less than the nine subcommands the code can emit"
 
 
 def test_destructive_and_human_commands_are_unreachable():

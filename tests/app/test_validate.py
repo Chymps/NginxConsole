@@ -216,3 +216,17 @@ def test_extract_block_accepts_the_default_server_block_and_refuses_junk():
     for bad in ("", "  ", "a b", "a\nb", "-x", "x" * 300):
         with pytest.raises(Invalid):
             build_extract_block("planckly", bad, False, config())
+
+
+def test_edit_block_round_trips_through_the_argv():
+    from nginx_console.validate import build_edit_block
+
+    change = build_edit_block("app.planckly.com", "app.planckly.com", "localhost", "8081",
+                              "32m", config())
+    argv = helper_argv(change, "/usr/local/sbin/nginx-add-proxy", dry_run=False)
+    assert argv[:5] == ["/usr/local/sbin/nginx-add-proxy", "edit-block", "app.planckly.com",
+                        "--block", "app.planckly.com"]
+    assert argv[argv.index("--port") + 1] == "8081"
+    assert argv[argv.index("--max-body") + 1] == "32m"
+    assert "--json" in argv
+    assert ChangeRequest.from_args(change.as_args()) == change, "a queued job must keep every field"

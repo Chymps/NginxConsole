@@ -290,6 +290,24 @@ def steps_for(row: dict, request: ChangeRequest, config: Config) -> list[dict]:
                 step["state"] = "pending"
         return decorate(steps)
 
+    if request.action == "edit-block":
+        # No certificate and no DNS: the change is one block's proxy target and body size.
+        steps = [_vhost(result, request)]
+        steps += [step for step in _after(result, context) if step["key"] != "probe"]
+        failed = FAILURE_STEP.get(code)
+        if failed:
+            seen = False
+            for step in steps:
+                if step["key"] == failed:
+                    step["state"] = "failed"
+                    seen = True
+                elif seen:
+                    step["state"] = "skipped"
+        if running:
+            for step in steps:
+                step["state"] = "pending"
+        return decorate(steps)
+
     if request.action == "extract-block":
         # The DNS step only exists when the block is getting a certificate of its own: with
         # `--keep-cert` nothing is issued, so there is nothing to check first.

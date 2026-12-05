@@ -27,7 +27,7 @@
         <div class="switcher-list" id="switcher-list">
           <a class="sw-item" href="/" data-search="all sites overview">
             <span class="sw-name">All sites</span>
-            <span class="sw-meta">{{ counts.get('sites', nav_sites|length) }} sites</span>
+            <span class="sw-meta">{% set site_count = counts.get('sites', nav_sites|length) %}{{ site_count }} site{{ '' if site_count == 1 else 's' }}</span>
           </a>
           {% for item in nav_sites %}
           <a class="sw-item" href="/sites/{{ item.key }}"

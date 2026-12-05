@@ -12,109 +12,7 @@
   <p class="sub mono">{{ site.file }}{% if site.on_both_hosts %} · on {{ site.hosts|join(' and ') }}{% endif %}</p>
 </div>
 
-<section class="panel">
-  <div class="panel-head">
-    <h2>Domains needing attention</h2>
-    <span class="muted small">{{ attention|length }} of {{ domain_total }} rows</span>
-  </div>
-  <p class="muted small hintline">A name whose block's certificate does not cover it, or whose
-    certificate expires within 30 days. Names that are covered and in date are on the block cards
-    below.</p>
-  {% if not attention %}
-  <p class="ok small">Every name is covered by its block's certificate and in date.</p>
-  {% else %}
-  <table class="tight">
-    <tr><th>domain</th><th>block</th><th>host</th><th>SSL certificate</th><th>expires</th><th></th></tr>
-    {% for item in attention %}{% set row = item.row %}
-    <tr>
-      <td class="mono">{{ row.domain }}</td>
-      <td class="muted mono">{{ row.block or '—' }}</td>
-      <td class="muted">{{ row.host }}</td>
-      <td class="mono">
-        {% if item.uncovered %}<span class="bad">not covered</span>
-        {% else %}<span class="ok">{{ row.covered_by }}</span>{% endif %}
-      </td>
-      <td class="{{ 'bad' if row.days_left is not none and row.days_left < 0 else '' }}">{{ row.days_left if row.days_left is not none else '—' }}d</td>
-      <td>
-        {% if item.uncovered and item.can_issue and site.managed and row.block %}
-        <a class="button ghost" href="/sites/{{ site.key }}?issue={{ row.block|urlencode }}"
-           data-dialog="issue-{{ row.block|replace('.', '-') }}">{{ ico('shield') }}Issue Certificate</a>
-        {% endif %}
-      </td>
-    </tr>
-    {% endfor %}
-  </table>
-  {% endif %}
-</section>
 
-{% set lifted = site.shared_files.values()|selectattr('exists')|list %}
-<section class="panel" id="shared">
-  <div class="panel-head"><h2>Shared directives</h2>
-    <span class="muted small">http-level — nginx loads them once, for every site</span></div>
-
-  {% if site.shared %}
-  <p class="muted small">
-    {{ site.file }} defines http-level directives its blocks use:
-    {% for item in site.shared %}<span class="chip mono">{{ item.kind }} {{ item.name }}</span>{% endfor %}
-    They are not part of any block, so a block that uses one cannot move into a file of its own —
-    and copying them would duplicate them, which nginx refuses. Lifting moves each one, once, into
-    <span class="mono">conf.d/nginx-console-shared.conf</span>, where nginx loads it inside
-    <span class="mono">http {}</span> for every site.
-  </p>
-  {% if lift_error %}<p class="bad">{{ lift_error }}</p>{% endif %}
-  <p><a class="button primary" href="/sites/{{ site.key }}?lift=1" data-dialog="lift-shared"
-        title="A pure move inside http {}: same scope, one definition, one reload, both files rolled back if nginx -t fails">{{ ico('arrow') }}Lift Them To conf.d</a></p>
-  {% elif not lifted %}
-  <p class="muted small">Nothing is lifted on {{ site.hosts|join(' or ') }}, and this file defines no
-    http-level directives of its own.</p>
-  {% endif %}
-
-  {% for host in site.hosts %}
-  {% set info = site.shared_files.get(host) %}
-  {% set left = site.shared_by_host.get(host, []) %}
-  <div class="sharedhost">
-    <div class="sharedhost-head">
-      <b class="mono">{{ host }}</b>
-      {% if not info %}
-      <span class="muted small">no inventory from this host yet — cannot tell</span>
-      {% elif info.exists %}
-      {{ tag('lifted', 'ok') }}
-      <span class="mono small">{{ info.path }}</span>
-      {% else %}
-      {{ tag('nothing lifted', 'dim') }}
-      <span class="mono small">{{ info.path }}</span>
-      {% endif %}
-      {% if left %}{{ tag(left|length ~ ' still in this file', 'warn') }}{% endif %}
-    </div>
-    {% if info and not info.included %}
-    <p class="bad small">nginx.conf does not include <span class="mono">conf.d/*.conf</span>{% if info.exists %},
-      so nothing in this file is loaded{% else %}, so a lifted directive would not be loaded{% endif %} —
-      add that include first.</p>
-    {% endif %}
-    {% if info and info.exists %}
-    <p class="small">
-      defines
-      {% for item in info.definitions %}<span class="chip mono">{{ item.kind }} {{ item.name }}</span>{% endfor %}
-      {% if not info.definitions %}<span class="muted">nothing</span>{% endif %}
-    </p>
-    {% if info.definitions %}
-    <p class="muted small">
-      {% for item in info.definitions %}
-        {% set users = site.shared_used_by.get(item.kind ~ ' ' ~ item.name) or [] %}
-        <span class="mono">{{ item.kind }} {{ item.name }}</span> —
-        {% if users %}used by {{ users|join(', ') }}{% else %}not used by any block in this file{% endif %}{% if not loop.last %}; {% endif %}
-      {% endfor %}
-    </p>
-    {% endif %}
-    <details class="fileview"><summary>
-      <span class="mono">{{ info.file }}</span>
-      <span class="muted small">{{ info.raw_bytes }} bytes — exactly what nginx reads</span>
-      {% if info.raw_truncated %}<span class="tag warn">truncated</span>{% endif %}
-    </summary><pre class="file">{{ info.raw }}</pre></details>
-    {% endif %}
-  </div>
-  {% endfor %}
-</section>
 {% if site.shared %}
 <dialog id="lift-shared"{{ ' open' if open_lift }}>
   <form method="post" action="/sites/{{ site.key }}/lift-shared">
@@ -162,6 +60,8 @@
         title="This block has {{ block.custom|join(', ') }} — more than the console's simple proxy can express. Changes here edit only the server_name line and leave the rest of the block alone.">custom config</span>{% endif %}
       {% if block.lift_needed %}<span class="tag warn"
         title="This block uses {{ block.lift_needed|join(', ') }}, which {{ site.file }} defines at the top of the file, outside the block. A block cannot carry that into a file of its own, so the move is refused until it is lifted into conf.d — see Shared directives.">needs lift</span>{% endif %}
+      {% if block.unreachable_on %}<span class="tag warn"
+        title="The upstream {{ block.upstream_host }}:{{ block.upstream_port }} did not accept a connection from {{ block.unreachable_on|join(', ') }} at the last inventory. nginx is still serving; check the application.">upstream down</span>{% endif %}
     </header>
 
     <section class="blockpart">
@@ -245,6 +145,9 @@
       {% if site.managed %}
       <a class="button ghost" href="/sites/{{ site.key }}?add={{ block.block|urlencode }}"
          data-dialog="add-names-{{ loop.index }}">{{ ico('plus') }}Add Names</a>
+      <a class="button ghost" href="/sites/{{ site.key }}?edit={{ block.block|urlencode }}"
+         data-dialog="edit-{{ loop.index }}"
+         title="Change where this block proxies to, and its max body. Only those lines move.">{{ ico('server') }}Edit Upstream</a>
       {% else %}
       <span class="muted small">hand-written file — add names with the CLI</span>
       {% endif %}
@@ -315,8 +218,153 @@
 
 <section class="panel">
   <div class="panel-head">
-    <h2>File contents</h2>
-    <span class="muted small">read-only — exactly what nginx loads on each host</span>
+    <h2>Domains needing attention</h2>
+    <span class="muted small">{{ attention|length }} of {{ domain_total }} rows</span>
+  </div>
+  <p class="muted small hintline">A name whose block's certificate does not cover it, or whose
+    certificate expires within 30 days. Names that are covered and in date are on the block cards
+    below.</p>
+  {% if not attention %}
+  <p class="ok small">Every name is covered by its block's certificate and in date.</p>
+  {% else %}
+  <table class="tight">
+    <tr><th>domain</th><th>block</th><th>host</th><th>SSL certificate</th><th>expires</th><th></th></tr>
+    {% for item in attention %}{% set row = item.row %}
+    <tr>
+      <td class="mono">{{ row.domain }}</td>
+      <td class="muted mono">{{ row.block or '—' }}</td>
+      <td class="muted">{{ row.host }}</td>
+      <td class="mono">
+        {% if item.uncovered %}<span class="bad">not covered</span>
+        {% else %}<span class="ok">{{ row.covered_by }}</span>{% endif %}
+      </td>
+      <td class="{{ 'bad' if not item.uncovered and row.days_left is not none and row.days_left < 0 else '' }}">
+        {%- if item.uncovered %}—{% else %}{{ row.days_left if row.days_left is not none else '—' }}d{% endif -%}
+      </td>
+      <td>
+        {% if item.uncovered and item.can_issue and site.managed and row.block %}
+        <a class="button ghost" href="/sites/{{ site.key }}?issue={{ row.block|urlencode }}"
+           data-dialog="issue-{{ row.block|replace('.', '-') }}">{{ ico('shield') }}Issue Certificate</a>
+        {% endif %}
+      </td>
+    </tr>
+    {% endfor %}
+  </table>
+  {% endif %}
+</section>
+
+<details class="advanced"><summary><b>Advanced</b> — shared directives (conf.d)</summary>
+{% set lifted = site.shared_files.values()|selectattr('exists')|list %}
+<section class="panel" id="shared">
+  <div class="panel-head"><h2>Shared directives</h2>
+    <span class="muted small">http-level — nginx loads them once, for every site</span></div>
+
+  {% if site.shared %}
+  <p class="muted small">
+    {{ site.file }} defines http-level directives its blocks use:
+    {% for item in site.shared %}<span class="chip mono">{{ item.kind }} {{ item.name }}</span>{% endfor %}
+    They are not part of any block, so a block that uses one cannot move into a file of its own —
+    and copying them would duplicate them, which nginx refuses. Lifting moves each one, once, into
+    <span class="mono">conf.d/nginx-console-shared.conf</span>, where nginx loads it inside
+    <span class="mono">http {}</span> for every site.
+  </p>
+  {% if lift_error %}<p class="bad">{{ lift_error }}</p>{% endif %}
+  <p><a class="button primary" href="/sites/{{ site.key }}?lift=1" data-dialog="lift-shared"
+        title="A pure move inside http {}: same scope, one definition, one reload, both files rolled back if nginx -t fails">{{ ico('arrow') }}Lift Them To conf.d</a></p>
+  {% elif not lifted %}
+  <p class="muted small">Nothing is lifted on {{ site.hosts|join(' or ') }}, and this file defines no
+    http-level directives of its own.</p>
+  {% endif %}
+
+  {% for host in site.hosts %}
+  {% set info = site.shared_files.get(host) %}
+  {% set left = site.shared_by_host.get(host, []) %}
+  <div class="sharedhost">
+    <div class="sharedhost-head">
+      <b class="mono">{{ host }}</b>
+      {% if not info %}
+      <span class="muted small">no inventory from this host yet — cannot tell</span>
+      {% elif info.exists %}
+      {{ tag('lifted', 'ok') }}
+      <span class="mono small">{{ info.path }}</span>
+      {% else %}
+      {{ tag('nothing lifted', 'dim') }}
+      <span class="mono small">{{ info.path }}</span>
+      {% endif %}
+      {% if left %}{{ tag(left|length ~ ' still in this file', 'warn') }}{% endif %}
+    </div>
+    {% if info and not info.included %}
+    <p class="bad small">nginx.conf does not include <span class="mono">conf.d/*.conf</span>{% if info.exists %},
+      so nothing in this file is loaded{% else %}, so a lifted directive would not be loaded{% endif %} —
+      add that include first.</p>
+    {% endif %}
+    {% if info and info.exists %}
+    <p class="small">
+      defines
+      {% for item in info.definitions %}<span class="chip mono">{{ item.kind }} {{ item.name }}</span>{% endfor %}
+      {% if not info.definitions %}<span class="muted">nothing</span>{% endif %}
+    </p>
+    {% if info.definitions %}
+    <p class="muted small">
+      {% for item in info.definitions %}
+        {% set users = site.shared_used_by.get(item.kind ~ ' ' ~ item.name) or [] %}
+        <span class="mono">{{ item.kind }} {{ item.name }}</span> —
+        {% if users %}used by {{ users|join(', ') }}{% else %}not used by any block in this file{% endif %}{% if not loop.last %}; {% endif %}
+      {% endfor %}
+    </p>
+    {% endif %}
+    <details class="fileview"><summary>
+      <span class="mono">{{ info.file }}</span>
+      <span class="muted small">{{ info.raw_bytes }} bytes — exactly what nginx reads</span>
+      {% if info.raw_truncated %}<span class="tag warn">truncated</span>{% endif %}
+    </summary><pre class="file">{{ info.raw }}</pre></details>
+    {% endif %}
+  </div>
+  {% endfor %}
+</section>
+</details>
+
+{% if site.managed %}
+{% for block in site.managed_blocks %}
+<dialog id="edit-{{ loop.index }}"{{ ' open' if open_edit == block.block }}>
+  <form method="post" action="/sites/{{ site.key }}/blocks/{{ block.block|urlencode }}/edit">
+    <div class="dialog-head">
+      <h2>Edit {{ block.block }}</h2>
+      <button type="button" class="dialog-x" data-close aria-label="close">×</button>
+    </div>
+    <div class="dialog-body">
+      {% if edit_error %}<p class="bad">{{ edit_error }}</p>{% endif %}
+      <p class="muted small">Currently proxies to
+        <span class="mono">{{ block.upstream_host }}:{{ block.upstream_port }}</span> with a
+        <span class="mono">{{ block.max_body }}</span> body.</p>
+      <label>upstream
+        <select name="upstream_host">
+          {% for u in upstreams %}
+          <option value="{{ u.value }}"{{ ' selected' if u.value == block.upstream_host else '' }}>{{ u.label }}</option>
+          {% endfor %}
+          {% if block.upstream_host not in upstreams|map(attribute='value')|list %}
+          <option value="{{ block.upstream_host }}" selected>{{ block.upstream_host }}</option>
+          {% endif %}
+        </select>
+      </label>
+      <label>port <input name="port" value="{{ block.upstream_port }}" required></label>
+      <label>max body <input name="max_body" value="{{ block.max_body }}"></label>
+      <p class="hint">Only this block's <span class="mono">proxy_pass</span> and
+        <span class="mono">client_max_body_size</span> lines move; the names, the certificate and
+        every other block stay as they are.</p>
+    </div>
+    <div class="dialog-foot">
+      <button type="button" class="button ghost" data-close>{{ ico('x') }}Cancel</button>
+      <button class="button primary">{{ ico('eye') }}Preview</button>
+    </div>
+  </form>
+</dialog>
+{% endfor %}
+{% endif %}
+
+<section class="panel">
+  <div class="panel-head">
+    <h2>File contents</h2>    <span class="muted small">read-only — exactly what nginx loads on each host</span>
   </div>
   {% for host in site.hosts %}
   <details class="fileview" {{ 'open' if loop.first else '' }}>

@@ -270,3 +270,23 @@ def test_the_attention_list_is_the_block_rule_sorted_uncovered_then_expiry():
     attention = _domains_needing_attention(site, rows)
     assert [item["row"].domain for item in attention] == ["chat2.planckly.com", "soon.planckly.com"], \
         "uncovered first, then nearest expiry — and never the healthy one"
+
+
+def test_catch_all_and_localhost_are_not_domains():
+    """`_`, `localhost`, bare IPs and wildcards are server_names, not manageable domains."""
+    assert viewmodel.is_domain_name("app.planckly.com") is True
+    for name in ("_", "localhost", "127.0.0.1", "::1", "*.planckly.com", ""):
+        assert viewmodel.is_domain_name(name) is False, name
+
+
+def test_the_overview_knows_when_a_site_has_several_certificates():
+    from nginx_console.viewmodel import SiteView
+
+    site = SiteView(key="planckly", label="planckly", file="planckly", managed=True,
+                    hosts=["api01"])
+    site.managed_blocks = [
+        {"block": "a.planckly.com", "cert_name": "a.planckly.com"},
+        {"block": "b.planckly.com", "cert_name": "b.planckly.com"},
+        {"block": "a2.planckly.com", "cert_name": "a.planckly.com"},
+    ]
+    assert viewmodel._cert_labels(site) == ["a.planckly.com", "b.planckly.com"]

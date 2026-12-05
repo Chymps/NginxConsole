@@ -47,7 +47,11 @@
     </section>
     <section class="blockpart">
       <h3>Certificate</h3>
+      {% if site.cert_labels|length > 1 %}
+      <p class="mono small" title="{{ site.cert_labels|join(', ') }}">{{ site.cert_labels|length }} certificates</p>
+      {% else %}
       <p class="mono small">{{ site.cert_name or '—' }}</p>
+      {% endif %}
     </section>
     <footer>
       <span class="muted small">{{ site.managed_blocks|length }} block{{ '' if site.managed_blocks|length == 1 else 's' }}

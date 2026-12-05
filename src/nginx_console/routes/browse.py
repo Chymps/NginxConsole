@@ -75,7 +75,8 @@ async def render_site(request: Request, site_key: str, *, open_add: str | bool |
                       open_block: bool = False, block_error: str | None = None,
                       block_form: dict | None = None, open_extract: str | bool | None = None,
                       extract_error: str | None = None, open_lift: bool = False,
-                      lift_error: str | None = None, status_code: int = 200):
+                      lift_error: str | None = None, open_edit: str | bool | None = None,
+                      edit_error: str | None = None, status_code: int = 200):
     """The site page, also used when one of its dialogs comes back with an error."""
     model = await viewmodel.load(request.app)
     site = model.site(site_key)
@@ -107,6 +108,9 @@ async def render_site(request: Request, site_key: str, *, open_add: str | bool |
         "extract_error": extract_error,
         "open_lift": open_lift or bool(request.query_params.get("lift")),
         "lift_error": lift_error,
+        "open_edit": open_edit if open_edit is not None
+        else request.query_params.get("edit"),
+        "edit_error": edit_error,
         "open_rename": request.query_params.get("rename"),
         "open_cli": request.query_params.get("cli"),
     }, status_code=status_code)
@@ -129,7 +133,6 @@ async def site_detail(request: Request, site_key: str):
     return await render_site(request, site_key,
                              open_add=request.query_params.get("add"),
                              open_block=request.query_params.get("addblock") == "1")
-
 
 @router.get("/search", response_class=HTMLResponse)
 async def search(request: Request):
@@ -162,6 +165,8 @@ def _domains_needing_attention(site, domains) -> list:
         covered = set(block.get("not_covered") or [])
         cert_ok = bool(block.get("cert_name")) and block.get("cert_present", True)
         for name in block.get("names") or []:
+            if not viewmodel.is_domain_name(name):
+                continue
             matched = by_name.get(name) or []
             if name in covered or not cert_ok:
                 uncovered.add(name)

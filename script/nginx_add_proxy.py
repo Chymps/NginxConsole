@@ -1368,6 +1368,18 @@ def apply_file(ctx: Context, result: dict, *, path: str, content: str,
                "the rejected file is in %s" % archived, data=result)
 
 
+def _upstream_ok(reach: dict[tuple[str, int], bool], host: str, port: int) -> bool:
+    """One probe per distinct upstream per inventory run, and a short timeout.
+
+    Eight blocks usually share one upstream; probing each with the 2 s connect timeout turned a
+    snapshot into a 40 s wait, which delayed every inventory refresh.
+    """
+    key = (host, int(port or 0))
+    if key not in reach:
+        reach[key] = upstream_reachable(host, key[1], timeout=0.4)
+    return reach[key]
+
+
 def _block_args(names, host, port, body, cert, key, cert_name) -> dict:
     return {"names": names, "upstream_host": host, "upstream_port": port, "max_body": body,
             "cert": cert, "key": key, "cert_name": cert_name}
@@ -1833,6 +1845,55 @@ def action_issue_cert(ctx: Context, args: argparse.Namespace, log: Log) -> dict:
     return result
 
 
+def action_edit_block(ctx: Context, args: argparse.Namespace, log: Log) -> dict:
+    """Change one block's upstream and/or max body, touching only the lines that carry them."""
+    site = find_site(ctx, args.site)
+    if not site.managed:
+        raise Fail(EXIT_CONFLICT, "not_managed",
+                   "%s was not written by this tool — edit it by hand, or move the block into a "
+                   "managed file first" % site.path)
+    block = _target_block(site, getattr(args, "block", None))
+    old_host = block["upstream_host"]
+    old_port = int(block["upstream_port"] or 0)
+    host = validate_host(args.host)
+    port = validate_port(args.port)
+    body = validate_body(args.max_body)
+    result: dict = {
+        "schema": SCHEMA, "ok": True, "error": None,
+        "action": "edit-block", "dry_run": bool(args.dry_run), "applied": False,
+        "site": site.primary, "block": block["block"],
+        "names": {"before": list(block["names"]), "after": list(block["names"]), "added": []},
+        "upstream": {"host": host, "port": port, "reachable": upstream_reachable(host, port),
+                     "before": {"host": old_host, "port": old_port}},
+        "max_body": {"before": block["max_body"], "after": body},
+        "cert": {"mode": "unchanged", "cert_name": block["cert_name"], "foreign": False},
+        "prereqs": [], "vhost": {"path": site.path, "action": "update", "diff": ""},
+        "warnings": [], "nginx_test": None, "reload": None, "probes": [], "archived": None,
+    }
+    if (host, port, body) == (old_host, old_port, block["max_body"]):
+        raise Fail(EXIT_USAGE, "nothing_to_change",
+                   "block %s already uses %s:%d and a %s body"
+                   % (block["block"], host, port, body))
+    current = site.raw[block["start"]:block["end"]]
+    new_body = edit_block_text(current, host=host, port=port, max_body=body,
+                               old_host=old_host, old_port=old_port)
+    new_raw = site.raw[:block["start"]] + new_body + site.raw[block["end"]:]
+    new_raw = _update_header_line(new_raw, block, "upstream", "%s:%d" % (host, port))
+    new_raw = _update_header_line(new_raw, block, "max-body", body)
+    result["vhost"]["diff"] = unified_diff(site.raw, new_raw, site.path)
+
+    if args.dry_run:
+        return result
+
+    apply_file(ctx, result, path=site.path, content=new_raw, previous=site.raw)
+    log("block %s now proxies to %s:%d with a %s body" % (block["block"], host, port, body))
+    result["probes"] = [probe(ctx, name) for name in block["names"]]
+    for item in result["probes"]:
+        if item["status"] == "000":
+            result["warnings"].append("no response on loopback for https://%s/" % item["name"])
+    return result
+
+
 # --------------------------------------------------------------------- extract a block
 #
 # Move one server block into a site file of its own, keeping its body byte for byte (its locations,
@@ -1863,6 +1924,41 @@ def _block_bytes(site: "Site", block: dict) -> str:
 
 
 SSL_CERT_LINE = re.compile(r"(\s*ssl_certificate(_key)?\s+)(\S.*?)(;.*)$")
+PROXY_PASS_LINE = re.compile(r"(?m)^(\s*proxy_pass\s+)(https?://)([^/;\s]+)(.*)$")
+BODY_LINE = re.compile(r"(?m)^(\s*client_max_body_size\s+)([^;]+)(;.*)$")
+
+
+def edit_block_text(text: str, *, host: str, port: int, max_body: str,
+                    old_host: str, old_port: int) -> str:
+    """Change the proxy target and the body size in one block, and nothing else.
+
+    Only a `proxy_pass` that points at the block's *current* upstream is rewritten: a block with
+    several proxied paths (a service routing internally) must not have all of them repointed at
+    one place.
+    """
+    old = "%s:%d" % (old_host, old_port)
+    target = "%s:%d" % (host, port)
+
+    def swap(match):
+        if match.group(3) != old:
+            return match.group(0)
+        return match.group(1) + match.group(2) + target + match.group(4)
+
+    matches = [match for match in PROXY_PASS_LINE.finditer(text) if match.group(3) == old]
+    if not matches:
+        raise Fail(EXIT_USAGE, "no_proxy_pass",
+                   "no proxy_pass in that block points at %s — the block was edited by hand, "
+                   "so name the target in the file" % old)
+    new = PROXY_PASS_LINE.sub(swap, text)
+    if BODY_LINE.search(new):
+        new = BODY_LINE.sub(lambda match: match.group(1) + max_body + match.group(3), new)
+    else:
+        line = SERVER_NAME_LINE.search(new)
+        if line is None:
+            raise Fail(EXIT_USAGE, "no_body_anchor",
+                       "that block has no server_name to anchor a body size at")
+        new = new[:line.end()] + "\n    client_max_body_size %s;" % max_body + new[line.end():]
+    return new
 
 
 def _retarget_cert(text: str, ctx: Context, cert_name: str) -> str:
@@ -2340,6 +2436,7 @@ def action_inventory(ctx: Context) -> dict:
     sans_cache: dict[str, list[str]] = {}
     for entry in certs:
         sans_cache[entry["name"]] = list(entry.get("names") or [])
+    reach: dict[tuple[str, int], bool] = {}
     for cert in certs:
         cert["used_by"] = [os.path.basename(site.path) for site in all_sites
                            if site.cert_name == cert["name"]]
@@ -2355,13 +2452,14 @@ def action_inventory(ctx: Context) -> dict:
         "certs": certs,
         # One per host, not per site: it is the http-level file the console owns.
         "shared_file": _shared_file_payload(ctx),
-        "sites": [_site_payload(site, ctx, sans_cache) for site in all_sites],
+        "sites": [_site_payload(site, ctx, sans_cache, reach) for site in all_sites],
     }
     return payload
 
 
 def _site_payload(site: Site, ctx: Context,
-                  sans_cache: dict[str, list[str]] | None = None) -> dict:
+                  sans_cache: dict[str, list[str]] | None = None,
+                  reach: dict[tuple[str, int], bool] | None = None) -> dict:
     # The console shows this verbatim: it is the file nginx actually reads. No private
     # key material can be in it (the helper only ever writes paths), but it is capped so
     # a pathological file cannot bloat the snapshot.
@@ -2396,7 +2494,12 @@ def _site_payload(site: Site, ctx: Context,
                         if block["index"] < len(site.servers) else []),
              "upstream_host": block["upstream_host"],
              "upstream_port": block["upstream_port"] or None,
-             "max_body": block["max_body"]}
+             "max_body": block["max_body"],
+             # Whether the proxy target answers from *this* host. The console shows it on the
+             # block card, so a dead upstream is visible before someone changes the site.
+             "reachable": _upstream_ok(reach if reach is not None else {},
+                                       block["upstream_host"],
+                                       int(block["upstream_port"] or 0))}
             for block in logical_blocks(site)],
         "servers": [],
     }
@@ -2420,6 +2523,9 @@ def _site_payload(site: Site, ctx: Context,
                  "upstream_host": block["upstream_host"],
                  "upstream_port": block["upstream_port"] or None,
                  "max_body": block["max_body"], "cert_name": block["cert_name"],
+                 "reachable": _upstream_ok(reach if reach is not None else {},
+                                           block["upstream_host"],
+                                           int(block["upstream_port"] or 0)),
                  "cert_owned": block["cert_name"] == block["block"],
                  "missing_in_cert": [name for name in block["names"]
                                      if not covers(names_for_block(site, block, ctx,
@@ -2545,6 +2651,15 @@ def build_parser() -> argparse.ArgumentParser:
     iss.add_argument("--dry-run", action="store_true")
     iss.add_argument("--json", action="store_true")
 
+    eb = sub.add_parser("edit-block", help="change one block's upstream or max body")
+    eb.add_argument("site")
+    eb.add_argument("--block", required=True, help="which server block")
+    eb.add_argument("--host", required=True, help="the upstream host")
+    eb.add_argument("--port", required=True, help="the upstream port")
+    eb.add_argument("--max-body", required=True, help="client_max_body_size")
+    eb.add_argument("--dry-run", action="store_true")
+    eb.add_argument("--json", action="store_true")
+
     lift = sub.add_parser("lift-shared",
                           help="move a site file's http-level directives into conf.d")
     lift.add_argument("site")
@@ -2598,7 +2713,7 @@ def print_human(result: dict) -> None:
         print("error: %s" % result["error"]["message"])
         return
     action = result.get("action")
-    if action in ("add", "add-names", "add-block", "issue-cert"):
+    if action in ("add", "add-names", "add-block", "issue-cert", "edit-block"):
         names = result["names"]
         print("%s %s  (%s)" % (action, result["site"], "dry-run" if result["dry_run"] else "applied"))
         print("  names:    %s" % " ".join(names["after"]))
@@ -2713,6 +2828,9 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "issue-cert":
             with Lock(ctx.lock_file):
                 result = action_issue_cert(ctx, args, log)
+        elif args.command == "edit-block":
+            with Lock(ctx.lock_file):
+                result = action_edit_block(ctx, args, log)
         elif args.command == "extract-block":
             with Lock(ctx.lock_file):
                 result = action_extract_block(ctx, args, log)

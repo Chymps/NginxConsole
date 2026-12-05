@@ -100,7 +100,17 @@ def main() -> int:
         overview = show("GET /", client.get("/"))
         assert "Overview" in overview
         show("GET /certs", client.get("/certs"))
-        home = show("GET /", client.get("/"))
+        # The first inventory snapshot is what fills the host table and the site cards; a fresh
+        # database has none yet, so wait for it rather than racing the job loop.
+        home = ""
+        for _ in range(300):
+            home = client.get("/").text
+            if "bulk.planckly.com" in home and '<table class="hosts">' in home:
+                break
+            time.sleep(0.2)
+        else:
+            print(home[:1500].encode("ascii", "replace").decode())
+            raise AssertionError("the overview never loaded the first inventory")
         assert "Sites" in home and "Domains" in home, "the overview must carry both sections"
         assert "filter sites" in home and "filter domains" in home, "the overview needs both filters"
 
@@ -254,19 +264,25 @@ def main() -> int:
             """The review page, then Begin Process — which starts the dry run *and* the run."""
             review = show("POST %s (review)" % path, client.post(path, data=data))
             assert "Begin Process" in review, "the review page must offer Begin Process"
-            started = client.post(path, data={**data, "confirmed": "1", "totp": code()})
+            form_data = {**data, "confirmed": "1"}
+            if 'name="totp"' in review:
+                # Only ask for a code when the page asks for one: inside the 20-minute window
+                # Begin Process needs none, and sending one used to burn the code for nothing.
+                form_data["totp"] = code()
+            started = client.post(path, data=form_data)
             if started.status_code == 403:
-                # a code is single-use per 30-second window; a run started within the same window
-                # as the last one is refused, which is the guard working — wait for the next
-                time.sleep(31 - int(time.time()) % 30)
-                started = client.post(path, data={**data, "confirmed": "1", "totp": code()})
+                # A code is single-use per 30-second window; wait for the next one and retry.
+                time.sleep(30 - time.time() % 30 + 0.5)
+                started = client.post(path, data={**form_data, "totp": code()})
             show("POST %s (begin)" % path, started, expect=303)
             return review, started.headers["location"].rsplit("/", 1)[-1]
 
-        def wait_for_run(group_id, want="followed automatically", tries=60):
+        def wait_for_run(group_id, want="followed automatically", timeout=120):
+            """Condition polling, not a fixed sleep: the page is re-read every 0.2 s."""
+            deadline = time.time() + timeout
             page = ""
-            for _ in range(tries):
-                time.sleep(1)
+            while time.time() < deadline:
+                time.sleep(0.2)
                 page = client.get("/changes/%s" % group_id).text
                 if want in page:
                     return page
@@ -313,7 +329,7 @@ def main() -> int:
         demo = {"names": "demo.planckly.com", "upstream_host": "localhost", "port": "8080",
                 "max_body": "64m"}
         _, blocked_group = begin("/sites/new", demo)
-        blocked_page = wait_for_run(blocked_group, want="was cancelled", tries=40)
+        blocked_page = wait_for_run(blocked_group, want="was cancelled", timeout=90)
         assert "The real run was cancelled" in blocked_page, \
             "a failed dry run must cancel the real run"
         assert 'class="step user' in blocked_page, \
@@ -343,7 +359,7 @@ def main() -> int:
         after_group = started.headers["location"].rsplit("/", 1)[-1]
         assert after_group == blocked_group, \
             "a re-check must stay on the same page, not start a second one"
-        after = wait_for_run(after_group, want="followed automatically", tries=60)
+        after = wait_for_run(after_group, want="followed automatically", timeout=120)
         assert "followed automatically" in after, "Register must be enough to get the change through"
         registrations = (FAKE / "letsencrypt" / "acme-dns" / "registrations.json").read_text(
             encoding="utf-8")
@@ -351,10 +367,10 @@ def main() -> int:
             "the registration was not written by the helper"
         # named without .conf: the Debian convention this helper follows
         site_file = FAKE / "nginx" / "sites-available" / "demo.planckly.com"
-        for _ in range(20):
+        for _ in range(150):
             if site_file.exists():
                 break
-            time.sleep(1)
+            time.sleep(0.2)
         assert site_file.exists(), "the vhost the run should have written is not there"
         assert "server_name demo.planckly.com;" in site_file.read_text(encoding="utf-8")
         assert 'class="step-mark done"' in after
@@ -378,7 +394,7 @@ def main() -> int:
 
         _, stuck_group = begin("/sites/new", {"names": fixme, "upstream_host": "localhost",
                                              "port": "8080", "max_body": "64m"})
-        stuck = wait_for_run(stuck_group, want="was cancelled", tries=40)
+        stuck = wait_for_run(stuck_group, want="was cancelled", timeout=90)
         assert "no DNS entry found" in stuck, "a wrong record must show as a missing entry"
         assert "data-copy" in stuck, "the record to create must be offered, with its Copy button"
         assert 'action="/changes/%s/recheck"' % stuck_group in stuck, \
@@ -391,19 +407,19 @@ def main() -> int:
         done = client.post("/changes/%s/recheck" % stuck_group, data={"totp": code()})
         show("POST done (recheck)", done, expect=303)
         fixed_group = done.headers["location"].rsplit("/", 1)[-1]
-        fixed = wait_for_run(fixed_group, want="followed automatically", tries=60)
+        fixed = wait_for_run(fixed_group, want="followed automatically", timeout=120)
         assert "followed automatically" in fixed, "Done did not get the change through"
         fixme_file = FAKE / "nginx" / "sites-available" / fixme
-        for _ in range(20):
+        for _ in range(150):
             if fixme_file.exists():
                 break
-            time.sleep(1)
+            time.sleep(0.2)
         assert fixme_file.exists(), "Done did not write the vhost"
         print("    a wrong record blocks, Done after fixing it carries the change through")
 
         sites = ""
-        for _ in range(30):
-            time.sleep(1)
+        for _ in range(300):
+            time.sleep(0.2)
             sites = client.get("/").text
             if NEW_SITE in sites:
                 break
@@ -416,7 +432,7 @@ def main() -> int:
         block_review, group_block = begin("/sites/%s/blocks" % NEW_SITE, block_form)
         assert "# block: %s" % BLOCK_SITE in block_review, \
             "the review must show the block that will be appended"
-        block_run = wait_for_run(group_block, tries=40)
+        block_run = wait_for_run(group_block, timeout=90)
         assert "followed automatically" in block_run, "the block was never written"
         page = client.get("/sites/%s" % NEW_SITE).text
         assert BLOCK_SITE in page, "the new block is not on the site page"
@@ -429,16 +445,17 @@ def main() -> int:
         assert 'class="diff"' in names_review, "the review must show a diff, not a wall of config"
         assert 'class="add"' in names_review and "api.planckly.com" in names_review, \
             "the diff must show the added name in green"
-        names_run = wait_for_run(group2, tries=40)
+        names_run = wait_for_run(group2, timeout=90)
         assert "followed automatically" in names_run, "the added name was never applied"
         orders = []
-        for _ in range(30):
+        page = ""
+        for _ in range(300):
             page = client.get("/sites/%s" % NEW_SITE).text
             table = page[page.find("<h2>Domains"):]
             orders = _re.findall(r'<td class="mono">([^<]+)</td>', table)
-            if "api.planckly.com" in orders:
+            if "api.planckly.com" in page and "api.planckly.com" not in orders:
                 break
-            time.sleep(1)
+            time.sleep(0.2)
         # The top table is the attention list now: a name that is covered and in date is not on it,
         # and it appears on the block card instead.
         assert "api.planckly.com" not in orders, \
@@ -474,7 +491,7 @@ def main() -> int:
         lifted = client.post("/sites/planckly/lift-shared", data={"confirmed": "1", "totp": code()})
         show("POST lift-shared", lifted, expect=303)
         lift_group = lifted.headers["location"].rsplit("/", 1)[-1]
-        lift_page = wait_for_run(lift_group, want="followed automatically", tries=40)
+        lift_page = wait_for_run(lift_group, want="followed automatically", timeout=90)
         assert "Lift the shared directives" in lift_page, "the plan must name the step"
         shared_conf = FAKE / "nginx" / "conf.d" / "nginx-console-shared.conf"
         assert shared_conf.exists(), "the directives were not lifted"
@@ -488,11 +505,11 @@ def main() -> int:
         # the lift has to be visible afterwards: the panel used to disappear, which made "I
         # already lifted it" impossible to check from the console. The apply triggers its own
         # inventory, so wait for that snapshot instead of racing it.
-        for _ in range(30):
+        for _ in range(300):
             site_page = client.get("/sites/planckly").text
             if "nothing lifted" not in site_page:
                 break
-            time.sleep(1)
+            time.sleep(0.2)
         site_page = show("GET /sites/planckly (after the lift)", client.get("/sites/planckly"))
         assert "lifted" in site_page, "the page must show that the lift happened"
         assert "nginx-console-shared.conf" in site_page, "with the file it wrote"
@@ -519,7 +536,7 @@ def main() -> int:
                                     "totp": code()})
         show("POST extract-block (begin)", started, expect=303)
         extract_group = started.headers["location"].rsplit("/", 1)[-1]
-        moved = wait_for_run(extract_group, want="followed automatically", tries=60)
+        moved = wait_for_run(extract_group, want="followed automatically", timeout=120)
         assert "Move the block into its own file" in moved, "the plan must name the step"
         new_file = FAKE / "nginx" / "sites-available" / "loyalty.game.planckly.com"
         old_file = FAKE / "nginx" / "sites-available" / "planckly"

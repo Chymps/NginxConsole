@@ -6,6 +6,7 @@ that translation once, so every page agrees on what a site is.
 """
 from __future__ import annotations
 
+import ipaddress
 from dataclasses import dataclass, field
 
 from .config import Config
@@ -68,6 +69,7 @@ class SiteView:
     shared_used_by: dict[str, list[str]] = field(default_factory=dict)
     managed_blocks: list[dict] = field(default_factory=list)
     legacy_suffix: bool = False
+    cert_labels: list[str] = field(default_factory=list)
     rename_to: str = ""
     raw_by_host: dict[str, str] = field(default_factory=dict)
     size_by_host: dict[str, int] = field(default_factory=dict)
@@ -114,6 +116,22 @@ class DomainRow:
     block: str = ""
     covered_by: str | None = None
     block_names: list[str] = field(default_factory=list)
+
+
+def is_domain_name(name: str) -> bool:
+    """Whether a server_name is a domain a person manages.
+
+    `_` (the catch-all), `localhost`, bare IPs and wildcard names are server_names, not domains:
+    nothing can be issued for them, and the console used to show them as rows with an "Issue
+    certificate" form (REVIEW §6).
+    """
+    if not name or name in ("_", "localhost") or name.startswith("*."):
+        return False
+    try:
+        ipaddress.ip_address(name)
+        return False
+    except ValueError:
+        return True
 
 
 @dataclass
@@ -214,10 +232,16 @@ def build(snapshots: dict[str, dict], config: Config, cards: list[dict],
                         known = by_name.get(block["block"])
                         if known is None:
                             block["seen_on"] = [host]
+                            block["unreachable_on"] = (
+                                [] if block.get("reachable", True) else [host])
                             site.managed_blocks.append(block)
                             by_name[block["block"]] = block
                         else:
                             known.setdefault("seen_on", []).append(host)
+                            if block.get("reachable") is False:
+                                bad = known.setdefault("unreachable_on", [])
+                                if host not in bad:
+                                    bad.append(host)
                 elif not site.managed_blocks:
                     site.managed_blocks = [{
                         "block": info.get("site") or key,
@@ -249,6 +273,7 @@ def build(snapshots: dict[str, dict], config: Config, cards: list[dict],
                             "shared_uses": list(item.get("shared_uses") or []),
                             "routes": list(item.get("routes") or []),
                             "seen_on": [host], "hand_written": not site.managed,
+                            "unreachable_on": ([] if item.get("reachable", True) else [host]),
                         })
                     elif host not in known.get("seen_on", []):
                         known.setdefault("seen_on", []).append(host)
@@ -291,6 +316,7 @@ def build(snapshots: dict[str, dict], config: Config, cards: list[dict],
                 block["missing_in_cert"] = []
         _mark_shared_coverage(site, certs)
         _mark_blocks(site, certs)
+        site.cert_labels = _cert_labels(site)
     # hand-written files get the same cards, from their own server blocks; the console
     # shows them read-only because the helper will not edit a file it did not write
     for site in sites.values():
@@ -406,6 +432,8 @@ def _domains(sites: list[SiteView], certs: dict[str, list[dict]]) -> list[Domain
             # an https block wins over the redirect block that mentions the same name
             for block in sorted(site.blocks.get(host, []), key=lambda b: 0 if b.is_https else 1):
                 for name in block.names:
+                    if not is_domain_name(name):
+                        continue
                     key = (name, host)
                     if key in seen:
                         continue
@@ -469,6 +497,16 @@ async def load(app) -> "Model":
         if card.get("queued") and not card.get("stale"):
             alerts.append("%s has %d queued job(s)" % (card["host"], card["queued"]))
     return build(snapshots, config, cards, alerts)
+
+def _cert_labels(site: SiteView) -> list[str]:
+    """Every lineage the site's blocks own, in block order — the overview showed only the first."""
+    labels: list[str] = []
+    for block in site.managed_blocks:
+        name = block.get("cert_name") or ""
+        if name and name not in labels:
+            labels.append(name)
+    return labels
+
 
 def _mark_shared_coverage(site: SiteView, certs: dict[str, list[dict]]) -> None:
     """Flag names another certificate also lists — harmless, but worth seeing.

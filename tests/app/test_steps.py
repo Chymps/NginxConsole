@@ -361,3 +361,24 @@ def test_the_helper_loads_from_a_path_without_a_py_suffix(tmp_path):
     change = build_add(["load.planckly.com"], "localhost", "8080", "64m", cfg)
     text = vhostrender.preview_text(cfg, change)
     assert "server_name load.planckly.com;" in text["text"]
+
+
+def test_edit_block_runs_only_the_vhost_gate():
+    """Changing an upstream has no certificate and no DNS step — preview, test, reload."""
+    from nginx_console.validate import build_edit_block
+
+    change = build_edit_block("app.planckly.com", "app.planckly.com", "localhost", "8081",
+                             "32m", config())
+    payload = result(action="edit-block", site="app.planckly.com", block="app.planckly.com",
+                     names={"before": ["app.planckly.com"], "after": ["app.planckly.com"],
+                            "added": []},
+                     cert={"mode": "unchanged", "cert_name": "app.planckly.com",
+                           "foreign": False},
+                     upstream={"host": "localhost", "port": 8081, "reachable": True},
+                     max_body={"before": "64m", "after": "32m"},
+                     vhost={"path": "/etc/nginx/sites-available/app.planckly.com",
+                            "action": "update", "diff": ""})
+    keys = [step["key"] for step in steps.steps_for(
+        {"result": payload, "status": "succeeded", "kind": "apply", "id": "x"}, change, config())]
+    assert "vhost" in keys and "test" in keys and "reload" in keys
+    assert "cert" not in keys and "prereqs" not in keys

@@ -124,13 +124,13 @@ def check_body(value: str) -> str:
 
 @dataclass(frozen=True)
 class ChangeRequest:
-    action: str   # add | add-block | add-names | issue-cert | extract-block | lift-shared
+    action: str   # add | add-block | add-names | issue-cert | edit-block | extract-block | lift-shared
     names: list[str]
     upstream_host: str | None = None
     port: int | None = None
     max_body: str | None = None
     site: str | None = None          # the managed file to change
-    block: str | None = None         # the server block to change (add-names)
+    block: str | None = None         # the server block to change
     share: bool = False              # register: include the credentials so another host can adopt
     keep_cert: bool = False          # extract-block: move the block but keep its current lineage
     extra: dict = field(default_factory=dict, compare=False)
@@ -145,10 +145,13 @@ class ChangeRequest:
         if self.action in ("add", "add-block"):
             payload.update({"upstream_host": self.upstream_host, "port": self.port,
                             "max_body": self.max_body})
-        if self.action in ("add-block", "add-names", "issue-cert"):
+        if self.action in ("add-block", "add-names", "issue-cert", "edit-block"):
             payload["site"] = self.site
-        if self.action in ("add-names", "issue-cert") and self.block:
+        if self.action in ("add-names", "issue-cert", "edit-block") and self.block:
             payload["block"] = self.block
+        if self.action == "edit-block":
+            payload.update({"upstream_host": self.upstream_host, "port": self.port,
+                            "max_body": self.max_body})
         if self.action == "register" and self.share:
             # Only the console's inline path sets this; the flag is part of the args hash so two
             # different registrations never collide on one job row.
@@ -213,6 +216,23 @@ def build_issue_cert(site: str, block: str, config: Config) -> ChangeRequest:
                          block=check_name(block_names[0], config))
 
 
+def build_edit_block(site: str, block: str, upstream_host: str, port: str | int,
+                     max_body: str, config: Config) -> ChangeRequest:
+    """Change a block's proxy target and/or body size. Only those lines are rewritten."""
+    block_names = normalise_names([block])
+    if not block_names:
+        raise Invalid("block", "a block is required")
+    return ChangeRequest(
+        action="edit-block",
+        names=[],
+        site=check_site(site),
+        block=check_name(block_names[0], config),
+        upstream_host=check_host(upstream_host, config),
+        port=check_port(port, config),
+        max_body=check_body(max_body),
+    )
+
+
 def build_add_block(site: str, names: list[str] | str, upstream_host: str, port: str | int,
                     max_body: str, config: Config) -> ChangeRequest:
     """Another server block inside an existing managed file, with its own certificate."""
@@ -262,6 +282,10 @@ def helper_argv(request: ChangeRequest, helper: str, *, dry_run: bool) -> list[s
             argv += ["--block", request.block]
     elif request.action == "issue-cert":
         argv = cmd + ["issue-cert", str(request.site), "--block", str(request.block)]
+    elif request.action == "edit-block":
+        argv = cmd + ["edit-block", str(request.site), "--block", str(request.block),
+                      "--host", str(request.upstream_host), "--port", str(request.port),
+                      "--max-body", str(request.max_body)]
     elif request.action == "extract-block":
         argv = cmd + ["extract-block", str(request.site), str(request.block)]
         if getattr(request, "keep_cert", False):

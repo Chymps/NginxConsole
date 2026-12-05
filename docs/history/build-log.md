@@ -1184,3 +1184,22 @@ The first batch of `REVIEW-2026-12-05.md`, in its severity order.
   a busy helper to 409.
 - **Dev loop**: `NC_DEV_PORT` / `NC_SMOKE_BASE` let the dev server and smoke use another port, which
   is also how the smoke was re-run cleanly while a stale listener held 9100.
+## Review fixes 6: the UX ordering, upstream health, and editing a block (2026-12-05)
+
+- **The site page leads with the blocks**: the attention table moved below them, and *Shared
+  directives* (an internal refactoring step) is now behind an **Advanced** disclosure.
+- **`_`, `localhost`, bare IPs and wildcards are not domains** any more: they were rows with an
+  "Issue certificate" form nothing can issue for. A not-covered row shows `—` for expiry instead
+  of a date belonging to a certificate that does not cover it. The overview card says "N
+  certificates" when a site owns several, and "1 site" is singular.
+- **`edit-block SITE --block B --host H --port P --max-body M`** is the day-to-day change: it
+  rewrites the block's `proxy_pass` (only where it pointed at the old upstream), its
+  `client_max_body_size` and the two header comments, then the usual `nginx -t`/reload with
+  rollback. A dialog on every managed block card feeds it; the run has no certificate or DNS step.
+- **Upstream health** is on the block card: the inventory probes each distinct upstream once per
+  run and the card says `upstream down` when it did not answer from a host. Probing per block used
+  the 2 s connect timeout, which made a snapshot take ~40 s and delayed every refresh — one probe
+  per distinct upstream at 0.4 s fixed both the UI and the delay.
+- **Smoke**: waits are deadline-based (0.2 s polls for up to 60 s, plus a wait for the first
+  inventory before asserting on the overview); the 30-iteration loops silently became 6 s waits
+  when the poll interval was tightened.

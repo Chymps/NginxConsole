@@ -473,3 +473,55 @@ server {
     assert "return 404" not in text, "the old if-chain only redirected the old host"
     assert text.count("server_name cert.planckly.com api.cert.planckly.com;") == 2
     assert "listen 80;" in text
+
+def test_edit_block_rewrites_the_upstream_body_and_headers_only(env):
+    """The most common day-to-day change: point a block at another port and a bigger body."""
+    make_site(env, names=("app.planckly.com",))
+    before = open(env.site("app.planckly.com"), encoding="utf-8").read()
+
+    dry = env.run("edit-block", "app.planckly.com", "--block", "app.planckly.com",
+                  "--host", "127.0.0.1", "--port", "9091", "--max-body", "128m",
+                  "--dry-run", "--json")
+    assert dry.rc == 0, dry
+    assert open(env.site("app.planckly.com"), encoding="utf-8").read() == before
+    assert dry.json["upstream"]["before"] == {"host": "127.0.0.1", "port": 8080}
+
+    result = env.run("edit-block", "app.planckly.com", "--block", "app.planckly.com",
+                     "--host", "127.0.0.1", "--port", "9091", "--max-body", "128m", "--json")
+    assert result.rc == 0, result
+    after = open(env.site("app.planckly.com"), encoding="utf-8").read()
+    assert "proxy_pass http://127.0.0.1:9091;" in after
+    assert "client_max_body_size 128m;" in after
+    assert "# upstream: 127.0.0.1:9091" in after
+    assert "# max-body: 128m" in after
+    assert "server_name app.planckly.com;" in after, "the names must not move"
+    assert after.count("listen 443" ) == 1
+
+
+def test_edit_block_leaves_another_blocks_text_alone(env):
+    make_site(env)
+    env.register("shop.planckly.com")
+    env.run("add-block", "app.planckly.com", "shop.planckly.com", "9090", "--json")
+    before = open(env.site("app.planckly.com"), encoding="utf-8").read()
+    first = before[:before.index("# block: shop.planckly.com")]
+    result = env.run("edit-block", "app.planckly.com", "--block", "shop.planckly.com",
+                     "--host", "127.0.0.1", "--port", "9095", "--max-body", "64m", "--json")
+    assert result.rc == 0, result
+    after = open(env.site("app.planckly.com"), encoding="utf-8").read()
+    assert after.startswith(first.rstrip("\n")), "the first block must not change"
+    assert "proxy_pass http://127.0.0.1:9095;" in after
+
+
+def test_edit_block_refuses_a_hand_written_file(env):
+    result = env.run("edit-block", "planckly", "--block", "nginx.planckly.com",
+                     "--host", "127.0.0.1", "--port", "9091", "--max-body", "64m", "--json")
+    assert result.rc != 0, result
+    assert result.json["error"]["code"] == "not_managed"
+
+
+def test_edit_block_refuses_a_no_op(env):
+    make_site(env)
+    result = env.run("edit-block", "app.planckly.com", "--block", "app.planckly.com",
+                     "--host", "127.0.0.1", "--port", "8080", "--max-body", "64m", "--json")
+    assert result.rc != 0, result
+    assert result.json["error"]["code"] == "nothing_to_change"
