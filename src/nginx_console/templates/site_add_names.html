@@ -16,6 +16,7 @@
     </label>
     <fieldset>
       <legend>apply on</legend>
+      <input type="hidden" name="hosts_requested" value="1">
       {% for h in hosts %}<label class="check"><input type="checkbox" name="host_{{ h }}" checked> {{ h }}</label>{% endfor %}
     </fieldset>
     <button class="button primary">{{ ico('eye') }}Preview</button>

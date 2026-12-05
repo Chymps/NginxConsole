@@ -7,11 +7,11 @@
 #
 # Output: /root/work/nginx-console/releases/nginx-console-<version>.tar.gz plus a line in
 # SHA256SUMS. The tarball is self-contained: src/ (code, static, templates), vendor/ (the
-# hash-pinned wheels), script/ (the helper and the rename CLI), deploy/ (units, sudoers,
-# admin, backup, README). deploy/install.sh turns it into an installation on a host.
+# hash-pinned wheels), migrations/, script/ (the helper and the rename CLI), deploy/ (units,
+# sudoers, admin, backup, README). deploy/install.sh turns it into an installation on a host.
 set -euo pipefail
 
-VERSION=${VERSION:-$(date -u +%Y%m%d-%H%M)}
+VERSION=${VERSION:-$(git -C "${REPO}" rev-parse --short HEAD 2>/dev/null || echo dev)-$(date -u +%Y%m%d-%H%M)}
 PYVER=${PYVER:-3.10}
 PLATFORM=${PLATFORM:-manylinux2014_x86_64}
 BUDGET_MB=${BUDGET_MB:-80}
@@ -22,6 +22,9 @@ trap 'rm -rf "${BUILD}"' EXIT
 
 STAGE="${BUILD}/nginx-console-${VERSION}"
 mkdir -p "${STAGE}"
+# The console reports this on the overview, so "version drift" is about the build each host runs
+# (the old hard-coded 0.1.0 could never drift).
+printf '%s\n' "${VERSION}" > "${STAGE}/VERSION"
 
 echo "bundle: ${VERSION} for cp${PYVER//./} ${PLATFORM}"
 [[ -f "${REPO}/deploy/requirements.lock" ]] || {
@@ -36,6 +39,8 @@ python3 -m pip install --quiet --disable-pip-version-check \
 
 # src/ carries templates/ and static/ inside the package already.
 cp -a "${REPO}/src" "${STAGE}/src"
+# db.migrations_dir() looks beside the tree: /opt/nginx-console/migrations on the host.
+cp -a "${REPO}/migrations" "${STAGE}/migrations"
 cp -a "${REPO}/deploy" "${STAGE}/deploy"
 mkdir -p "${STAGE}/script"
 cp -a "${REPO}/script/nginx_add_proxy.py"   "${STAGE}/script/"

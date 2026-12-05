@@ -222,3 +222,22 @@ def test_a_url_goes_through_as_a_server(env):
     argv = env.calls("certbot")[0]["argv"]
     assert "--server" in argv
     assert argv[argv.index("--server") + 1] == "https://localhost:14000/dir"
+
+def test_a_cached_miss_falls_back_to_a_public_resolver(env):
+    """A record created a minute ago can be negatively cached; Done must not lie about it."""
+    import json
+
+    env.register("fast.planckly.com")
+    env.set_cname({})  # the local resolver has not caught up yet
+    fallback = os.path.join(env.root, "public-cname.json")
+    with open(fallback, "w", encoding="utf-8") as handle:
+        json.dump({"fast.planckly.com": "fast-planckly-com.auth.acme-dns.io"}, handle)
+    env.extra_env = {"NAP_STUB_CNAME_FALLBACK": fallback}
+
+    result = env.run("add", "fast.planckly.com", "8080", "--dry-run", "--json")
+    assert result.rc == 0, result
+    row = result.json["prereqs"][0]
+    assert row["cname_ok"] is True
+    assert "1.1.1.1" in row["detail"], "the operator should see which server answered"
+    asked = [call["argv"] for call in env.calls("dig")]
+    assert any("@1.1.1.1" in argv for argv in asked), "the fallback query must have happened"

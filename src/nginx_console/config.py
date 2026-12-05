@@ -51,10 +51,13 @@ class Config:
         return [host.value for host in self.upstream_hosts]
 
     def hash_material(self) -> dict:
-        """Everything that must be equal across hosts except host_id (drift detection)."""
+        """Everything that must be equal across hosts except host_id (drift detection).
+
+        `base_url` is deliberately absent: each host is reached at its own address (and the rig's
+        two hosts differ by port), so including it made every rig page report drift forever.
+        """
         return {
             "hosts": self.hosts,
-            "base_url": self.base_url,
             "helper": self.helper,
             "upstream_hosts": [u.value for u in self.upstream_hosts],
             "allowed_suffixes": self.allowed_suffixes,
@@ -82,6 +85,22 @@ def _read_file_or_env(path: str, env_name: str) -> str:
         with open(path, "r", encoding="utf-8") as handle:
             return handle.read().strip()
     return ""
+
+
+def _bundle_version(raw: dict) -> str:
+    """The version this tree was built from: the bundle's VERSION file, not a constant.
+
+    A hard-coded `0.1.0` made the overview's "version drift" signal impossible to trigger; the
+    bundle writes the git sha it was built from, which is what the hosts can actually differ on.
+    """
+    for value in (os.environ.get("NGINX_CONSOLE_VERSION"), str(raw.get("app_version") or "")):
+        if value:
+            return value.strip()
+    for path in ("/opt/nginx-console/VERSION", "VERSION"):
+        if os.path.isfile(path):
+            with open(path, "r", encoding="utf-8") as handle:
+                return handle.read().strip()
+    return "0.1.0"
 
 
 def load(path: str | None = None) -> Config:
@@ -124,5 +143,5 @@ def load(path: str | None = None) -> Config:
         preview_timeout_s=int(raw.get("preview_timeout_s", 60)),
         secret_key=secret_key,
         database_url=database_url,
-        app_version=str(raw.get("app_version", "0.1.0")),
+        app_version=_bundle_version(raw),
     )

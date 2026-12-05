@@ -1,0 +1,86 @@
+"""Role change, the invite-link flash, and the unticked-host validation (REVIEW 3.5-3.8)."""
+from __future__ import annotations
+
+import uuid
+
+import pytest
+from fastapi import HTTPException
+from httpkit import BASE, client, config, make_app
+
+from nginx_console.routes.changes import _selected_hosts
+from nginx_console.validate import ChangeRequest
+
+
+async def test_changing_a_role_updates_it_and_ends_that_users_sessions(monkeypatch):
+    app, pool = make_app(monkeypatch, patch_audit=False)
+    target = str(uuid.uuid4())
+    pool.next_rows = [(target, "bob", "operator", False)]
+    async with client(app) as http:
+        response = await http.post("/users/%s/role" % target, data={"role": "admin"},
+                                   headers={"Origin": BASE})
+    assert response.status_code == 303
+    sql = pool.sql()
+    assert "UPDATE users SET role" in sql
+    assert "DELETE FROM sessions WHERE user_id" in sql
+    assert "INSERT INTO audit" in sql
+
+
+async def test_you_cannot_change_your_own_role(monkeypatch):
+    app, pool = make_app(monkeypatch)
+    me = app.state.test_principal.id
+    pool.next_rows = [(me, "tester", "admin", False)]
+    async with client(app) as http:
+        response = await http.post("/users/%s/role" % me, data={"role": "operator"},
+                                   headers={"Origin": BASE})
+    assert response.status_code == 409
+
+
+async def test_an_unknown_role_is_refused(monkeypatch):
+    app, pool = make_app(monkeypatch)
+    async with client(app) as http:
+        response = await http.post("/users/%s/role" % uuid.uuid4(), data={"role": "root"},
+                                   headers={"Origin": BASE})
+    assert response.status_code == 422
+
+
+async def test_an_invite_link_is_flashed_not_put_in_the_url(monkeypatch):
+    app, pool = make_app(monkeypatch, patch_audit=False)
+    pool.next_rows = [None]  # the username is free
+    async with client(app) as http:
+        response = await http.post("/users/invite",
+                                   data={"username": "newbie", "role": "operator"},
+                                   headers={"Origin": BASE})
+        assert response.status_code == 303
+        assert response.headers["location"] == "/users"
+        assert "invite=" not in response.headers["location"], \
+            "a live token must not travel in the URL"
+        cookie = response.headers["set-cookie"]
+        assert "nc_invite=" in cookie
+        token = cookie.split("nc_invite=")[1].split(";")[0]
+        http.cookies.set("nc_invite", token)
+        page = await http.get("/users")
+    assert page.status_code == 200
+    assert ("/invite/%s" % token) in page.text, "the link is shown once, on the next page"
+    assert "nc_invite=" in page.headers.get("set-cookie", ""), "and then cleared"
+
+
+def test_unticking_every_host_is_an_error_not_a_silent_all():
+    with pytest.raises(HTTPException) as raised:
+        _selected_hosts({"hosts_requested": "1"}, config())
+    assert raised.value.status_code == 422
+    # A programmatic caller that sends no host fields at all still means "the configured hosts".
+    assert _selected_hosts({}, config()) == ["api01", "api02"]
+
+
+async def test_register_refuses_a_host_that_is_not_part_of_the_change(monkeypatch):
+    app, pool = make_app(monkeypatch)
+    args = ChangeRequest(action="add-names", names=["new.planckly.com"],
+                         site="app.planckly.com", block="app.planckly.com").as_args()
+    group = uuid.uuid4()
+    pool.rows = [(uuid.uuid4(), "api02", "preview", "succeeded", 0, {"prereqs": []},
+                  None, None, None, "", args)]
+    async with client(app) as http:
+        response = await http.post("/changes/%s/register" % group, data={},
+                                   headers={"Origin": BASE})
+    assert response.status_code == 409
+    assert "does not include api01" in response.text

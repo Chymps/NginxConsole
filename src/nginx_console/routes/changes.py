@@ -45,7 +45,13 @@ def _uuid_or_404(value: str, what: str = "job") -> None:
 
 def _selected_hosts(form, config: Config) -> list[str]:
     chosen = [host for host in config.hosts if form.get("host_" + host)]
-    return chosen or list(config.hosts)
+    if chosen:
+        return chosen
+    if form.get("hosts_requested"):
+        # The form asked (it rendered the checkboxes) and every one came back empty: that used to
+        # mean "all hosts", which queued the change on hosts the operator had deliberately unticked.
+        raise HTTPException(status_code=422, detail="choose at least one host")
+    return list(config.hosts)
 
 
 def _summary(change: ChangeRequest) -> str:
@@ -556,6 +562,13 @@ async def change_register(request: Request, group: str):
         raise HTTPException(status_code=404, detail="no such change group")
     change = ChangeRequest.from_args(rows[0]["args"])
     hosts = [row["host"] for row in rows]
+    if config.host_id not in hosts:
+        # The load balancer may send this click anywhere; the helper and the acme-dns call are
+        # local to a host, so it must be one of the hosts the change was made for.
+        raise HTTPException(
+            status_code=409,
+            detail="this change does not include %s — open it on %s"
+                   % (config.host_id, ", ".join(sorted(set(hosts))) or "a host in the change"))
     names = _unregistered(rows)
     if not names:
         raise HTTPException(status_code=409,
@@ -582,6 +595,10 @@ async def change_register(request: Request, group: str):
             message = _helper_message(run, "the registration call failed")
             await auth.audit(request, "change.register", ok=False,
                              detail={"group": group, "names": fresh, "error": message})
+            code = (result.get("error") or {}).get("code")
+            if code == "busy":
+                raise HTTPException(status_code=409,
+                                    detail="the helper is busy on this host — try again in a moment")
             raise HTTPException(status_code=502, detail=message)
         payloads = {row["name"]: row["registration"] for row in (result.get("names") or [])
                     if row.get("registration")}

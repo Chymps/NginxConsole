@@ -103,7 +103,7 @@ def test_bundle_installs_from_the_lock_for_the_host_platform():
 def test_the_release_tarball_carries_the_helper_and_the_units():
     text = dp.read(dp.DEPLOY / "bundle.sh")
     for item in ("script/nginx_add_proxy.py", "script/nginx_rename_site.py", "deploy",
-                 "NOTES.md"):
+                 "migrations", "NOTES.md", "VERSION"):
         assert item in text, "bundle.sh does not ship %s" % item
 
 

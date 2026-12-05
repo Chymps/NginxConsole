@@ -851,10 +851,23 @@ def registrations(ctx: Context) -> dict:
         return {}
 
 
-def cname_target(ctx: Context, name: str) -> str:
-    proc = run(ctx.dig + ["+short", "CNAME", "_acme-challenge." + name], timeout=10)
-    lines = [line.strip().rstrip(".") for line in (proc.stdout or "").splitlines() if line.strip()]
-    return lines[0] if lines else ""
+def cname_target(ctx: Context, name: str) -> tuple[str, str]:
+    """(target, who answered). A public resolver is asked when the local one has no answer.
+
+    A record created a minute ago can still be negatively cached by the host's resolver, and the
+    operator sees "CNAME not found" for a record that exists (REVIEW §4). The fallback also tells
+    them which server answered, so a resolver problem is visible rather than guessed at.
+    """
+    host = "_acme-challenge." + name
+    attempts = [(ctx.dig + ["+short", "CNAME", host], ""),
+                (ctx.dig + ["+short", "CNAME", host, "@1.1.1.1"], "1.1.1.1")]
+    for argv, resolver in attempts:
+        proc = run(argv, timeout=10)
+        lines = [line.strip().rstrip(".")
+                 for line in (proc.stdout or "").splitlines() if line.strip()]
+        if lines:
+            return lines[0], (resolver or "the local resolver")
+    return "", ""
 
 
 def check_prereqs(ctx: Context, names: list[str], registered: dict) -> list[dict]:
@@ -862,7 +875,7 @@ def check_prereqs(ctx: Context, names: list[str], registered: dict) -> list[dict
     for name in names:
         entry = registered.get(name)
         expected = (entry or {}).get("fulldomain", "")
-        actual = cname_target(ctx, name) if expected else ""
+        actual, source = cname_target(ctx, name) if expected else ("", "")
         rows.append({
             "name": name,
             "required": True,
@@ -873,7 +886,9 @@ def check_prereqs(ctx: Context, names: list[str], registered: dict) -> list[dict
         })
         if entry and rows[-1]["cname_ok"] is False:
             rows[-1]["detail"] = ("CNAME points at %s" % (actual or "nothing")) if actual \
-                else "CNAME not found"
+                else "CNAME not found (asked the local resolver and 1.1.1.1)"
+        elif entry and source and source != "the local resolver":
+            rows[-1]["detail"] = ("resolved by %s — the local resolver had no answer yet" % source)
     return rows
 
 
@@ -2320,6 +2335,11 @@ def action_extract_block(ctx: Context, args: argparse.Namespace, log: Log) -> di
 def action_inventory(ctx: Context) -> dict:
     all_sites = sites(ctx)
     certs = lineages(ctx)
+    # One SAN lookup per lineage for the whole run: every block that shares a certificate would
+    # otherwise spawn openssl again (and rebuild the Context) just to read the same file.
+    sans_cache: dict[str, list[str]] = {}
+    for entry in certs:
+        sans_cache[entry["name"]] = list(entry.get("names") or [])
     for cert in certs:
         cert["used_by"] = [os.path.basename(site.path) for site in all_sites
                            if site.cert_name == cert["name"]]
@@ -2335,12 +2355,13 @@ def action_inventory(ctx: Context) -> dict:
         "certs": certs,
         # One per host, not per site: it is the http-level file the console owns.
         "shared_file": _shared_file_payload(ctx),
-        "sites": [_site_payload(site, ctx) for site in all_sites],
+        "sites": [_site_payload(site, ctx, sans_cache) for site in all_sites],
     }
     return payload
 
 
-def _site_payload(site: Site, ctx: Context) -> dict:
+def _site_payload(site: Site, ctx: Context,
+                  sans_cache: dict[str, list[str]] | None = None) -> dict:
     # The console shows this verbatim: it is the file nginx actually reads. No private
     # key material can be in it (the helper only ever writes paths), but it is capped so
     # a pathological file cannot bloat the snapshot.
@@ -2401,7 +2422,8 @@ def _site_payload(site: Site, ctx: Context) -> dict:
                  "max_body": block["max_body"], "cert_name": block["cert_name"],
                  "cert_owned": block["cert_name"] == block["block"],
                  "missing_in_cert": [name for name in block["names"]
-                                     if not covers(names_for_block(site, block), name)],
+                                     if not covers(names_for_block(site, block, ctx,
+                                                                   sans_cache), name)],
                  "routes": (site.servers[block["index"]]["location_list"]
                             if block["index"] < len(site.servers) else [])}
                 for block in meta
@@ -2424,16 +2446,24 @@ def _site_payload(site: Site, ctx: Context) -> dict:
     return payload
 
 
-def names_for_block(site: Site, block: dict) -> list[str]:
-    """SANs of the lineage this block points at, or [] when it cannot be read."""
+def names_for_block(site: Site, block: dict, ctx: Context | None = None,
+                    cache: dict[str, list[str]] | None = None) -> list[str]:
+    """SANs of the lineage this block points at, or [] when it cannot be read.
+
+    `cache` is shared across one inventory run: several blocks usually share a lineage, and each
+    lookup used to spawn `openssl` again (and rebuild the Context).
+    """
     cert = block.get("cert_name") or ""
     if not cert:
         return []
-    context = Context.from_env()
+    if cache is not None and cert in cache:
+        return cache[cert]
+    context = ctx or Context.from_env()
     fullchain = context.live_paths(cert)[0]
-    if not os.path.isfile(fullchain):
-        return []
-    return _san_from_file(fullchain)
+    names = _san_from_file(fullchain) if os.path.isfile(fullchain) else []
+    if cache is not None:
+        cache[cert] = names
+    return names
 
 
 def cert_names_cache(site: Site) -> list[str]:

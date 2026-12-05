@@ -126,11 +126,15 @@ def curl(argv):
 
 
 def dig(argv):
-    name = argv[-1] if argv else ""
+    # The helper may put a resolver (`@1.1.1.1`) after the name, so find the query, not argv[-1].
+    name = next((arg for arg in argv if arg.startswith("_acme-challenge.")), "")
     if name.startswith("_acme-challenge."):
         name = name[len("_acme-challenge."):]
     mapping = {}
     path = os.environ.get("NAP_STUB_CNAME")
+    if "@1.1.1.1" in argv:
+        # A test can answer the public-resolver retry differently from the local one.
+        path = os.environ.get("NAP_STUB_CNAME_FALLBACK") or path
     if path and os.path.isfile(path):
         with open(path, "r", encoding="utf-8") as handle:
             mapping = json.load(handle)

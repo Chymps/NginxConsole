@@ -30,6 +30,8 @@ sys.path.insert(0, str(ROOT / "src"))
 
 FAKE = ROOT / "dev" / "fake-root"
 CONFIG = ROOT / "dev" / "config.json"
+#: Overridable so a second copy can run beside a stale one (and so a busy port is not a blocker).
+PORT = int(os.environ.get("NC_DEV_PORT", "9100"))
 STUB = ROOT / "tests" / "helper" / "stub.py"
 DEV_SECRET_KEY = "5-koC4n-6RQ_-ny9DFlhLYrQlcdfGZnhiTI3qtO5y68="  # dev only, not a host secret
 DEV_TOTP = "JBSWY3DPEHPK3PXP"  # classic test vector; every dev user gets it
@@ -190,8 +192,8 @@ def write_config() -> None:
     CONFIG.write_text(json.dumps({
         "host_id": "dev",
         "hosts": ["dev"],
-        "base_url": "http://127.0.0.1:9100",
-        "listen": "127.0.0.1:9100",
+        "base_url": "http://127.0.0.1:%d" % PORT,
+        "listen": "127.0.0.1:%d" % PORT,
         "helper": '"%s" "%s"' % (sys.executable, ROOT / "script" / "nginx_add_proxy.py"),
         "helper_sudo": False,
         "upstream_hosts": [
@@ -296,7 +298,7 @@ def main() -> int:
     print("""
   nginx-console (dev)
   -------------------
-  url       http://127.0.0.1:9100
+  url       http://127.0.0.1:%d
   users     admin / %s      operator / %s
   totp      %s   add it to any authenticator (manual entry, time based),
             or print a code with:
@@ -304,17 +306,17 @@ def main() -> int:
   config    %s
   fake root %s
   reload    %s
-""" % (DEV_PASSWORD, DEV_PASSWORD, DEV_TOTP, DEV_TOTP, CONFIG, FAKE,
+""" % (PORT, DEV_PASSWORD, DEV_PASSWORD, DEV_TOTP, DEV_TOTP, CONFIG, FAKE,
        "on (src/ only; --no-reload to stop)" if reload else "off"))
     if reload:
         # The reloader needs an import string, not an app object; dev/reload_app.py builds it
         # from the config this process has already exported. Only src/ is watched: the fake
         # root lives in the repo and the helper writes all over it, which would restart the
         # server on every job.
-        uvicorn.run("reload_app:app", app_dir=str(ROOT / "dev"), host="127.0.0.1", port=9100,
+        uvicorn.run("reload_app:app", app_dir=str(ROOT / "dev"), host="127.0.0.1", port=PORT,
                     log_level="info", reload=True, reload_dirs=[str(ROOT / "src")])
     else:
-        uvicorn.run(create_app(config), host="127.0.0.1", port=9100, log_level="info")
+        uvicorn.run(create_app(config), host="127.0.0.1", port=PORT, log_level="info")
     return 0
 
 

@@ -1165,3 +1165,22 @@ The first batch of `REVIEW-2026-12-05.md`, in its severity order.
   route table matches the real routes; audit actions and invariants updated (Origin is invariant 9).
 - **PLAN.md** status line and the phase 0–5 boxes; htmx wording in T3.4/T4.2, `apply` endpoint in T4.3.
 - **TESTING.md** and `dev/hosts/README.md`: "six" sudo commands → eight.
+## Review fixes 5: the ops and security tail (2026-12-05)
+
+- **The console comes up when Postgres does not** (DESIGN §6.4): startup logs the failure, serves a
+  login page that says the database is unreachable, and starts no job loops. Origin refusals are not
+  audited while the database is down (they could not be).
+- **The sidebar no longer runs the whole view model**: `viewmodel.nav` reads only site keys and the
+  count, and the middleware calls it for authenticated GETs only — not for POSTs or the SSE poll,
+  which used to load every snapshot's raw file.
+- **Inventory reads each lineage once**: SANs are cached per run and the Context is built once per
+  call, instead of `openssl` twice per lineage plus once per block (REVIEW §4). The dig check now
+  retries a cached miss against 1.1.1.1 and says which resolver answered.
+- **Config**: the drift hash ignores `base_url`/`listen` (each host's own address), and the version
+  comes from the bundle's `VERSION` file (`bundle.sh` writes the git sha), so drift can fire.
+- **Security tail**: the invite link is flashed in a two-minute cookie instead of `?invite=`; role
+  change exists (`POST /users/{id}/role`, ending that user's sessions, with the self/last-admin
+  guards); unticking every host is a 422; Register refuses a host that is not in the change and maps
+  a busy helper to 409.
+- **Dev loop**: `NC_DEV_PORT` / `NC_SMOKE_BASE` let the dev server and smoke use another port, which
+  is also how the smoke was re-run cleanly while a stale listener held 9100.

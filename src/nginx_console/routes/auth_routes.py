@@ -29,6 +29,11 @@ def _render(request: Request, name: str, context: dict, status_code: int = 200):
 async def login_form(request: Request):
     if getattr(request.state, "principal", None):
         return RedirectResponse("/", status_code=303)
+    if not getattr(request.app.state, "db_ready", True):
+        return _render(request, "login.html",
+                       {"error": "The database is unreachable, so nobody can sign in yet: %s"
+                                 % (request.app.state.db_error or "connection failed"),
+                        "username": "", "notice": None}, status_code=503)
     notice = ("Your authenticator is set up — sign in with your new password."
               if request.query_params.get("enrolled") else None)
     return _render(request, "login.html", {"error": None, "username": "", "notice": notice})
@@ -37,6 +42,11 @@ async def login_form(request: Request):
 @router.post("/login")
 async def login(request: Request):
     config: Config = request.app.state.config
+    if not getattr(request.app.state, "db_ready", True):
+        return _render(request, "login.html",
+                       {"error": "The database is unreachable, so nobody can sign in yet: %s"
+                                 % (request.app.state.db_error or "connection failed"),
+                        "username": "", "notice": None}, status_code=503)
     form = await request.form()
     username = (form.get("username") or "").strip().lower()
     password = form.get("password") or ""

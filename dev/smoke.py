@@ -9,6 +9,7 @@ layer: this is the same code path a browser takes.
 from __future__ import annotations
 
 import json
+import os
 import pathlib
 import sys
 import time
@@ -16,7 +17,7 @@ import time
 import httpx
 import pyotp
 
-BASE = "http://127.0.0.1:9100"
+BASE = os.environ.get("NC_SMOKE_BASE", "http://127.0.0.1:9100")
 PASSWORD = "dev-password-123"
 TOTP_SECRET = "JBSWY3DPEHPK3PXP"
 

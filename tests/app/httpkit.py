@@ -100,6 +100,7 @@ def make_app(monkeypatch, pool=None, *, patch_stepup=True, patch_audit=True, ste
     app.state.pool = pool
     principal = auth.Principal(id=str(uuid.uuid4()), username="tester", role="admin",
                                stepup_until=(time.time() + 600) if stepped_up else None)
+    app.state.test_principal = principal
     monkeypatch.setattr(auth, "require_user", lambda request: principal)
 
     async def noop(*args, **kwargs):

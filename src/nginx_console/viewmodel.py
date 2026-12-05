@@ -420,6 +420,35 @@ def _domains(sites: list[SiteView], certs: dict[str, list[dict]]) -> list[Domain
                         block_names=_block_names(site, name)))
     return sorted(rows, key=lambda r: (r.domain, r.host))
 
+async def nav(app) -> tuple[list[dict], dict]:
+    """The sidebar only: site keys, which hosts have them, and the count it shows.
+
+    The middleware used to run the whole `load` here, for every authenticated request — including
+    POSTs and the SSE poll — and that builds every site from every snapshot's raw file.
+    """
+    from . import inventory
+
+    config: Config = app.state.config
+    snapshots = await inventory.load_snapshots(app)
+    sites: dict[str, dict] = {}
+    for host in config.hosts:
+        snap = snapshots.get(host)
+        if not snap:
+            continue
+        for row in ((snap.get("data") or {}).get("sites") or []):
+            key = row.get("file") or ""
+            if not key:
+                continue
+            entry = sites.setdefault(key, {"key": key, "label": key, "hosts": [],
+                                           "managed": False})
+            if host not in entry["hosts"]:
+                entry["hosts"].append(host)
+            entry["managed"] = entry["managed"] or bool(row.get("managed"))
+    ordered = sorted(sites.values(), key=lambda item: (not item["managed"], item["label"]))
+    return ordered, {"sites": len(ordered),
+                     "managed": sum(1 for item in ordered if item["managed"])}
+
+
 async def load(app) -> "Model":
     """The single entry point: snapshots -> sites, domains, counts, alerts."""
     from . import inventory, jobs
@@ -461,6 +490,24 @@ def _mark_shared_coverage(site: SiteView, certs: dict[str, list[dict]]) -> None:
                     others.append(cert["name"])
         block["also_covered_by"] = others
 
+def _missing_from_certs(block: dict, certs: dict[str, list[dict]], site: SiteView) -> list[str]:
+    """Per-name coverage for a hand-written block, from the certificates each host reports.
+
+    `block_list` (the hand-written payload) carries no `missing_in_cert`: the helper computes
+    that only for a file it can re-render. Without this the cards claimed every hand-written
+    block was complete, even one whose certificate misses its only name.
+    """
+    cert = block.get("cert_name") or ""
+    missing: list[str] = []
+    for name in block.get("names") or []:
+        for host in (block.get("seen_on") or site.hosts):
+            row = next((item for item in certs.get(host, []) if item.get("name") == cert), None)
+            if row is None or name not in (row.get("names") or []):
+                missing.append(name)
+                break
+    return missing
+
+
 def _mark_blocks(site: SiteView, certs: dict[str, list[dict]]) -> None:
     """Per block: who else uses its certificate, and whether the block is complete.
 
@@ -479,6 +526,8 @@ def _mark_blocks(site: SiteView, certs: dict[str, list[dict]]) -> None:
         # The same block name appears once per host, and once more for certbot's http redirect
         # block (same server_name), so `seen_on` arrived as api01, api01, api02, api02.
         block["seen_on"] = list(dict.fromkeys(block.get("seen_on") or []))
+        if block.get("hand_written") and block.get("cert_name"):
+            block["missing_in_cert"] = _missing_from_certs(block, certs, site)
         missing = list(block.get("missing_in_cert") or [])
         block["missing_in_cert"] = missing
         cert = block.get("cert_name") or ""

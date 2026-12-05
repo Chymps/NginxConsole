@@ -11,6 +11,9 @@ from ..config import Config
 
 router = APIRouter()
 
+#: Carries a freshly created invite link from the POST to the next GET of /users, for two minutes.
+INVITE_COOKIE = "nc_invite"
+
 
 def _render(request: Request, name: str, context: dict, status_code: int = 200):
     principal = getattr(request.state, "principal", None)
@@ -65,13 +68,26 @@ async def users(request: Request):
                        last_login_at, invite_hash IS NOT NULL AS invited
                   FROM users ORDER BY username""")
             rows = await cur.fetchall()
-    return _render(request, "users.html", {
+    # The invite link is carried in a short-lived cookie, never in the URL: it used to travel in
+    # `?invite=...`, which put a live token in nginx's access log, uvicorn's log and history.
+    invite_token = request.cookies.get(INVITE_COOKIE) or ""
+    response = _render(request, "users.html", {
         "rows": [{"id": str(r[0]), "username": r[1], "role": r[2], "disabled": r[3],
                   "enrolled": bool(r[4]), "created_at": r[5], "last_login_at": r[6],
                   "invited": r[7]} for r in rows],
-        "invite": request.query_params.get("invite"),
+        "invite_link": ("%s/invite/%s" % (request.app.state.config.base_url, invite_token)
+                        if invite_token else ""),
         "message": request.query_params.get("message"),
     })
+    if invite_token:
+        response.delete_cookie(INVITE_COOKIE, path="/")
+    return response
+
+
+def _invite_flash(response, request: Request, token: str):
+    response.set_cookie(INVITE_COOKIE, token, max_age=120, httponly=True, path="/",
+                        samesite="strict", secure=auth.cookie_secure(request.app.state.config))
+    return response
 
 
 @router.get("/audit", response_class=HTMLResponse)
@@ -144,8 +160,7 @@ async def user_invite(request: Request):
                 VALUES (%s, %s, %s, %s)""", (username, role, digest, expires))
             await conn.commit()
     await auth.audit(request, "invite.created", detail={"username": username, "role": role})
-    base = request.app.state.config.base_url
-    return RedirectResponse("/users?invite=%s/invite/%s" % (base, token), status_code=303)
+    return _invite_flash(RedirectResponse("/users", status_code=303), request, token)
 
 
 async def _target_user(request: Request, user_id: str):
@@ -205,6 +220,34 @@ async def user_enable(request: Request, user_id: str):
     return RedirectResponse("/users", status_code=303)
 
 
+@router.post("/users/{user_id}/role")
+async def user_role(request: Request, user_id: str):
+    """Change a role. DESIGN §6.9 lists it; nothing implemented it until the review."""
+    principal = auth.require_admin(request)
+    form = await request.form()
+    await auth.require_stepup(request, principal, form.get("totp"))
+    role = form.get("role")
+    if role not in ("operator", "admin"):
+        raise HTTPException(status_code=422, detail="role must be operator or admin")
+    row = await _target_user(request, user_id)
+    if str(row[0]) == principal.id:
+        raise HTTPException(status_code=409, detail="you cannot change your own role")
+    if row[2] == role:
+        return RedirectResponse("/users?message=Role%20unchanged", status_code=303)
+    if row[2] == "admin" and await _last_admin(request.app.state.pool, user_id):
+        raise HTTPException(status_code=409, detail="that is the last enabled admin")
+    pool = request.app.state.pool
+    async with pool.connection() as conn:
+        async with conn.cursor() as cur:
+            await cur.execute("UPDATE users SET role = %s WHERE id = %s", (role, user_id))
+            # A role change is a new authorization: every existing session for the user ends.
+            await cur.execute("DELETE FROM sessions WHERE user_id = %s", (user_id,))
+            await conn.commit()
+    await auth.audit(request, "user.role",
+                     detail={"username": row[1], "from": row[2], "to": role})
+    return RedirectResponse("/users?message=Role%20changed", status_code=303)
+
+
 @router.post("/users/{user_id}/reset")
 async def user_reset(request: Request, user_id: str):
     principal = auth.require_admin(request)
@@ -228,5 +271,4 @@ async def user_reset(request: Request, user_id: str):
             await cur.execute("DELETE FROM sessions WHERE user_id = %s", (user_id,))
             await conn.commit()
     await auth.audit(request, "access.reset", detail={"username": row[1]})
-    base = request.app.state.config.base_url
-    return RedirectResponse("/users?invite=%s/invite/%s" % (base, token), status_code=303)
+    return _invite_flash(RedirectResponse("/users", status_code=303), request, token)

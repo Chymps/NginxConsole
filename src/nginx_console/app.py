@@ -61,19 +61,30 @@ def create_app(config: Config) -> FastAPI:
     async def lifespan(app: FastAPI):
         app.state.config = config
         app.state.totp = security.Totp(config.secret_key)
-        app.state.pool = db.make_pool(config.database_url)
-        await app.state.pool.open()
-        db.check_schema(config.database_url)
-        await jobs.recover(app)
-        tasks = [asyncio.create_task(jobs.loop(app)),
-                 asyncio.create_task(inventory.loop(app))]
+        app.state.db_ready = False
+        app.state.db_error = ""
+        app.state.pool = None
+        tasks = []
+        try:
+            app.state.pool = db.make_pool(config.database_url)
+            await app.state.pool.open()
+            db.check_schema(config.database_url)
+            app.state.db_ready = True
+        except Exception as exc:  # noqa: BLE001 - DESIGN §6.4: come up and say what is wrong
+            log.exception("database unavailable at startup")
+            app.state.db_error = "%s: %s" % (type(exc).__name__, exc)
+        if app.state.db_ready:
+            await jobs.recover(app)
+            tasks = [asyncio.create_task(jobs.loop(app)),
+                     asyncio.create_task(inventory.loop(app))]
         log.info("nginx-console %s started on %s", config.app_version, config.host_id)
         try:
             yield
         finally:
             for task in tasks:
                 task.cancel()
-            await app.state.pool.close()
+            if app.state.pool is not None:
+                await app.state.pool.close()
 
     app = FastAPI(title="nginx-console", lifespan=lifespan, docs_url=None, redoc_url=None,
                   openapi_url=None)
@@ -92,9 +103,10 @@ def create_app(config: Config) -> FastAPI:
         # DESIGN §6.5: every state-changing request must carry an Origin that matches base_url.
         # This is the one place it is enforced; a route cannot forget it.
         if not auth.origin_ok(request, config):
-            await auth.audit(request, "request.origin_rejected", ok=False,
-                             detail={"method": request.method, "path": request.url.path,
-                                     "origin": request.headers.get("origin")})
+            if getattr(app.state, "db_ready", True):
+                await auth.audit(request, "request.origin_rejected", ok=False,
+                                 detail={"method": request.method, "path": request.url.path,
+                                         "origin": request.headers.get("origin")})
             response = templates.TemplateResponse(
                 request, "error.html",
                 {"code": 403,
@@ -105,17 +117,23 @@ def create_app(config: Config) -> FastAPI:
             for key, value in SECURITY_HEADERS.items():
                 response.headers.setdefault(key, value)
             return response
-        principal = await auth.load_principal(request)
+        principal = None
+        if getattr(app.state, "db_ready", True):
+            principal = await auth.load_principal(request)
         request.state.principal = principal
         request.state.config = config
         request.state.tz_mode = principal.tz_mode if principal else "local"
         request.state.nav_sites = []
         request.state.nav_counts = {}
-        if principal and not request.url.path.startswith("/static"):
+        # The sidebar only needs site keys, not the whole board: the old full `viewmodel.load`
+        # here ran for every POST and for the once-a-second SSE poll, reading every snapshot's raw
+        # vhost (up to 64 KB per site) each time.
+        wants_nav = (principal is not None and request.method == "GET"
+                     and not request.url.path.startswith("/static")
+                     and not request.url.path.endswith("/stream"))
+        if wants_nav:
             from . import viewmodel
-            model = await viewmodel.load(app)
-            request.state.nav_sites = model.nav_sites()
-            request.state.nav_counts = model.counts
+            request.state.nav_sites, request.state.nav_counts = await viewmodel.nav(app)
         response = await call_next(request)
         for key, value in SECURITY_HEADERS.items():
             response.headers.setdefault(key, value)

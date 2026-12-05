@@ -4,7 +4,8 @@
 {% block content %}
 <h1>Users</h1>
 {% if message %}<p class="ok">{{ message }}</p>{% endif %}
-{% if invite %}<p class="ok mono">invite link: {{ invite }}</p>{% endif %}
+{% if invite_link %}<p class="ok mono">invite link: {{ invite_link }}<br>
+  <span class="muted small">shown once, and only for the next page load — copy it now.</span></p>{% endif %}
 <table>
   <tr><th>user</th><th>role</th><th>totp</th><th>last login</th><th>state</th><th></th></tr>
   {% for row in rows %}
@@ -15,6 +16,12 @@
     <td>{{ row.last_login_at|display(tz_mode) or '—' }}</td>
     <td>{% if row.disabled %}<span class="pill bad">disabled</span>{% else %}<span class="pill ok">active</span>{% endif %}</td>
     <td>
+      <form method="post" action="/users/{{ row.id }}/role" class="inline">
+        <select name="role" title="Change this user's role; their sessions end.">
+          <option value="operator"{{ ' selected' if row.role == 'operator' else '' }}>operator</option>
+          <option value="admin"{{ ' selected' if row.role == 'admin' else '' }}>admin</option>
+        </select><button class="link">{{ ico('user') }}Set Role</button>
+      </form>
       <form method="post" action="/users/{{ row.id }}/{{ 'enable' if row.disabled else 'disable' }}" class="inline"><button class="link">{{ ico('check' if row.disabled else 'x') }}{{ 'Enable' if row.disabled else 'Disable' }}</button></form>
       <form method="post" action="/users/{{ row.id }}/reset" class="inline"><button class="link">{{ ico('refresh') }}Reset Access</button></form>
     </td>

@@ -408,6 +408,7 @@ sudo nginx -t && sudo systemctl reload nginx</pre>
       </label>
       <fieldset>
         <legend>apply on</legend>
+        <input type="hidden" name="hosts_requested" value="1">
         {% for host in site.hosts %}
         <label class="check"><input type="checkbox" name="host_{{ host }}" checked> {{ host }}</label>
         {% endfor %}
