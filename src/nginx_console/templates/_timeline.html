@@ -23,7 +23,7 @@
     <div class="step-body">
       {% if step.summary %}<p class="step-summary">{{ step.summary }}</p>{% endif %}
       {% if step.table %}
-      <table class="grid step-table">
+      <table class="step-table">
         <thead><tr>{% for column in step.table.columns %}<th>{{ column }}</th>{% endfor %}</tr></thead>
         <tbody>
           {% for line in step.table.rows %}

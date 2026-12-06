@@ -372,6 +372,7 @@ pre.cmd { background: #0d0d0f; margin: 0 0 8px; max-height: 220px; }
 .step-body label.inline-code input { width: 96px; margin: 0; padding: 5px 8px; }
 .otp-note { color: var(--warn); }
 .step-table { margin: 0 0 10px; }
+.done-actions { margin: 18px 0 4px; }
 .step-table th { font-size: 11px; text-transform: uppercase; letter-spacing: .04em; }
 .step-table td.ok { color: var(--ok); }
 .step-table td.bad { color: var(--warn); }

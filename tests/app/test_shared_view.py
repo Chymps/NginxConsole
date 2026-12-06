@@ -276,3 +276,43 @@ def test_an_unregistered_name_leaves_the_register_button_in_charge():
     assert card["retry"] is False
     assert "press Done" not in card["state"], \
         "the page must not promise a Done it does not draw"
+
+
+def test_a_finished_run_waits_on_a_back_button_instead_of_redirecting():
+    """The page must not take the operator away from the evidence they just watched."""
+    ok = {"ok": True, "error": None, "prereqs": [],
+          "cert": {"mode": "issue", "cert_name": "app.planckly.com"},
+          "vhost": {"path": "/etc/nginx/sites-available/app.planckly.com", "action": "create"},
+          "nginx_test": {"ok": True}, "reload": {"ok": True}, "probes": []}
+    rows = [{"id": "7" * 8, "host": "api01", "kind": "preview", "status": "succeeded",
+             "exit_code": 0, "output": "", "args": {}, "result": ok},
+            {"id": "8" * 8, "host": "api01", "kind": "apply", "status": "succeeded",
+             "exit_code": 0, "output": "", "args": {}, "result": ok}]
+    change = ChangeRequest(action="add", names=["app.planckly.com"])
+    cards = changes._cards(rows, change, config())
+    page = render("change.html", group="abc", cards=cards, change=change,
+                  apply_title="Apply", stepped_up=True, pending=False,
+                  done_url="/sites/app.planckly.com")
+    assert 'http-equiv="refresh"' not in page, "a finished run must not refresh itself away"
+    assert "taking you there" not in page
+    assert "Back to site details" in page
+    assert 'href="/sites/app.planckly.com"' in page
+
+
+def test_the_prereq_table_is_a_real_table_not_a_grid():
+    """`class="grid"` made the table display:grid, so its cells ran along one line."""
+    failed = {"ok": False, "error": {"code": "prereq_missing", "message": "not registered"},
+              "prereqs": [{"name": "demo.planckly.com", "required": True, "registered": False,
+                           "cname_ok": False, "cname_target": ""}]}
+    rows = [{"id": "9" * 8, "host": "api01", "kind": "preview", "status": "failed",
+             "exit_code": 3, "output": "", "args": {}, "result": failed},
+            {"id": "0" * 8, "host": "api01", "kind": "apply", "status": "cancelled",
+             "exit_code": None, "output": "", "args": {}, "result": None}]
+    change = ChangeRequest(action="add", names=["demo.planckly.com"])
+    page = render("change.html", group="abc", cards=changes._cards(rows, change, config()),
+                  change=change, apply_title="Apply", stepped_up=True, pending=False, done_url="")
+    assert '<table class="step-table">' in page
+    assert '<table class="grid step-table">' not in page
+    head = page.index("<thead>")
+    cell = page.index('<td class="">demo.planckly.com</td>')
+    assert head < cell, "the header row must come before the value row"

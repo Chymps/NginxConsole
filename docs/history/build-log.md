@@ -1312,3 +1312,16 @@ rendered the leftover HTTP-only block as a card — so planckly still looked as 
   `test_the_block_list_does_not_include_redirect_blocks`, and twins now asserts the old page has
   no card (and its file no mention) after extraction. Both hosts: no `conflicting server name`
   warnings, `http://chat2…` → 301, `nginx -t` OK.
+
+## The run page: a real prereq table, and no redirect away when done (2026-12-06)
+
+- The DNS/prereq table is a table again. It carried `class="grid"` as well as `step-table`, and
+  `.grid` sets `display: grid`, so the header cells and the value cells were laid out along one
+  line. The class is gone; `_timeline.html` renders a plain `step-table`, with the header row above
+  the values.
+- A finished run no longer navigates itself back to the site via a 2-second meta refresh. The page
+  stays where it is, says "Finished on every host.", and offers a **Back to site details** button
+  after the host cards. The 3-second refresh while the chain is *running* is unchanged, since that
+  is what advances the timeline.
+- Tests: `test_a_finished_run_waits_on_a_back_button_instead_of_redirecting` and
+  `test_the_prereq_table_is_a_real_table_not_a_grid`.
