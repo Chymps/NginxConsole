@@ -1325,3 +1325,18 @@ rendered the leftover HTTP-only block as a card — so planckly still looked as 
   is what advances the timeline.
 - Tests: `test_a_finished_run_waits_on_a_back_button_instead_of_redirecting` and
   `test_the_prereq_table_is_a_real_table_not_a_grid`.
+
+## A superseded failure no longer outlives its attempt (2026-12-07)
+
+A change group accumulates attempts: when a dry run stopped on an unregistered name, Register and
+Done appended a fresh preview/apply pair. The old failed preview stayed in the group, and the card
+read the reason and the Done button from *any* failed row — so a page whose newest apply had
+succeeded still showed the red "names are not ready for issuance" line and a Done button, next to a
+green prereq step and "Finished on every host".
+
+- `_failure`, `_fix` and `retry` now consider only the failed rows of the **current attempt**
+  (latest apply failed, or latest preview failed with its apply cancelled/queued). Older attempts
+  are history, not status.
+- Checks: `test_a_successful_recheck_hides_the_previous_attempts_failure`, and a live walk on the
+  rig (add-names → stopped on DNS → Register → finished): red line and Done form gone, finished
+  banner and Back to site details present.

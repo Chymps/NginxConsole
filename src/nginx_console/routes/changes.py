@@ -454,11 +454,26 @@ def _run_state(preview: dict | None, apply_row: dict | None) -> str:
     return "Queued — waiting for this host's console."
 
 
-def _failure(card: dict) -> str:
+def _failure_rows(card: dict) -> list[dict]:
+    """The failed rows of the *current* attempt, not every attempt this group ever had.
+
+    A group accumulates attempts: register, then Done adds a fresh preview/apply pair. The old
+    failed preview stays in `jobs` forever, so scanning the whole list kept the red reason and its
+    Done button on a page whose latest attempt had succeeded (and on which the prereq step was
+    already green).
+    """
+    preview, apply_row = card.get("preview"), card.get("apply")
+    if apply_row and apply_row["status"] == "failed":
+        return [apply_row]
+    if (preview and preview["status"] == "failed"
+            and (apply_row is None or apply_row["status"] in ("queued", "cancelled"))):
+        return [preview]
+    return []
+
+
+def _failure(rows: list[dict]) -> str:
     """The reason the chain on this host stopped: the helper's own sentence, not a raw log tail."""
-    for row in reversed(card["jobs"]):
-        if row["status"] != "failed":
-            continue
+    for row in reversed(rows):
         message = (((row.get("result") or {}).get("error") or {}).get("message") or "").strip()
         if message:
             return message
@@ -469,14 +484,14 @@ def _failure(card: dict) -> str:
     return ""
 
 
-def _fix(card: dict, change: "ChangeRequest") -> dict | None:
+def _fix(rows: list[dict], change: "ChangeRequest") -> dict | None:
     """The action that unblocks this failure, when the console can name one.
 
     `shared_definition` means the block uses a directive its own file defines at http level: the
     lift is the way out, and it is one button away on the site page.
     """
-    for row in card["jobs"]:
-        if row["status"] != "failed" or row["kind"] == "adopt":
+    for row in rows:
+        if row["kind"] == "adopt":
             continue
         code = ((row.get("result") or {}).get("error") or {}).get("code") or ""
         if code == "shared_definition" and change.site:
@@ -537,9 +552,9 @@ def _cards(rows: list[dict], change: ChangeRequest, config: Config) -> list[dict
         live = next((row for row in reversed(card["jobs"])
                      if row["status"] in ("queued", "running")), None)
         steps = steps_for(steps_row, change, config) if steps_row else []
+        failed_rows = _failure_rows(card)
         retry = (not busy and not _step_acts(steps)
-                 and any(row["status"] == "failed" and row["kind"] != "adopt"
-                         for row in card["jobs"]))
+                 and any(row["kind"] != "adopt" for row in failed_rows))
         state = _card_state(card)
         # The page may only promise Done where it draws one: an unregistered name is fixed by the
         # step's Register button, and a stopped chain whose step has no action of its own gets the
@@ -554,14 +569,14 @@ def _cards(rows: list[dict], change: ChangeRequest, config: Config) -> list[dict
             # not started or is waiting behind it — otherwise the card reports the run.
             "state": state,
             "steps": steps,
-            "failed": any(row["status"] == "failed" for row in card["jobs"]),
+            "failed": bool(failed_rows),
             # A failed chain can be run again from here — but only the chain (a failed `adopt` is a
             # copy of the acme-dns registration, which a re-run would not retry), and only when the
             # page has no better action of its own. An unregistered name is fixed by the Register
             # button on the step, not by pressing Done and watching the same check fail again.
             "retry": retry,
-            "error": _failure(card),
-            "fix": _fix(card, change),
+            "error": _failure(failed_rows),
+            "fix": _fix(failed_rows, change),
             "succeeded": bool(card["apply"] and card["apply"]["status"] == "succeeded"),
         })
     return cards

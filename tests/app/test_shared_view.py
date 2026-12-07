@@ -316,3 +316,42 @@ def test_the_prereq_table_is_a_real_table_not_a_grid():
     head = page.index("<thead>")
     cell = page.index('<td class="">demo.planckly.com</td>')
     assert head < cell, "the header row must come before the value row"
+
+
+def test_a_successful_recheck_hides_the_previous_attempts_failure():
+    """Register + Done appends a second attempt; the first failed preview must stop shouting.
+
+    Its row stays in the group, so the card used to keep the red reason and the Done button even
+    though the newest apply had succeeded and every step was green.
+    """
+    stale = {"ok": False, "error": {"code": "prereq_missing",
+                                    "message": "1 of 1 names are not ready for issuance: "
+                                               "captcha.planckly.com"}}
+    ok = {"ok": True, "error": None, "prereqs": [],
+          "cert": {"mode": "issue", "cert_name": "captcha.planckly.com"},
+          "vhost": {"path": "/etc/nginx/sites-available/captcha.planckly.com",
+                    "action": "update"},
+          "nginx_test": {"ok": True}, "reload": {"ok": True}, "probes": []}
+    rows = [
+        {"id": "1" * 8, "host": "api01", "kind": "preview", "status": "failed",
+         "exit_code": 3, "output": "", "args": {}, "result": stale},
+        {"id": "2" * 8, "host": "api01", "kind": "apply", "status": "cancelled",
+         "exit_code": None, "output": "", "args": {}, "result": None},
+        {"id": "3" * 8, "host": "api01", "kind": "preview", "status": "succeeded",
+         "exit_code": 0, "output": "", "args": {}, "result": ok},
+        {"id": "4" * 8, "host": "api01", "kind": "apply", "status": "succeeded",
+         "exit_code": 0, "output": "", "args": {}, "result": ok},
+    ]
+    change = ChangeRequest(action="add", names=["captcha.planckly.com"])
+    card = changes._cards(rows, change, config())[0]
+    assert card["succeeded"] is True
+    assert card["error"] == "", "the old attempt's reason must not outlive it"
+    assert card["retry"] is False, "a successful page offers no Done"
+    assert "press Done" not in card["state"]
+
+    page = render("change.html", group="abc", cards=[card], change=change,
+                  apply_title="Apply", stepped_up=True, pending=False,
+                  done_url="/sites/captcha.planckly.com")
+    assert "not ready for issuance" not in page
+    assert 'action="/changes/abc/recheck"' not in page, "no Done form on a finished page"
+    assert "Back to site details" in page
