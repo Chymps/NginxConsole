@@ -1,0 +1,18 @@
+{% extends "base.html" %}
+{% from "_icons.html" import ico %}
+{% block title %}database connected · nginx-console{% endblock %}
+{% block content %}
+<section class="card narrow">
+  <h1>{% if changed %}Database switched{% else %}Database connected{% endif %}</h1>
+  <p class="ok">The connection string was tested, migrations are applied, and the console is using
+    it now — no restart needed.</p>
+  {% if invite %}
+  <p>This database had no users. Open this one-time link to create the first admin (valid for
+    24 hours):</p>
+  <p><a class="button primary" href="{{ invite }}">{{ ico('arrow') }}Create the first admin</a></p>
+  <p class="muted small mono wrap">{{ invite }}</p>
+  {% else %}
+  <p><a class="button primary" href="/login">{{ ico('log-in') }}Sign in</a></p>
+  {% endif %}
+</section>
+{% endblock %}

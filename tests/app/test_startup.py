@@ -5,6 +5,8 @@ Before this, `create_app` raised out of its lifespan and the service crash-loope
 """
 from __future__ import annotations
 
+from dataclasses import replace
+
 from httpkit import client, config
 
 from nginx_console import db
@@ -12,7 +14,7 @@ from nginx_console.app import create_app
 
 
 async def test_startup_survives_an_unreachable_database(monkeypatch):
-    app = create_app(config())
+    app = create_app(replace(config(), database_url="postgresql://x/y"))
 
     def unavailable(_url):
         raise RuntimeError("connection refused")

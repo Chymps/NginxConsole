@@ -1,0 +1,49 @@
+{% extends "base.html" %}
+{% from "_icons.html" import ico %}
+{% block title %}connect database · nginx-console{% endblock %}
+{% block content %}
+<section class="card narrow">
+  <h1>{% if db_ready %}Change the database{% else %}Connect the database{% endif %}</h1>
+
+  {% if error %}<p class="error">{{ error }}</p>{% endif %}
+
+  {% if db_ready %}
+  <p class="ok">The console is connected and working. This replaces the database it uses; the new
+    URL is tested and migrated first, and the old one is kept until that succeeds.</p>
+  {% else %}
+  <p>The console is running, but it has no database yet. Paste the connection string for the
+    PostgreSQL database it should use — the installer does not ship one.</p>
+  {% if db_error %}<p class="muted small mono wrap">{{ db_error }}</p>{% endif %}
+  {% endif %}
+
+  <form method="post" action="/setup" class="stack">
+    {% if mode == "token" %}<input type="hidden" name="token" value="{{ token }}">{% endif %}
+    <label>PostgreSQL URL
+      <input name="database_url" type="text" required autocomplete="off" spellcheck="false"
+             placeholder="postgresql://user:password@host:5432/nginx_console"
+             {% if not db_ready %}autofocus{% endif %}>
+    </label>
+    {% if not db_ready %}
+    <label>First admin name
+      <input name="username" value="admin" autocomplete="off" spellcheck="false">
+    </label>
+    <p class="hint">Used only when the database has no users yet; you get a one-time invite link.</p>
+    {% else %}
+    {% if not principal.stepped_up %}
+    <label>one-time code
+      <input name="totp" inputmode="numeric" autocomplete="one-time-code" data-otp="1">
+    </label>
+    <p class="hint">Changing the database needs a fresh TOTP code.</p>
+    {% else %}
+    <p class="muted small">Inside the 20-minute window — no code needed.</p>
+    {% endif %}
+    {% endif %}
+    <button class="button primary">{{ ico('play') }}
+      {% if db_ready %}Test and switch{% else %}Test and connect{% endif %}</button>
+  </form>
+
+  <p class="hint">The URL is stored in <span class="mono">/etc/nginx-console/database_url</span>,
+    readable only by the service user. It is never shown again by the console.</p>
+</section>
+{% endblock %}
+{% block scripts %}<script src="/static/js/otp.js"></script>{% endblock %}

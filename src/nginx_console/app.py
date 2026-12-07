@@ -56,6 +56,19 @@ def human_age(seconds: int | None) -> str:
     return "%dd ago" % (seconds // 86400)
 
 
+def start_background(app: FastAPI) -> None:
+    """Start the job and inventory loops once, after the database is usable.
+
+    First run: the lifespan starts them. A /setup later can bring the database up while the app
+    is already serving, so the route calls this too; the flag makes it idempotent.
+    """
+    if getattr(app.state, "background_started", False):
+        return
+    app.state.background_started = True
+    app.state.tasks = [asyncio.create_task(jobs.loop(app)),
+                       asyncio.create_task(inventory.loop(app))]
+
+
 def create_app(config: Config) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -64,24 +77,28 @@ def create_app(config: Config) -> FastAPI:
         app.state.db_ready = False
         app.state.db_error = ""
         app.state.pool = None
-        tasks = []
-        try:
-            app.state.pool = db.make_pool(config.database_url)
-            await app.state.pool.open()
-            db.check_schema(config.database_url)
-            app.state.db_ready = True
-        except Exception as exc:  # noqa: BLE001 - DESIGN §6.4: come up and say what is wrong
-            log.exception("database unavailable at startup")
-            app.state.db_error = "%s: %s" % (type(exc).__name__, exc)
+        app.state.tasks = []
+        app.state.background_started = False
+        if not config.database_url:
+            # /setup will take it. The page is only enabled by the development installer's marker.
+            app.state.db_error = "No database is configured yet — open /setup to connect one."
+        else:
+            try:
+                app.state.pool = db.make_pool(config.database_url)
+                await app.state.pool.open()
+                db.check_schema(config.database_url)
+                app.state.db_ready = True
+            except Exception as exc:  # noqa: BLE001 - DESIGN §6.4: come up and say what is wrong
+                log.exception("database unavailable at startup")
+                app.state.db_error = "%s: %s" % (type(exc).__name__, exc)
         if app.state.db_ready:
             await jobs.recover(app)
-            tasks = [asyncio.create_task(jobs.loop(app)),
-                     asyncio.create_task(inventory.loop(app))]
+            start_background(app)
         log.info("nginx-console %s started on %s", config.app_version, config.host_id)
         try:
             yield
         finally:
-            for task in tasks:
+            for task in getattr(app.state, "tasks", []):
                 task.cancel()
             if app.state.pool is not None:
                 await app.state.pool.close()
@@ -154,8 +171,9 @@ def create_app(config: Config) -> FastAPI:
              "tz_mode": getattr(request.state, "tz_mode", "utc")},
             status_code=exc.status_code)
 
-    from .routes import auth_routes, browse, changes, pages
+    from .routes import auth_routes, browse, changes, pages, setup
     app.include_router(auth_routes.router)
+    app.include_router(setup.router)
     # pages before browse: /sites/new must win over /sites/{site_key}
     app.include_router(pages.router)
     app.include_router(browse.router)

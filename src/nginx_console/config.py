@@ -119,8 +119,11 @@ def load(path: str | None = None) -> Config:
         raise ConfigError("secret.key not found (credential, %s/secret.key, or "
                           "NGINX_CONSOLE_SECRET_KEY)" % directory)
     if not database_url:
-        raise ConfigError("database_url not found (credential, %s/database_url, or "
-                          "NGINX_CONSOLE_DATABASE_URL)" % directory)
+        # A development install may start without one and take it from /setup; the marker is
+        # written by that installer only, so a production host still fails closed here.
+        if not os.path.isfile(os.path.join(directory, "setup_allowed")):
+            raise ConfigError("database_url not found (credential, %s/database_url, or "
+                              "NGINX_CONSOLE_DATABASE_URL)" % directory)
 
     hosts = list(raw.get("hosts") or [])
     host_id = raw.get("host_id")

@@ -1,0 +1,147 @@
+# nginx-console on a dev host
+
+A single-host install for trying the console on a real nginx. It is deliberately smaller than the
+production install: no database, no backup timer, no legacy CLI, no tests or docs tree.
+
+## One command
+
+From a checkout, on the dev host, as root:
+
+```bash
+sudo deploy/dev-install.sh --suffix example.com
+```
+
+It asks for your PostgreSQL URL (input is hidden). Leave it blank to connect in the browser
+instead. To keep it non-interactive:
+
+```bash
+sudo deploy/dev-install.sh --suffix example.com \
+  --db-url 'postgresql://user:password@db.example.com:5432/nginx_console'
+
+# or: start without a database and use /setup
+sudo deploy/dev-install.sh --suffix example.com --no-db
+```
+
+Then open the URL it prints. If the console listens on `127.0.0.1` (the default) you need a tunnel:
+
+```bash
+ssh -L 9100:127.0.0.1:9100 <you>@<dev-host>
+# then http://127.0.0.1:9100
+```
+
+To bind it to the network instead:
+
+```bash
+sudo deploy/dev-install.sh --suffix example.com --listen 0.0.0.0:9100 \
+  --base-url http://<dev-host>:9100
+```
+
+`base_url` must be the URL you actually open (it is the CSRF origin). Change it later in
+`/etc/nginx-console/config.json` and restart the service.
+
+## What it needs
+
+- Ubuntu 22.04/Debian with `nginx` installed and `nginx -t` passing
+- Python 3.10+, `sudo`, `curl`, `openssl`; `python3-pip` is installed with apt if missing
+- **Your** PostgreSQL database and a role that may create the `nginx_console` schema and tables;
+  the installer runs the migrations
+- `certbot` and `dig` for certificate issuance and the DNS check (warned about, not installed)
+- systemd for the normal install; `--no-systemd` starts it in the background (containers/CI only)
+
+## The database is yours
+
+Postgres is not in this bundle and the console never starts one. The URL is:
+
+- prompted for (or `--db-url`) at install time: tested with the app's driver, migrations applied,
+  then written to `/etc/nginx-console/database_url` (`0660 root:nginxadmin`, readable only by the
+  service);
+- or entered later at `/setup`, which tests the URL and applies migrations **before** switching;
+  the old database is kept until that succeeds, so a typo cannot take the console down.
+
+`/setup` is available in two forms:
+
+1. **First run / `--no-db`**: the installer prints `/setup?token=…`; the token is in
+   `/etc/nginx-console/setup_token` and is spent on success. On an empty database the page also
+   creates the first admin and shows its one-time invite link.
+2. **Later changes**: a signed-in **admin** opens `/setup` and confirms with a TOTP code. The page
+   is enabled only in this dev install (`/etc/nginx-console/setup_allowed`); the production
+   installer does not create that marker.
+
+If the database URL is wrong after it was saved, recover with root on the host:
+
+```bash
+sudo systemctl stop nginx-console
+printf '%s\n' 'postgresql://…' | sudo /usr/local/sbin/nginx-console-admin set-db-url
+sudo systemctl start nginx-console
+```
+
+## What gets installed (and what does not)
+
+| Path | What it is |
+|---|---|
+| `/opt/nginx-console/src` | the app (templates and static files live inside the package) |
+| `/opt/nginx-console/vendor` | the pinned Python dependencies |
+| `/opt/nginx-console/script` | the helper |
+| `/opt/nginx-console/migrations` | the SQL migrations the installer applies |
+| `/etc/nginx-console/config.json` | non-secret configuration |
+| `/etc/nginx-console/secret.key` | Fernet key for TOTP secrets (0600 root; systemd loads it) |
+| `/etc/nginx-console/database_url` | the URL you supplied |
+| `/etc/sudoers.d/nginx-console` | the thirteen helper commands the service may run |
+| `/etc/systemd/system/nginx-console.service` | the service |
+| `/usr/local/sbin/nginx-add-proxy` | the helper (the only writer of nginx config) |
+| `/usr/local/sbin/nginx-console-admin` | `migrate`, `invite`, `list`, `disable`, `enable`, `set-db-url` |
+
+Not installed: Postgres or any container, the production backup timer, `/root/work/nginx-console`,
+the legacy `prepare`/`remove` CLI, tests, docs, dev fixtures, or the bundle tarball.
+
+## Why the web UI is not the container
+
+The console is not just a UI in front of a remote CLI. On every change it invokes the helper
+**locally through sudo**, and that helper must see *this host's* `/etc/nginx`, `/etc/letsencrypt`,
+running `nginx`, `systemctl reload nginx`, certbot and the host's resolver. Containerising the
+console would mean giving it the host's `/etc/nginx`, `/etc/letsencrypt`, `/root/nginx-add-proxy`
+and `/run`, host PID/systemd access (or `nsenter`) so `systemctl reload` reaches the host, plus
+sudo inside the container — more privilege than the service user has natively, and a container
+restart would not reload the host's nginx. So both parts stay on the host:
+
+```
+browser ──► console (host, nginxadmin, 127.0.0.1:9100)
+                 │  sudo -n nginx-add-proxy …
+                 ▼
+            nginx / certbot / acme-dns on this host
+                 │
+                 ▼
+        PostgreSQL (your existing service — the only thing worth containerising)
+```
+
+## First sign-in
+
+The installer prints a one-time invite URL when the database had no users (or `/setup` shows it).
+Open it, choose a password (12+ characters), scan the TOTP QR, and confirm one code. Login is
+password-only; a TOTP code is asked for when you change something (a change window lasts 20
+minutes).
+
+Add a site with **+ Add Site**: names must end in the suffix you gave the installer, the upstream
+host is `localhost` (or the host IP the installer added), and the review page shows the planned
+vhost and every step before anything runs.
+
+## Reverse proxy (optional)
+
+Copy `deploy/vhost-snippet.conf`, change `server_name` and the certificate paths, point
+`proxy_pass` at `127.0.0.1:9100`, set `base_url` to `https://<name>`, and restart the console.
+Keep `proxy_buffering off` for the job log stream.
+
+## Updating and uninstalling
+
+Re-run the installer with the new checkout; it keeps `config.json`, `secret.key` and
+`database_url`. To remove everything:
+
+```bash
+sudo systemctl disable --now nginx-console 2>/dev/null || true
+sudo rm -f /etc/systemd/system/nginx-console.service /etc/sudoers.d/nginx-console
+sudo rm -f /usr/local/sbin/nginx-add-proxy /usr/local/sbin/nginx-console-admin
+sudo rm -rf /opt/nginx-console /etc/nginx-console
+sudo systemctl daemon-reload
+```
+
+Your database and the nginx files the helper wrote are untouched.

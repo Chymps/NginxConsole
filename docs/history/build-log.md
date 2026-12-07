@@ -1375,3 +1375,20 @@ registration and a resolving CNAME", a check it had not run.
   CNAME — instead of the false "already registered". Run pages still use the helper's real result.
 - Check: `test_the_review_plan_uses_the_blocks_own_lineage`; live review of the chat2 add shows the
   chat2 lineage and both names in the command. 448 passed, 1 skipped; ruff clean.
+
+## A dev-host installer, and the database URL from the browser (2026-12-07)
+
+- `deploy/dev-install.sh` installs a single-host development console from a checkout. It bundles no
+  database: it prompts for the PostgreSQL URL (hidden), or takes `--db-url`, or `--no-db` to connect
+  in the browser. It installs only `src/`, `vendor/` (pinned deps), `script/`, `migrations/`, the
+  helper, sudoers, the admin wrapper and one unit — no backup timer, no legacy CLI, no tests/docs.
+- `/setup` connects the database when the URL was not supplied. First run uses the token the
+  installer prints (and spends it on success); later an admin can switch the database with a TOTP
+  step-up. The URL is validated and migrations applied **before** it is written or the live pool is
+  replaced, so a typo cannot take a working console down. The page is enabled only by the dev
+  installer's `setup_allowed` marker; a production host keeps failing closed.
+- `Config.load` allows an empty `database_url` only with that marker; the app starts, explains that
+  no database is configured, and serves `/login` 503 until setup completes.
+- Verified in a throwaway Ubuntu 22.04 container: installer with `--db-url` migrated and minted the
+  first invite; `--no-db` run showed 503, `/setup` 200, POST connected and minted the invite, the
+  token was spent, and `/login` was 200 without a restart. Suite 453 passed, 1 skipped; ruff clean.
