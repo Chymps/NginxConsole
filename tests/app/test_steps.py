@@ -423,3 +423,25 @@ def test_remove_names_runs_only_the_vhost_gate():
     keys = [step["key"] for step in steps.steps_for(
         {"result": payload, "status": "succeeded", "kind": "apply", "id": "x"}, change, config())]
     assert "vhost" in keys and "cert" not in keys and "prereqs" not in keys
+
+
+def test_the_review_plan_uses_the_blocks_own_lineage():
+    """VERIFY A7 follow-up: adding a name showed `request.names[0]` as the lineage to expand."""
+    request = build_add_names("chat2.planckly.com", ["loyalty.planckly.com"],
+                              config(), block="chat2.planckly.com")
+    plan = {"cert": {"mode": "expand", "cert_name": "chat2.planckly.com"},
+            "names": {"after": ["chat2.planckly.com", "promo.planckly.com",
+                                "loyalty.planckly.com"]}}
+    steps_list = steps.steps_for(
+        {"host": "api01", "kind": "preview", "status": "queued", "result": None,
+         "output": "", "id": "plan"}, request, config(), plan=plan)
+    by_key = {step["key"]: step for step in steps_list}
+    rows = dict(by_key["cert"]["rows"])
+    assert rows["lineage"] == "chat2.planckly.com"
+    assert rows["covers"] == "chat2.planckly.com, promo.planckly.com, loyalty.planckly.com"
+    line = by_key["cert"]["lines"][0]
+    assert "--cert-name chat2.planckly.com" in line
+    assert "-d loyalty.planckly.com" in line
+    assert by_key["prereqs"]["state"] == "pending"
+    assert "dry run checks" in by_key["prereqs"]["summary"], \
+        "the review must not claim a check it has not run"

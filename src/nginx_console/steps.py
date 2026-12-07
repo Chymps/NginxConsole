@@ -112,10 +112,17 @@ def decorate(steps: list[dict]) -> list[dict]:
     return steps
 
 
-def _prereqs(context, result: dict, request: ChangeRequest) -> dict:
+def _prereqs(context, result: dict, request: ChangeRequest, plan: dict | None = None) -> dict:
     prereqs = result.get("prereqs") or []
     needed = [p for p in prereqs if p.get("required", True)]
     blocked = [p for p in needed if not p.get("registered") or not p.get("cname_ok")]
+    if not prereqs and not result and plan is not None:
+        # The review page runs before the dry run, so nothing has been checked yet. Saying "every
+        # name already has a registration" there was a claim the page could not make (and it was
+        # wrong for every new name).
+        return _step("prereqs", kind="auto", state="pending",
+                     summary="The dry run checks each name's registration and CNAME before anything "
+                             "is written.")
     # One row per name, because the two facts are different questions: "is there an acme-dns
     # account for it" and "does its record resolve". Both are needed and either can be missing.
     table = {
@@ -146,14 +153,16 @@ def _prereqs(context, result: dict, request: ChangeRequest) -> dict:
                  summary="Every name is registered and its CNAME resolves.", table=table)
 
 
-def _cert(context, config: Config, result: dict, request: ChangeRequest) -> dict:
-    cert = result.get("cert") or {}
+def _cert(context, config: Config, result: dict, request: ChangeRequest,
+          plan: dict | None = None) -> dict:
+    planned = plan or {}
+    cert = result.get("cert") or planned.get("cert") or {}
     if request.action == "extract-block":
         mode = cert.get("mode") or ("keep" if getattr(request, "keep_cert", False) else "issue")
     else:
         mode = cert.get("mode") or ("issue" if request.action == "add" else "expand")
     cert_name = cert.get("cert_name") or (request.names[0] if request.names else "")
-    names = result.get("names") or {}
+    names = result.get("names") or planned.get("names") or {}
     if isinstance(names, dict):
         names = names.get("after") or list(request.names)
     else:
@@ -273,7 +282,8 @@ def _register_steps(result: dict, request: ChangeRequest, context) -> list[dict]
     return steps
 
 
-def steps_for(row: dict, request: ChangeRequest, config: Config) -> list[dict]:
+def steps_for(row: dict, request: ChangeRequest, config: Config,
+              plan: dict | None = None) -> list[dict]:
     result = row.get("result") or {}
     if not isinstance(result, dict):
         result = {}
@@ -321,8 +331,8 @@ def steps_for(row: dict, request: ChangeRequest, config: Config) -> list[dict]:
         # The DNS step only exists when the block is getting a certificate of its own: with
         # `--keep-cert` nothing is issued, so there is nothing to check first.
         mode = (result.get("cert") or {}).get("mode")
-        steps = [] if mode in ("keep", "reuse") else [_prereqs(context, result, request)]
-        steps.append(_cert(context, config, result, request))
+        steps = [] if mode in ("keep", "reuse") else [_prereqs(context, result, request, plan)]
+        steps.append(_cert(context, config, result, request, plan))
         steps.append(_extract(result, request))
         steps += _after(result, context)
         failed = FAILURE_STEP.get(code)
@@ -349,7 +359,7 @@ def steps_for(row: dict, request: ChangeRequest, config: Config) -> list[dict]:
                 step["state"] = "pending"
         return decorate(steps)
 
-    steps = [_prereqs(context, result, request), _cert(context, config, result, request)]
+    steps = [_prereqs(context, result, request, plan), _cert(context, config, result, request, plan)]
     if request.action != "issue-cert":
         steps.append(_vhost(result, request))
     steps += _after(result, context)

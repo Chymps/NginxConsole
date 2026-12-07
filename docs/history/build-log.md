@@ -1359,3 +1359,19 @@ successful apply — green ticks for 1–3, numbers for 4–6, "Finished on ever
 - Tests: `test_steps_come_from_the_apply_even_when_it_sorts_before_its_preview` (both row orders),
   plus the earlier recheck test. Live: the finished extract page shows `step-mark done` for test,
   reload and probe on both hosts; `twins.py` green; 447 passed, 1 skipped; ruff clean.
+
+## The review page plans the real lineage, and does not claim an unrun check (2026-12-07)
+
+Adding `loyalty.planckly.com` to chat2 reviewed as "Expand the lineage loyalty.planckly.com" —
+because the review page is rendered before the helper's dry run and `_cert` fell back to
+`request.names[0]` for the certificate name. The page also said "Every name already has a
+registration and a resolving CNAME", a check it had not run.
+
+- `_plan_for` reads the block from the inventory and hands `steps_for` the facts the review can
+  know: the block's own `cert_name`, all names after the add, and (for a new block) whether a
+  lineage already covers the names. The plan now says *Expand the lineage chat2.planckly.com*, with
+  `--cert-name chat2.planckly.com -d chat2.planckly.com -d loyalty.planckly.com`.
+- With no dry run yet, the prereq step is pending and says the dry run will check registration and
+  CNAME — instead of the false "already registered". Run pages still use the helper's real result.
+- Check: `test_the_review_plan_uses_the_blocks_own_lineage`; live review of the chat2 add shows the
+  chat2 lineage and both names in the command. 448 passed, 1 skipped; ruff clean.

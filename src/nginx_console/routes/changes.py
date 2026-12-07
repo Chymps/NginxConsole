@@ -96,6 +96,82 @@ def _summary(change: ChangeRequest) -> str:
     return "Issue the certificate that block %s of %s needs" % (change.block, change.site)
 
 
+def _cert_sans(model, cert_name: str) -> list[str]:
+    """The SANs of one lineage, from the first host that reports it."""
+    for rows in model.certs.values():
+        for cert in rows:
+            if cert.get("name") == cert_name:
+                return list(cert.get("names") or [])
+    return []
+
+
+def _covering_lineage(model, names: list[str]) -> str:
+    """The first lineage whose SANs cover every name, if any — the helper's reuse rule."""
+    from ..viewmodel import covered_by_sans
+
+    for rows in model.certs.values():
+        for cert in rows:
+            if all(covered_by_sans(cert.get("names") or [], name) for name in names):
+                return str(cert.get("name") or "")
+    return ""
+
+
+async def _plan_for(request: Request, change: ChangeRequest) -> dict | None:
+    """What the review page can know about the certificate before the helper's dry run.
+
+    There is no helper result yet, and `_cert` used to fall back to `request.names[0]` for the
+    lineage: adding loyalty.planckly.com to chat2 therefore reviewed as "expand the lineage
+    loyalty.planckly.com". The inventory knows the block and its real lineage, so hand it over.
+    """
+    if change.action not in ("add-names", "add-block", "issue-cert"):
+        return None
+    from .. import viewmodel
+
+    model = await viewmodel.load(request.app)
+    site = model.site(change.site or "")
+    block = None
+    if site is not None and change.block:
+        block = next((item for item in site.managed_blocks
+                      if item["block"] == change.block), None)
+
+    if change.action == "add-names":
+        if block is None:
+            return None
+        before = list(block.get("names") or [])
+        names = before + [name for name in change.names if name not in before]
+        cert_name = block.get("cert_name") or block["block"]
+        sans = _cert_sans(model, cert_name)
+        mode = "covered" if sans and all(
+            viewmodel.covered_by_sans(sans, name) for name in change.names) else "expand"
+        return {"cert": {"mode": mode, "cert_name": cert_name},
+                "names": {"after": names}}
+
+    if change.action == "add-block":
+        names = list(change.names)
+        covering = _covering_lineage(model, names)
+        return {"cert": {"mode": "reuse" if covering else "issue",
+                         "cert_name": covering or names[0]},
+                "names": {"after": names}}
+
+    if block is None:
+        # issue-cert on a site with no matching managed block: the helper's own result will decide.
+        return None
+    names = list(block.get("names") or []) or list(change.names)
+    covering = _covering_lineage(model, names)
+    if covering:
+        return {"cert": {"mode": "reuse", "cert_name": covering},
+                "names": {"after": names}}
+    cert_name = block.get("cert_name") or ""
+    owned = bool(cert_name) and (cert_name == block["block"] or not block.get("shared_with"))
+    if owned:
+        return {"cert": {"mode": "expand", "cert_name": cert_name},
+                "names": {"after": names}}
+    # Shared, and not named after the block: the helper issues a new lineage named after the block
+    # (VERIFY A7). A lineage named after the block itself cannot be duplicated; the run says so.
+    return {"cert": {"mode": "issue", "cert_name": block["block"]},
+            "names": {"after": names}}
+
+
 async def _confirm(request: Request, config: Config, change: ChangeRequest, form,
                    *, cancel: str):
     """Show what will be written, and the steps that will run, before anything starts.
@@ -105,9 +181,10 @@ async def _confirm(request: Request, config: Config, change: ChangeRequest, form
     """
     principal = getattr(request.state, "principal", None)
     hosts = _selected_hosts(form, config)
+    plan = await _plan_for(request, change) or {}
     steps = {
         host: steps_for({"host": host, "kind": "preview", "status": "queued", "result": None,
-                         "output": "", "id": "plan"}, change, config)
+                         "output": "", "id": "plan"}, change, config, plan=plan)
         for host in hosts
     }
     if change.action in ("extract-block", "lift-shared", "restore"):
