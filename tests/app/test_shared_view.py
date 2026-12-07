@@ -355,3 +355,32 @@ def test_a_successful_recheck_hides_the_previous_attempts_failure():
     assert "not ready for issuance" not in page
     assert 'action="/changes/abc/recheck"' not in page, "no Done form on a finished page"
     assert "Back to site details" in page
+
+
+def test_steps_come_from_the_apply_even_when_it_sorts_before_its_preview():
+    """The two rows share a timestamp, so their order is not meaningful; the apply has the facts.
+
+    Using the preview's result marked test/reload/probe as pending numbers on a finished page.
+    """
+    ts = "2026-12-07 09:00:00+00"
+    ok = {"ok": True, "prereqs": [], "cert": {"mode": "reuse", "cert_name": "chat2.planckly.com"},
+          "vhost": {"path": "/etc/nginx/sites-available/chat2.planckly.com", "action": "create"},
+          "removed": {"path": "/etc/nginx/sites-available/planckly", "blocks_after": 4},
+          "applied": True, "nginx_test": {"ok": True, "output": ""},
+          "reload": {"ok": True, "output": ""},
+          "probes": [{"name": "chat2.planckly.com", "status": "200"}]}
+    preview = {"id": "a" * 8, "host": "api01", "kind": "preview", "status": "succeeded",
+               "exit_code": 0, "created_at": ts, "output": "", "args": {},
+               "result": dict(ok, applied=False, dry_run=True, nginx_test=None, reload=None,
+                              probes=[])}
+    apply_row = {"id": "b" * 8, "host": "api01", "kind": "apply", "status": "succeeded",
+                 "exit_code": 0, "created_at": ts, "output": "", "args": {}, "result": ok}
+    change = ChangeRequest(action="extract-block", names=["chat2.planckly.com"],
+                           site="planckly", block="chat2.planckly.com")
+    for rows in ([apply_row, preview], [preview, apply_row]):
+        card = changes._cards(rows, change, config())[0]
+        steps = {step["key"]: step for step in card["steps"]}
+        for key in ("test", "reload", "probe"):
+            assert steps[key]["state"] == "done", key
+            assert steps[key]["mark"] == "done", key
+        assert card["succeeded"] is True

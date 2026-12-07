@@ -500,12 +500,65 @@ def _fix(rows: list[dict], change: "ChangeRequest") -> dict | None:
     return None
 
 
-def _effective(card: dict) -> dict | None:
-    """Which job's facts the timeline shows: the real run once it started, else the dry run."""
-    apply_row = card.get("apply")
-    if apply_row and apply_row["status"] in ("running", "succeeded", "failed"):
-        return apply_row
-    return card.get("preview") or apply_row
+def _attempts(jobs: list[dict]) -> list[dict]:
+    """Split this host's jobs into attempts, oldest first.
+
+    A chain inserts its preview and apply with the **same** `created_at`, so the order of those two
+    rows carries no meaning. They are one attempt, keyed by that timestamp; a re-check appends a
+    new pair with a newer one. (Hand-built rows in tests have no timestamp; there the chain order
+    is walked instead, which is how a chain is written.)
+    """
+    if any("created_at" not in row for row in jobs):
+        attempts: list[dict] = []
+        current = None
+        for row in jobs:
+            if row["kind"] == "preview":
+                current = {"preview": row, "apply": None}
+                attempts.append(current)
+            elif row["kind"] == "apply" and current is not None:
+                current["apply"] = row
+        return attempts
+    by_time: dict[object, dict] = {}
+    for row in jobs:
+        if row["kind"] not in ("preview", "apply"):
+            continue
+        by_time.setdefault(row["created_at"], {"preview": None, "apply": None})[row["kind"]] = row
+    return [by_time[key] for key in sorted(by_time)]
+
+
+def _steps_row(attempts: list[dict]) -> dict | None:
+    """The result the timeline shows: the latest attempt's apply, else its preview, else history.
+
+    The apply wins *inside* an attempt because it carries the facts of the real run (`nginx_test`,
+    `reload`, `probes`). A preview result has those keys but null, so using it left the last steps
+    as numbers on a finished page. While a fresh attempt is still queued, the previous attempt's
+    result keeps the timeline readable.
+    """
+    for attempt in reversed(attempts):
+        for kind in ("apply", "preview"):
+            row = attempt.get(kind)
+            if row and row.get("result"):
+                return row
+    return None
+
+
+def _failure_rows(attempt: dict | None) -> list[dict]:
+    """The failed rows of the *current* attempt, not every attempt this group ever had.
+
+    A group accumulates attempts: register, then Done adds a fresh preview/apply pair. The old
+    failed preview stays in `jobs` forever, so scanning the whole list kept the red reason and its
+    Done button on a page whose latest attempt had succeeded (and on which the prereq step was
+    already green).
+    """
+    if not attempt:
+        return []
+    preview, apply_row = attempt.get("preview"), attempt.get("apply")
+    if apply_row and apply_row["status"] == "failed":
+        return [apply_row]
+    if (preview and preview["status"] == "failed"
+            and (apply_row is None or apply_row["status"] in ("queued", "cancelled"))):
+        return [preview]
+    return []
 
 
 def _adopt_state(row: dict | None) -> str:
@@ -525,10 +578,10 @@ def _adopt_state(row: dict | None) -> str:
 def _cards(rows: list[dict], change: ChangeRequest, config: Config) -> list[dict]:
     """One card per host for the jobs of this change, in configured host order.
 
-    A group holds every attempt, in `created_at` order: a re-check adds another preview/apply pair
-    rather than starting a new page. So per host we keep the newest row of each kind (for the phase
-    sentence and the link) *and* the newest row that actually has a result (for the steps), which is
-    what lets the timeline keep its content while a fresh check is running.
+    A group holds every attempt: a re-check adds another preview/apply pair rather than starting a
+    new page. `_attempts` groups them, and the newest attempt decides the state, the failure and the
+    retry; the steps come from that attempt's apply when it has run (else its preview), falling back
+    to an older attempt only while a fresh one is still queued.
     """
     by_host: dict[str, dict] = {}
     order: list[str] = []
@@ -547,15 +600,18 @@ def _cards(rows: list[dict], change: ChangeRequest, config: Config) -> list[dict
     cards = []
     for host in order:
         card = by_host[host]
-        steps_row = card["result_row"] or _effective(card)
+        attempts = _attempts(card["jobs"])
+        attempt = attempts[-1] if attempts else {"preview": None, "apply": None}
+        preview_row, apply_row = attempt.get("preview"), attempt.get("apply")
+        steps_row = _steps_row(attempts) or card["result_row"] or apply_row or preview_row
         busy = any(row["status"] in ("queued", "running") for row in card["jobs"])
         live = next((row for row in reversed(card["jobs"])
                      if row["status"] in ("queued", "running")), None)
         steps = steps_for(steps_row, change, config) if steps_row else []
-        failed_rows = _failure_rows(card)
+        failed_rows = _failure_rows(attempt)
         retry = (not busy and not _step_acts(steps)
                  and any(row["kind"] != "adopt" for row in failed_rows))
-        state = _card_state(card)
+        state = _card_state(preview_row, apply_row, card["adopt"])
         # The page may only promise Done where it draws one: an unregistered name is fixed by the
         # step's Register button, and a stopped chain whose step has no action of its own gets the
         # Done on this card.
@@ -563,7 +619,7 @@ def _cards(rows: list[dict], change: ChangeRequest, config: Config) -> list[dict
             state += (" Fix that step, then press Done to run the check and the change again.")
         cards.append({
             "host": host, "busy": busy, "steps_row": steps_row,
-            "row": live or card["result_row"] or (card["jobs"][-1] if card["jobs"] else None),
+            "row": live or steps_row or (card["jobs"][-1] if card["jobs"] else None),
             # The adopt sentence is about the *copy*, not the change: it may say "press Done" while
             # the re-armed chain behind it is already running. So it only wins while the real run has
             # not started or is waiting behind it — otherwise the card reports the run.
@@ -577,7 +633,7 @@ def _cards(rows: list[dict], change: ChangeRequest, config: Config) -> list[dict
             "retry": retry,
             "error": _failure(failed_rows),
             "fix": _fix(failed_rows, change),
-            "succeeded": bool(card["apply"] and card["apply"]["status"] == "succeeded"),
+            "succeeded": bool(apply_row and apply_row["status"] == "succeeded"),
         })
     return cards
 
@@ -588,12 +644,11 @@ def _step_acts(steps: list[dict]) -> bool:
                for step in steps)
 
 
-def _card_state(card: dict) -> str:
-    run_state = _run_state(card["preview"], card["apply"])
-    adopt_state = _adopt_state(card["adopt"])
+def _card_state(preview: dict | None, apply_row: dict | None, adopt_row: dict | None) -> str:
+    run_state = _run_state(preview, apply_row)
+    adopt_state = _adopt_state(adopt_row)
     if not adopt_state:
         return run_state
-    apply_row = card["apply"]
     if apply_row is None or apply_row["status"] in ("queued", "cancelled"):
         return adopt_state
     return run_state

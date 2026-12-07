@@ -1340,3 +1340,22 @@ green prereq step and "Finished on every host".
 - Checks: `test_a_successful_recheck_hides_the_previous_attempts_failure`, and a live walk on the
   rig (add-names → stopped on DNS → Register → finished): red line and Done form gone, finished
   banner and Back to site details present.
+
+## The timeline takes its steps from the apply, not whichever row sorted last (2026-12-07)
+
+Steps 4–6 stayed numbers on a finished extraction page. The preview and apply of one chain are
+inserted with the **same** `created_at`, so `ORDER BY created_at` may return either first; `_cards`
+kept "the newest row that has a result" and could land on the preview. Its result has
+`nginx_test`/`reload`/`probes` keys but null values, while the card's phase sentence came from the
+successful apply — green ticks for 1–3, numbers for 4–6, "Finished on every host".
+
+- `_attempts` now groups a host's jobs into attempts by `created_at` (the timestamp *is* the
+  attempt; row order within a tie means nothing). `_steps_row` takes the newest attempt's apply
+  when it has a result, else its preview, and falls back to an older attempt only while a fresh one
+  is still queued. Failure, fix, retry, state and success all read that same attempt.
+- This is the structural fix rather than another ordering guess: one place decides "what is the
+  current attempt", so the timeline, the red reason, the Done button and the finished state cannot
+  disagree again.
+- Tests: `test_steps_come_from_the_apply_even_when_it_sorts_before_its_preview` (both row orders),
+  plus the earlier recheck test. Live: the finished extract page shows `step-mark done` for test,
+  reload and probe on both hosts; `twins.py` green; 447 passed, 1 skipped; ruff clean.
