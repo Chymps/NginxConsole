@@ -181,6 +181,21 @@ site page afterwards — the certificate and its coverage appear there.
 This is separate from the default **ACME DNS** flow, which uses the console's Register button and a
 CNAME record. Use HTTP only if this host terminates the challenge itself.
 
+### Add names without reissuing the certificate
+
+**Add Names** has a second checkbox: *“Add the names only — no ACME DNS certificate now”*. It edits
+only `server_name` / the `# names:` line (no DNS registration, no certbot). The review page shows
+the certbot **HTTP** command for the whole block, and the site page shows the same command under
+“Names not covered by …” until the certificate is refreshed:
+
+```bash
+sudo certbot certonly --nginx --expand --cert-name <lineage> -d <every name> \
+  --deploy-hook 'systemctl reload nginx'
+```
+
+It needs port 80 and the certbot nginx plugin; `certonly` leaves the vhost alone because it already
+points at the lineage, and the deploy hook reloads nginx. Refresh the console afterwards.
+
 ## Hosting the console itself
 
 Do **not** add the console through its own **+ Add Site** form. Port `9100` is in `deny_ports` on
