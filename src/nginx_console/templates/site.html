@@ -47,6 +47,21 @@
 </section>
 {% endif %}
 
+{% if site.managed and not site.disabled and not site.http_only %}
+{% for block in site.managed_blocks if block.cert_name and block.missing_in_cert %}
+<section class="panel">
+  <h2>Names not covered by {{ block.cert_name }}</h2>
+  <p>These names are in the block but not in its certificate:
+    <span class="mono">{{ block.missing_in_cert|join(', ') }}</span>. Once DNS for them points at
+    this host, extend the lineage with certbot's HTTP challenge:</p>
+  <pre class="cmd">sudo certbot certonly --nginx --expand --cert-name {{ block.cert_name }}{% for name in block.names %} -d {{ name }}{% endfor %} --deploy-hook 'systemctl reload nginx'</pre>
+  <p class="muted small">This needs port 80 and the certbot nginx plugin; it only renews the
+    certificate, the vhost already points at the lineage. Afterwards refresh this page; the block
+    will show full coverage.</p>
+</section>
+{% endfor %}
+{% endif %}
+
 {% set drift = site.drift_hosts %}
 {% if drift %}
 <div class="banner" id="host-drift">
@@ -720,8 +735,10 @@ sudo nginx -t && sudo systemctl reload nginx</pre>
         <label class="check"><input type="checkbox" name="host_{{ host }}" checked> {{ host }}</label>
         {% endfor %}
       </fieldset>
-      <p class="hint">If the certificate already covers the name nothing is reissued; otherwise it is
-        expanded to keep every existing name.</p>
+      <p class="hint">By default the certificate is expanded to keep every existing name. Choose
+        the checkbox to add the names only and get a certbot HTTP-challenge command instead.</p>
+      <label class="check"><input type="checkbox" name="no_cert" value="1">
+        Add the names only — no ACME DNS certificate now; show the certbot HTTP command</label>
     </div>
     <div class="dialog-foot">
       <button type="button" class="button ghost" data-close>{{ ico('x') }}Cancel</button>

@@ -72,6 +72,9 @@ def _summary(change: ChangeRequest) -> str:
         return "Add the block %s to %s → %s:%s, max body %s" % (
             change.names[0], change.site, change.upstream_host, change.port, change.max_body)
     if change.action == "add-names":
+        if change.no_cert:
+            return ("Add %s to block %s of %s — names only, no certificate yet"
+                    % (", ".join(change.names), change.block or "(its only block)", change.site))
         return "Add %s to block %s of %s" % (
             ", ".join(change.names), change.block or "(its only block)", change.site)
     if change.action == "extract-block":
@@ -195,12 +198,24 @@ async def _plan_for(request: Request, change: ChangeRequest) -> dict | None:
             "names": {"after": names}}
 
 
-def _http_cert_command(change: ChangeRequest) -> str:
-    """The certbot command for the HTTP challenge, with every name on the site."""
-    cert_name = change.names[0] if change.names else ""
-    names = " ".join("-d %s" % name for name in change.names)
-    return ("sudo certbot --nginx --redirect --cert-name %s %s"
-            % (cert_name, names)).strip()
+def _http_cert_command(change: ChangeRequest, *, cert_name: str = "",
+                       names: list[str] | None = None, redirect: bool = False,
+                       install: bool = False) -> str:
+    """The certbot command for the HTTP challenge, with the lineage and every name.
+
+    `install=True` is the Add Site case: there is no TLS block yet, so certbot's nginx installer
+    adds it (and the redirect). For an existing vhost the certificate path is already in the
+    block, so `certonly --nginx` only performs the challenge and our deploy hook reloads nginx.
+    """
+    cert_name = cert_name or (change.names[0] if change.names else "")
+    names = names or change.names
+    flags = " ".join("-d %s" % name for name in names)
+    if install:
+        opts = " --redirect" if redirect else ""
+        return ("sudo certbot --nginx%s --cert-name %s %s"
+                % (opts, cert_name, flags)).strip()
+    return ("sudo certbot certonly --nginx --expand --cert-name %s %s "
+            "--deploy-hook 'systemctl reload nginx'" % (cert_name, flags)).strip()
 
 
 async def _confirm(request: Request, config: Config, change: ChangeRequest, form,
@@ -234,6 +249,17 @@ async def _confirm(request: Request, config: Config, change: ChangeRequest, form
         preview = vhostrender.preview_text(config, change, current=current)
         preview["diff"] = _unified(current, preview.get("text") or "",
                                   preview.get("path") or "", change)
+    cert_command = ""
+    if change.action == "add" and change.no_cert:
+        cert_command = _http_cert_command(change, redirect=True, install=True)
+    elif change.action == "add-names" and change.no_cert:
+        planned = plan or {}
+        cert = planned.get("cert") or {}
+        names = (planned.get("names") or {}).get("after") or []
+        if names:
+            cert_command = _http_cert_command(
+                change, cert_name=cert.get("cert_name") or change.block or names[0],
+                names=names)
     return _render(request, "confirm.html", {
         "change": change, "summary": _summary(change),
         "preview": preview,
@@ -241,8 +267,7 @@ async def _confirm(request: Request, config: Config, change: ChangeRequest, form
         "hosts": hosts, "hosts_selected": hosts, "steps": steps,
         "stepped_up": principal.stepped_up if principal else False,
         "names": "\n".join(change.names),
-        "cert_command": _http_cert_command(change)
-        if change.action == "add" and change.no_cert else "",
+        "cert_command": cert_command,
     })
 
 
@@ -355,7 +380,8 @@ async def site_add_names_submit(request: Request, site: str):
     form = await request.form()
     try:
         change = build_add_names(site, form.get("names") or "", config,
-                                 block=form.get("block") or None)
+                                 block=form.get("block") or None,
+                                 no_cert=form.get("no_cert") == "1")
     except Invalid as bad:
         return await render_site(request, site, open_add=True, add_error=bad.message,
                                  add_form=dict(form), status_code=422)

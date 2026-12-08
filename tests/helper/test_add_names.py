@@ -200,3 +200,23 @@ def test_a_bespoke_block_keeps_everything_but_its_server_name(env):
     assert "add_header 'Access-Control-Allow-Origin' '*' always;" in after
     assert "if ($request_method = 'OPTIONS') {" in after
     assert "location /api {" in after
+
+
+def test_add_names_without_a_certificate_only_edits_the_vhost(env):
+    from test_blocks import make_site
+
+    make_site(env)
+    before = open(env.site("app.planckly.com"), encoding="utf-8").read()
+    issued = len(certbot_calls(env))
+    result = env.run("add-names", "app.planckly.com", "later.planckly.com", "--no-cert", "--json")
+    assert result.rc == 0, result
+    payload = result.json
+    assert payload["cert"] == {"mode": "none", "cert_name": "app.planckly.com",
+                               "foreign": False}
+    assert len(certbot_calls(env)) == issued, "no certificate work for a names-only add"
+    after = open(env.site("app.planckly.com"), encoding="utf-8").read()
+    assert "server_name app.planckly.com later.planckly.com;" in after
+    assert "# names: app.planckly.com later.planckly.com" in after
+    assert "later.planckly.com" not in before
+    # no redirect is added for a name certbot still has to obtain
+    assert "server_name later.planckly.com;" not in after

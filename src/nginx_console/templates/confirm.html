@@ -36,11 +36,16 @@
 {% if cert_command %}
 <section class="panel">
   <h2>No certificate will be issued</h2>
+  {% if change.action == "add" %}
   <p>This writes an HTTP-only proxy on port 80 and reloads nginx. Once DNS for these names points
     at this host, get a Let's Encrypt certificate with certbot's HTTP challenge:</p>
+  {% else %}
+  <p>This adds the names to the vhost without changing the certificate. Once DNS for them points
+    at this host, extend the lineage with certbot's HTTP challenge:</p>
+  {% endif %}
   <pre class="cmd">{{ cert_command }}</pre>
   <p class="muted small">Run it as root on this host, then refresh the site page. Certbot's nginx
-    plugin adds TLS to this vhost and reloads nginx itself.</p>
+    plugin handles the challenge and reloads nginx itself.</p>
 </section>
 {% endif %}
 

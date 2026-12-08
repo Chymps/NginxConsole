@@ -15,7 +15,7 @@ sys.path.insert(0, os.path.join(ROOT, "src"))
 
 from nginx_console import steps, vhostrender  # noqa: E402
 from nginx_console.config import Config, Upstream  # noqa: E402
-from nginx_console.routes.changes import _run_state  # noqa: E402
+from nginx_console.routes.changes import _http_cert_command, _run_state  # noqa: E402
 from nginx_console.validate import (  # noqa: E402
     ChangeRequest,
     build_add,
@@ -475,3 +475,25 @@ def test_extract_with_its_own_certificate_crosses_out_dns_and_cert():
     assert "No DNS" in by_key["prereqs"]["summary"]
     assert "no certificate is issued" in by_key["cert"]["summary"]
     assert by_key["extract"]["state"] == "pending"
+
+
+def test_a_names_only_add_has_no_dns_or_certificate_step():
+    request = build_add_names("app.planckly.com", ["later.planckly.com"], config(),
+                              block="app.planckly.com", no_cert=True)
+    steps_list = steps.steps_for(
+        {"host": "api01", "kind": "preview", "status": "queued", "result": None,
+         "output": "", "id": "plan"}, request, config())
+    keys = [step["key"] for step in steps_list]
+    assert keys == ["vhost", "test", "reload", "probe"], keys
+    assert "prereqs" not in keys and "cert" not in keys
+
+
+def test_the_http_command_for_an_existing_vhost_is_certonly():
+    change = ChangeRequest(action="add-names", names=["later.planckly.com"],
+                           site="app.planckly.com", block="app.planckly.com", no_cert=True)
+    command = _http_cert_command(change, cert_name="app.planckly.com",
+                                 names=["app.planckly.com", "later.planckly.com"])
+    assert command.startswith("sudo certbot certonly --nginx --expand")
+    assert "--cert-name app.planckly.com" in command
+    assert "-d app.planckly.com" in command and "-d later.planckly.com" in command
+    assert "systemctl reload nginx" in command

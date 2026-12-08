@@ -1514,3 +1514,18 @@ The extract dialog knew a block could reuse its lineage, but the confirm page ha
 from the inventory (own lineage named after the new file, or keep/issue), and the timeline renders
 those two steps as skipped when the certificate simply moves with the block. The same applies on
 the run page once the result is in.
+
+## Add Names can skip ACME DNS and hand over the HTTP-challenge command (2026-12-08)
+
+The Add Names dialog now has an opt-out: "Add the names only — no ACME DNS certificate now". The
+helper's `add-names --no-cert` edits only `server_name` and the header, skips registration,
+prereqs and certbot, and deliberately leaves the existing port-80 redirect block alone (a
+server-level redirect would get in the nginx authenticator's way). Both the review page and the
+site page show:
+
+    sudo certbot certonly --nginx --expand --cert-name <lineage> -d <all names> \
+      --deploy-hook 'systemctl reload nginx'
+
+`certonly` performs only the HTTP challenge; the vhost already points at the lineage, and the
+deploy hook reloads nginx. The site page shows it under "Names not covered by …" until the console
+sees the expanded certificate. 469 passed, 1 skipped; ruff clean.

@@ -284,3 +284,12 @@ def test_no_cert_request_round_trip_and_argv():
     assert rebuilt == original and rebuilt.no_cert is True
     argv = helper_argv(rebuilt, "/h", dry_run=False)
     assert "--no-cert" in argv
+
+
+def test_a_names_only_add_round_trips_and_passes_no_cert(monkeypatch):
+    original = build_add_names("app.planckly.com", ["later.planckly.com"], config(),
+                               block="app.planckly.com", no_cert=True)
+    rebuilt = ChangeRequest.from_args(original.as_args())
+    assert rebuilt == original and rebuilt.no_cert is True
+    argv = helper_argv(rebuilt, "/h", dry_run=False)
+    assert "--no-cert" in argv

@@ -2021,17 +2021,26 @@ def action_add_names(ctx: Context, args: argparse.Namespace, log: Log) -> dict:
     }
 
     cert_name = block["cert_name"]
-    san = cert_names(ctx, ctx.live_paths(cert_name)[0]) if cert_name else []
-    if san and all(covers(san, name) for name in added):
-        result["cert"] = {"mode": "covered", "cert_name": cert_name, "foreign": False}
-    elif _cert_owned_by_block(ctx, site, block):
-        result["cert"] = {"mode": "expand", "cert_name": cert_name, "foreign": False}
-        result["prereqs"] = check_prereqs(ctx, added, registrations(ctx))
+    no_cert = bool(getattr(args, "no_cert", False))
+    if no_cert:
+        # Add the names to the vhost only; leave the lineage alone. The console prints the
+        # certbot HTTP-challenge command (or the DNS flow can be used later).
+        result["cert"] = {"mode": "none", "cert_name": cert_name, "foreign": False}
+        result["warnings"].append(
+            "no certificate was issued: %s still does not cover %s"
+            % (cert_name or "the certificate", ", ".join(added)))
     else:
-        raise Fail(EXIT_CONFLICT, "cert_not_owned",
-                   "the certificate %s is not owned by block %s — give the block its own "
-                   "certificate (Issue Certificate on its card), then add the name"
-                   % (cert_name or "?", block["block"]))
+        san = cert_names(ctx, ctx.live_paths(cert_name)[0]) if cert_name else []
+        if san and all(covers(san, name) for name in added):
+            result["cert"] = {"mode": "covered", "cert_name": cert_name, "foreign": False}
+        elif _cert_owned_by_block(ctx, site, block):
+            result["cert"] = {"mode": "expand", "cert_name": cert_name, "foreign": False}
+            result["prereqs"] = check_prereqs(ctx, added, registrations(ctx))
+        else:
+            raise Fail(EXIT_CONFLICT, "cert_not_owned",
+                       "the certificate %s is not owned by block %s — give the block its own "
+                       "certificate (Issue Certificate on its card), then add the name"
+                       % (cert_name or "?", block["block"]))
 
     new_names = current + added
     # One line, not a re-render: see add_names_to_block_text. The certificate is already right here
@@ -2040,10 +2049,14 @@ def action_add_names(ctx: Context, args: argparse.Namespace, log: Log) -> dict:
     new_raw = (site.raw[:block["start"]] + add_names_to_block_text(body, new_names)
                + site.raw[block["end"]:])
     new_raw = _update_names_header(new_raw, block, new_names)
-    new_raw = _update_http_redirects(new_raw, current, new_names)
-    new_raw, redirected = _ensure_http_redirect(ctx, new_raw, site.path, new_names)
-    if redirected:
-        result["warnings"].append("added a port-80 redirect for %s" % ", ".join(redirected))
+    if not no_cert:
+        # With no certificate, leave the existing port-80 redirect block alone: certbot's nginx
+        # authenticator creates its own temporary listener for the challenge. A server-level
+        # `return 301` for the new name would get in its way.
+        new_raw = _update_http_redirects(new_raw, current, new_names)
+        new_raw, redirected = _ensure_http_redirect(ctx, new_raw, site.path, new_names)
+        if redirected:
+            result["warnings"].append("added a port-80 redirect for %s" % ", ".join(redirected))
     result["vhost"]["diff"] = unified_diff(site.raw, new_raw, site.path)
 
     if result["cert"]["mode"] in ("issue", "expand"):
@@ -2065,7 +2078,7 @@ def action_add_names(ctx: Context, args: argparse.Namespace, log: Log) -> dict:
         expand(ctx, added, cert_name, log)
 
     apply_file(ctx, result, path=site.path, content=new_raw, previous=site.raw)
-    log("block %s now covers %s" % (block["block"], ", ".join(new_names)))
+    log("block %s now lists %s" % (block["block"], ", ".join(new_names)))
     result["probes"] = [probe(ctx, name) for name in new_names]
     for item in result["probes"]:
         if item["status"] == "000":
@@ -3412,6 +3425,8 @@ def build_parser() -> argparse.ArgumentParser:
     addn.add_argument("site")
     addn.add_argument("names", nargs="+")
     addn.add_argument("--block", help="which server block (default: the only one)")
+    addn.add_argument("--no-cert", action="store_true",
+                      help="add the names only; do not issue or expand a certificate")
     addn.add_argument("--dry-run", action="store_true")
     addn.add_argument("--json", action="store_true")
 

@@ -389,6 +389,24 @@ def steps_for(row: dict, request: ChangeRequest, config: Config,
                 step["state"] = "pending"
         return decorate(steps)
 
+    if request.action == "add-names" and getattr(request, "no_cert", False):
+        # Names only: the vhost changes, the certificate does not. The site page shows the
+        # certbot HTTP-challenge command for the now-uncovered names.
+        steps = [_vhost(result, request)] + _after(result, context)
+        failed = FAILURE_STEP.get(code)
+        if failed:
+            seen = False
+            for step in steps:
+                if step["key"] == failed:
+                    step["state"] = "failed"
+                    seen = True
+                elif seen:
+                    step["state"] = "skipped"
+        if running:
+            for step in steps:
+                step["state"] = "pending"
+        return decorate(steps)
+
     steps = [_prereqs(context, result, request, plan), _cert(context, config, result, request, plan)]
     if request.action != "issue-cert":
         steps.append(_vhost(result, request))

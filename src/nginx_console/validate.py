@@ -166,6 +166,8 @@ class ChangeRequest:
                             "max_body": self.max_body})
         if self.action == "add" and self.no_cert:
             payload["no_cert"] = True
+        if self.action == "add-names" and self.no_cert:
+            payload["no_cert"] = True
         if self.action in ("add-block", "add-names", "remove-names", "issue-cert", "edit-block"):
             payload["site"] = self.site
         if self.action in ("add-names", "remove-names", "issue-cert", "edit-block") and self.block:
@@ -220,13 +222,13 @@ def build_add(names: list[str] | str, upstream_host: str, port: str | int,
 
 
 def build_add_names(site: str, names: list[str] | str, config: Config,
-                    block: str | None = None) -> ChangeRequest:
+                    block: str | None = None, no_cert: bool = False) -> ChangeRequest:
     which = None
     if block:
         normalised = normalise_names([block])
         which = check_name(normalised[0] if normalised else block, config)
     return ChangeRequest(action="add-names", names=check_names(names, config),
-                         site=check_site(site), block=which)
+                         site=check_site(site), block=which, no_cert=bool(no_cert))
 
 
 def build_remove_names(site: str, names: list[str] | str, config: Config,
@@ -316,6 +318,8 @@ def helper_argv(request: ChangeRequest, helper: str, *, dry_run: bool) -> list[s
         argv = cmd + ["add-names", str(request.site)] + list(request.names)
         if request.block:
             argv += ["--block", request.block]
+        if request.no_cert:
+            argv += ["--no-cert"]
     elif request.action == "remove-names":
         argv = cmd + ["remove-names", str(request.site)] + list(request.names)
         if request.block:
