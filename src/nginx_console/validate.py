@@ -149,6 +149,7 @@ class ChangeRequest:
     archive: str | None = None       # restore: the archived file to copy back
     share: bool = False              # register: include the credentials so another host can adopt
     keep_cert: bool = False          # extract-block: move the block but keep its current lineage
+    no_cert: bool = False            # add: HTTP-only proxy; the operator gets the certificate
     extra: dict = field(default_factory=dict, compare=False)
 
     def as_args(self) -> dict:
@@ -163,6 +164,8 @@ class ChangeRequest:
         if self.action in ("add", "add-block"):
             payload.update({"upstream_host": self.upstream_host, "port": self.port,
                             "max_body": self.max_body})
+        if self.action == "add" and self.no_cert:
+            payload["no_cert"] = True
         if self.action in ("add-block", "add-names", "remove-names", "issue-cert", "edit-block"):
             payload["site"] = self.site
         if self.action in ("add-names", "remove-names", "issue-cert", "edit-block") and self.block:
@@ -200,17 +203,19 @@ class ChangeRequest:
             archive=args.get("archive"),
             share=bool(args.get("share")),
             keep_cert=bool(args.get("keep_cert")),
+            no_cert=bool(args.get("no_cert")),
         )
 
 
 def build_add(names: list[str] | str, upstream_host: str, port: str | int,
-              max_body: str, config: Config) -> ChangeRequest:
+              max_body: str, config: Config, no_cert: bool = False) -> ChangeRequest:
     return ChangeRequest(
         action="add",
         names=check_names(names, config),
         upstream_host=check_host(upstream_host, config),
         port=check_port(port, config),
         max_body=check_body(max_body),
+        no_cert=bool(no_cert),
     )
 
 
@@ -300,6 +305,8 @@ def helper_argv(request: ChangeRequest, helper: str, *, dry_run: bool) -> list[s
                       "--host", str(request.upstream_host), "--max-body", str(request.max_body)]
         for name in request.names[1:]:
             argv += ["--alias", name]
+        if request.no_cert:
+            argv += ["--no-cert"]
     elif request.action == "add-block":
         argv = cmd + ["add-block", str(request.site), request.names[0], str(request.port),
                       "--host", str(request.upstream_host), "--max-body", str(request.max_body)]

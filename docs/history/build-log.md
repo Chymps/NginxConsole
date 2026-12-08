@@ -1403,3 +1403,18 @@ registration and a resolving CNAME", a check it had not run.
   is now kept; only `--db-url` replaces it (validated first). Migrations on a kept URL warn instead
   of failing the install when the database is temporarily down.
 - README-dev has troubleshooting for the map error and for where "Lift" appears.
+
+## Proxy-only sites, with the certbot HTTP-challenge command (2026-12-08)
+
+- **+ Add Site → certificate → “Not yet — HTTP-only proxy”** creates a port-80 proxy with no
+  certificate: no DNS prereqs, no certbot call, no HTTPS probe. The helper verb is
+  `add … --no-cert`.
+- Both the review page and the new site page show the command to run next:
+  `sudo certbot --nginx --redirect --cert-name <primary> -d <name> …` (ACME HTTP challenge).
+  Certbot's nginx plugin adds TLS to the managed vhost; the site page then shows the certificate.
+- A no-cert proxy block is still a block card (it has an upstream); a port-80 redirect is not.
+  `http_only` hides the certificate section and its Issue/Expand actions, which cannot work on a
+  block with no `ssl_certificate` lines.
+- Tests: helper writes an HTTP-only file and skips certbot; request round-trip carries `no_cert`;
+  the plan has only vhost/test/reload; the review shows the certbot command; inventory keeps the
+  proxy block but not a redirect. 458 passed, 1 skipped; ruff clean.

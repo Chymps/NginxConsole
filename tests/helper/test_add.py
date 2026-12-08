@@ -241,3 +241,32 @@ def test_a_cached_miss_falls_back_to_a_public_resolver(env):
     assert "1.1.1.1" in row["detail"], "the operator should see which server answered"
     asked = [call["argv"] for call in env.calls("dig")]
     assert any("@1.1.1.1" in argv for argv in asked), "the fallback query must have happened"
+
+
+def test_no_cert_writes_an_http_only_proxy(env):
+    """VERIFY: proxy-only add, no DNS and no certbot; the operator runs the HTTP challenge later."""
+    result = env.run("add", "plain.planckly.com", "8080", "--no-cert", "--json")
+    assert result.rc == 0, result
+    payload = result.json
+    assert payload["applied"] is True
+    assert payload["cert"] == {"mode": "none", "cert_name": "plain.planckly.com",
+                               "foreign": False}
+    assert certbot_calls(env) == [], "a proxy-only add must not call certbot"
+    assert payload["probes"] == [], "there is no HTTPS to probe yet"
+    text = open(env.site("plain.planckly.com"), encoding="utf-8").read()
+    assert "listen 80;" in text and "listen 443" not in text
+    assert "ssl_certificate" not in text
+    assert 'proxy_set_header Connection "Upgrade";' in text
+    assert "# cert-name: plain.planckly.com" in text, "the name certbot should use later"
+    assert os.path.exists(env.enabled("plain.planckly.com"))
+
+
+def test_a_proxy_only_site_is_still_a_block_card_in_inventory(env):
+    """It has no TLS, but it has an upstream, so it is a block — unlike a port-80 redirect."""
+    result = env.run("add", "plain.planckly.com", "8080", "--no-cert", "--json")
+    assert result.rc == 0, result
+    inv = env.run("inventory", "--json")
+    site = [row for row in inv.json["sites"] if row["file"] == "plain.planckly.com"][0]
+    assert site["managed_info"]["blocks"][0]["has_cert"] is False
+    assert site["managed_info"]["blocks"][0]["upstream_port"] == 8080
+    assert site["block_list"][0]["block"] == "plain.planckly.com"

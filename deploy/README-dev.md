@@ -160,6 +160,23 @@ sudo grep -Rl 'log_format chatserver' /etc/nginx/sites-available
 Lifting is not needed to **add a new site** — only the map above is. It is what unblocks extracting
 a block that uses `log_format`/`map` from the file that defines them.
 
+## Proxy only, then certbot over HTTP
+
+On **+ Add Site**, choose **“Not yet — HTTP-only proxy”** under *certificate*. The console writes a
+port-80 proxy, reloads nginx and shows the exact command for the ACME **HTTP** challenge, both on
+the review page and on the new site page:
+
+```bash
+sudo certbot --nginx --redirect --cert-name <primary> -d <name> -d <alias>…
+```
+
+Run it as root on the dev host (if `certbot --nginx` is not available, install `python3-certbot-nginx` first). The certbot nginx plugin needs port 80 reachable and DNS for the
+names pointing at that host; it adds TLS to the managed vhost and reloads nginx itself. Refresh the
+site page afterwards — the certificate and its coverage appear there.
+
+This is separate from the default **ACME DNS** flow, which uses the console's Register button and a
+CNAME record. Use HTTP only if this host terminates the challenge itself.
+
 ## Reverse proxy (optional)
 
 Copy `deploy/vhost-snippet.conf`, change `server_name` and the certificate paths, point

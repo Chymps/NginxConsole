@@ -33,6 +33,17 @@
 </section>
 {% endif %}
 
+{% if cert_command %}
+<section class="panel">
+  <h2>No certificate will be issued</h2>
+  <p>This writes an HTTP-only proxy on port 80 and reloads nginx. Once DNS for these names points
+    at this host, get a Let's Encrypt certificate with certbot's HTTP challenge:</p>
+  <pre class="cmd">{{ cert_command }}</pre>
+  <p class="muted small">Run it as root on this host, then refresh the site page. Certbot's nginx
+    plugin adds TLS to this vhost and reloads nginx itself.</p>
+</section>
+{% endif %}
+
 {% for host in hosts %}
 <section class="card hostcard">
   <div class="hostcard-head">
@@ -53,6 +64,7 @@
   {% if change.block %}<input type="hidden" name="block" value="{{ change.block }}">{% endif %}
   {% if change.archive %}<input type="hidden" name="archive" value="{{ change.archive }}">{% endif %}
   {% if change.keep_cert %}<input type="hidden" name="keep_cert" value="1">{% endif %}
+  {% if change.no_cert %}<input type="hidden" name="no_cert" value="1">{% endif %}
   {% if hosts|length > 1 %}
   <fieldset>
     <legend>on</legend>

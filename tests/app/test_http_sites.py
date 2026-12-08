@@ -80,3 +80,16 @@ async def test_restore_refuses_an_unsafe_archive_without_queueing(monkeypatch):
     # that nothing was queued.
     assert response.status_code in (404, 422)
     assert "INSERT INTO jobs" not in pool.sql()
+
+
+async def test_a_proxy_only_review_shows_the_certbot_command(monkeypatch):
+    app, _pool = make_app(monkeypatch)
+    async with client(app) as http:
+        response = await http.post(
+            "/sites/new", headers={"Origin": BASE},
+            data={"names": "plain.planckly.com", "upstream_host": "localhost",
+                  "port": "8080", "max_body": "64m", "no_cert": "1"})
+    assert response.status_code == 200, response.text
+    assert "No certificate will be issued" in response.text
+    assert "sudo certbot --nginx --redirect --cert-name plain.planckly.com" in response.text
+    assert "Add the DNS record" not in response.text

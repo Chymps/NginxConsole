@@ -102,6 +102,34 @@ server {
 """
 
 
+VHOST_HTTP_TEMPLATE = """\
+server {
+    listen 80;
+    listen [::]:80;
+    server_name __NAMES__;
+
+    server_tokens off;
+    client_max_body_size __BODY__;
+
+    location / {
+        proxy_pass http://__UPHOST__:__PORT__;
+        proxy_http_version 1.1;
+
+        proxy_set_header Host              $host;
+        proxy_set_header X-Real-IP         $remote_addr;
+        proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+
+        proxy_set_header Upgrade    $http_upgrade;
+        proxy_set_header Connection "Upgrade";
+
+        proxy_read_timeout 3600s;
+        proxy_send_timeout 3600s;
+    }
+}
+"""
+
+
 class Fail(Exception):
     """Aborts the current action with an exit code and a machine-readable error.
 
@@ -829,11 +857,13 @@ def _body_template() -> str:
 
 
 def render_block(*, names: list[str], upstream_host: str, upstream_port: int, max_body: str,
-                 cert: str, key: str, cert_name: str) -> str:
+                 cert: str, key: str, cert_name: str, tls: bool = True) -> str:
     """One server block with the header lines that describe it.
 
     A file may hold several of these. Each block owns one certificate lineage, named
-    after the block's primary name, covering every name in that block.
+    after the block's primary name, covering every name in that block. `tls=False` is the
+    HTTP-only variant: the console then prints the certbot command instead of issuing a
+    certificate itself (ACME HTTP challenge, run by the operator).
     """
     header = (
         "# block: %s\n" % names[0]
@@ -842,7 +872,8 @@ def render_block(*, names: list[str], upstream_host: str, upstream_port: int, ma
         + "# max-body: %s\n" % max_body
         + "# cert-name: %s\n" % cert_name
     )
-    body = (_body_template()
+    template = _body_template() if tls else VHOST_HTTP_TEMPLATE
+    body = (template
             .replace("__NAMES__", " ".join(names))
             .replace("__UPHOST__", upstream_host)
             .replace("__PORT__", str(upstream_port))
@@ -1640,9 +1671,9 @@ def _upstream_ok(reach: dict[tuple[str, int], bool], host: str, port: int) -> bo
     return reach[key]
 
 
-def _block_args(names, host, port, body, cert, key, cert_name) -> dict:
+def _block_args(names, host, port, body, cert, key, cert_name, tls=True) -> dict:
     return {"names": names, "upstream_host": host, "upstream_port": port, "max_body": body,
-            "cert": cert, "key": key, "cert_name": cert_name}
+            "cert": cert, "key": key, "cert_name": cert_name, "tls": tls}
 
 
 def action_add(ctx: Context, args: argparse.Namespace, log: Log) -> dict:
@@ -1666,7 +1697,9 @@ def action_add(ctx: Context, args: argparse.Namespace, log: Log) -> dict:
         if holder:
             raise Fail(EXIT_CONFLICT, "name_in_use",
                        "%s already appears in %s" % (name, holder))
-    check_map(ctx)
+    no_cert = bool(getattr(args, "no_cert", False))
+    if not no_cert:
+        check_map(ctx)
 
     result: dict = {
         "schema": SCHEMA, "ok": True, "error": None,
@@ -1680,7 +1713,16 @@ def action_add(ctx: Context, args: argparse.Namespace, log: Log) -> dict:
     }
 
     covering = find_covering_cert(ctx, names)
-    if covering:
+    if no_cert:
+        # Proxy only: the file is HTTP on port 80 until the operator obtains a certificate with
+        # certbot's HTTP challenge (the console shows the exact command). No lineage, no map
+        # needed — the template uses the literal `Connection "Upgrade"`.
+        result["cert"] = {"mode": "none", "cert_name": primary, "foreign": False}
+        cert, key = "", ""
+        result["warnings"].append(
+            "no certificate yet: run certbot with the HTTP challenge for %s, then nginx -t"
+            % ", ".join(names))
+    elif covering:
         result["cert"] = {"mode": "reuse", "cert_name": covering, "foreign": covering != primary}
         cert, key = ctx.live_paths(covering)
         log("reusing the certificate %s for %s" % (covering, ", ".join(names)))
@@ -1694,10 +1736,10 @@ def action_add(ctx: Context, args: argparse.Namespace, log: Log) -> dict:
         cert, key = ctx.live_paths(primary)
 
     content = render_file(site=primary, blocks=[_block_args(
-        names, host, port, body, cert, key, result["cert"]["cert_name"])])
+        names, host, port, body, cert, key, result["cert"]["cert_name"], tls=not no_cert)])
     result["vhost"]["diff"] = content
 
-    if result["cert"]["mode"] in ("issue", "expand"):
+    if not no_cert and result["cert"]["mode"] in ("issue", "expand"):
         # The dry run is the check. DESIGN §5.5 puts prerequisites before the dry-run return, and
         # the console chains the real run straight after a passing dry run — so a missing record
         # has to fail here, or the chain would start a run it already knows will fail.
@@ -1715,6 +1757,9 @@ def action_add(ctx: Context, args: argparse.Namespace, log: Log) -> dict:
 
     apply_file(ctx, result, path=ctx.site_path(primary), content=content, previous=None)
     log("wrote %s" % ctx.site_path(primary))
+    if no_cert:
+        # HTTPS does not exist yet; probing it would only add a misleading 000.
+        return result
     result["probes"] = [probe(ctx, name) for name in names]
     for item in result["probes"]:
         if item["status"] == "000":
@@ -3132,6 +3177,11 @@ def action_inventory(ctx: Context) -> dict:
     return payload
 
 
+def _is_block_card(block: dict) -> bool:
+    """A block worth a console card: TLS, or an HTTP-only proxy that has an upstream."""
+    return bool(block.get("has_cert")) or bool(block.get("upstream_port"))
+
+
 def _site_payload(site: Site, ctx: Context,
                   sans_cache: dict[str, list[str]] | None = None,
                   reach: dict[tuple[str, int], bool] | None = None) -> dict:
@@ -3181,10 +3231,9 @@ def _site_payload(site: Site, ctx: Context,
              "reachable": _upstream_ok(reach if reach is not None else {},
                                        block["upstream_host"],
                                        int(block["upstream_port"] or 0))}
-            # A block with no ssl_certificate is certbot's port-80 redirect (or another HTTP-only
-            # block): it is not a card. Extraction moves its redirect with the block, and showing
-            # one here made the old file look as if it still had the site (VERIFY A7 demo).
-            for block in logical_blocks(site) if block.get("has_cert")],
+            # A port-80 redirect is half of a block, not a card; but an HTTP-only *proxy* (a
+            # proxy-only site made with --no-cert) is a real block with an upstream, so it stays.
+            for block in logical_blocks(site) if _is_block_card(block)],
         "servers": [],
     }
     if site.managed:
@@ -3216,7 +3265,7 @@ def _site_payload(site: Site, ctx: Context,
                                                                    sans_cache), name)],
                  "routes": (site.servers[block["index"]]["location_list"]
                             if block["index"] < len(site.servers) else [])}
-                for block in meta if block.get("has_cert")
+                for block in meta if _is_block_card(block)
             ],
         }
         payload["managed_info"] = info
@@ -3308,6 +3357,8 @@ def build_parser() -> argparse.ArgumentParser:
                      help="additional name for the same site (repeatable)")
     add.add_argument("--host", default="127.0.0.1")
     add.add_argument("--max-body", default="64m")
+    add.add_argument("--no-cert", action="store_true",
+                     help="write the HTTP-only proxy; obtain the certificate later with certbot")
     add.add_argument("--dry-run", action="store_true")
     add.add_argument("--json", action="store_true")
 

@@ -225,7 +225,7 @@ The helper is the privileged seam, so it is the most carefully specified part.
 
 | Command | Notes |
 |---|---|
-| `add NAME PORT [--alias NAME]... [--host ADDR] [--max-body SIZE] [--dry-run] [--json]` | `NAME` is the primary. `--alias` repeatable. Backwards compatible with `add DOMAIN PORT`. |
+| `add NAME PORT [--alias NAME]... [--host ADDR] [--max-body SIZE] [--no-cert] [--dry-run] [--json]` | `NAME` is the primary. `--alias` repeatable. Backwards compatible with `add DOMAIN PORT`. `--no-cert` writes an HTTP-only proxy (port 80) and issues nothing: the console shows the `certbot --nginx` HTTP-challenge command to run afterwards. |
 | `add-block SITE NAME PORT [--alias NAME]... [--host ADDR] [--max-body SIZE] [--dry-run] [--json]` | Another server block **inside an existing managed file**, with its own certificate lineage. Existing blocks keep their exact text. |
 | `add-names SITE [--block BLOCK] NAME [NAME]... [--dry-run] [--json]` | Adds names to one block and expands **that block's** certificate. `--block` is required once a file holds more than one block. |
 | `remove-names SITE [--block BLOCK] NAME [NAME]... [--dry-run] [--json]` | The reverse: rewrites that block's `server_name` and its port-80 redirect, and leaves the certificate alone (its SANs may keep the names). Refuses the block's primary name and the last remaining name. |

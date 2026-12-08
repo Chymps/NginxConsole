@@ -275,3 +275,12 @@ def test_remove_names_round_trips_through_the_argv():
     assert argv[1:4] == ["remove-names", "app.planckly.com", "www.app.planckly.com"]
     assert argv[argv.index("--block") + 1] == "app.planckly.com"
     assert ChangeRequest.from_args(change.as_args()) == change
+
+
+def test_no_cert_request_round_trip_and_argv():
+    original = build_add(["plain.planckly.com"], "localhost", "8080", "64m", config(),
+                         no_cert=True)
+    rebuilt = ChangeRequest.from_args(original.as_args())
+    assert rebuilt == original and rebuilt.no_cert is True
+    argv = helper_argv(rebuilt, "/h", dry_run=False)
+    assert "--no-cert" in argv

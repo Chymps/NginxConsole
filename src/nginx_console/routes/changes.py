@@ -62,6 +62,9 @@ def _selected_hosts(form, config: Config) -> list[str]:
 
 def _summary(change: ChangeRequest) -> str:
     if change.action == "add":
+        if change.no_cert:
+            return "Create %s (%s) → %s:%s, proxy only on port 80 (no certificate yet)" % (
+                change.names[0], ", ".join(change.names), change.upstream_host, change.port)
         return "Create %s (%s) → %s:%s, max body %s" % (
             change.names[0], ", ".join(change.names), change.upstream_host, change.port,
             change.max_body)
@@ -172,6 +175,14 @@ async def _plan_for(request: Request, change: ChangeRequest) -> dict | None:
             "names": {"after": names}}
 
 
+def _http_cert_command(change: ChangeRequest) -> str:
+    """The certbot command for the HTTP challenge, with every name on the site."""
+    cert_name = change.names[0] if change.names else ""
+    names = " ".join("-d %s" % name for name in change.names)
+    return ("sudo certbot --nginx --redirect --cert-name %s %s"
+            % (cert_name, names)).strip()
+
+
 async def _confirm(request: Request, config: Config, change: ChangeRequest, form,
                    *, cancel: str):
     """Show what will be written, and the steps that will run, before anything starts.
@@ -210,6 +221,8 @@ async def _confirm(request: Request, config: Config, change: ChangeRequest, form
         "hosts": hosts, "hosts_selected": hosts, "steps": steps,
         "stepped_up": principal.stepped_up if principal else False,
         "names": "\n".join(change.names),
+        "cert_command": _http_cert_command(change)
+        if change.action == "add" and change.no_cert else "",
     })
 
 
@@ -276,7 +289,8 @@ async def site_new_submit(request: Request):
     form = await request.form()
     try:
         change = build_add(form.get("names") or "", form.get("upstream_host") or "",
-                           form.get("port") or "", form.get("max_body") or "64m", config)
+                           form.get("port") or "", form.get("max_body") or "64m", config,
+                           no_cert=form.get("no_cert") == "1")
     except Invalid as bad:
         return _render(request, "site_new.html", {
             "upstreams": config.upstream_hosts, "hosts": config.hosts,

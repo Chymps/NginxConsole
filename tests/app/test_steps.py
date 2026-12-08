@@ -445,3 +445,14 @@ def test_the_review_plan_uses_the_blocks_own_lineage():
     assert by_key["prereqs"]["state"] == "pending"
     assert "dry run checks" in by_key["prereqs"]["summary"], \
         "the review must not claim a check it has not run"
+
+
+def test_a_proxy_only_add_has_no_dns_or_certificate_step():
+    request = build_add(["plain.planckly.com"], "localhost", "8080", "64m", config(),
+                        no_cert=True)
+    steps_list = steps.steps_for(
+        {"host": "api01", "kind": "preview", "status": "queued", "result": None,
+         "output": "", "id": "plan"}, request, config())
+    keys = [step["key"] for step in steps_list]
+    assert keys == ["vhost", "test", "reload"], keys
+    assert "prereqs" not in keys and "cert" not in keys

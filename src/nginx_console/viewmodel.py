@@ -85,6 +85,8 @@ class SiteView:
     flags: list[str] = field(default_factory=list)
     # Other files whose port-80 block still answers this (disabled) site's names.
     port80_elsewhere: list[str] = field(default_factory=list)
+    # A managed file with no TLS at all (created proxy-only; certbot is the next step).
+    http_only: bool = False
 
     @property
     def enabled(self) -> bool:
@@ -313,8 +315,8 @@ def build(snapshots: dict[str, dict], config: Config, cards: list[dict],
                 if info.get("blocks"):
                     by_name = {b["block"]: b for b in site.managed_blocks}
                     for block in info["blocks"]:
-                        if block.get("has_cert") is False:
-                            continue  # HTTP-only (certbot redirect): not a block card
+                        if block.get("has_cert") is False and not block.get("upstream_port"):
+                            continue  # a port-80 redirect, not a block card
                         known = by_name.get(block["block"])
                         if known is None:
                             block["seen_on"] = [host]
@@ -344,8 +346,8 @@ def build(snapshots: dict[str, dict], config: Config, cards: list[dict],
                 # into its own file" needs. `block_list` comes from the helper for every site; the
                 # managed path above is the richer one when the file has the header.
                 for item in row.get("block_list") or []:
-                    if item.get("has_cert") is False:
-                        continue  # HTTP-only (certbot redirect): not a block card
+                    if item.get("has_cert") is False and not item.get("upstream_port"):
+                        continue  # a port-80 redirect, not a block card
                     known = next((b for b in site.managed_blocks
                                   if b["block"] == item["block"]), None)
                     if known is None:
@@ -432,6 +434,8 @@ def build(snapshots: dict[str, dict], config: Config, cards: list[dict],
         _mark_shared_coverage(site, certs)
         _mark_blocks(site, certs, every_site)
         site.cert_labels = _cert_labels(site)
+        site.http_only = bool(site.managed_blocks) and not any(
+            block.get("has_cert") for block in site.managed_blocks)
 
     # Which block would the lift unblock: a block that uses one of its file's http-level directives
     # cannot move into a file of its own until that directive is loaded from somewhere else. The
@@ -703,7 +707,8 @@ def _mark_blocks(site: SiteView, certs: dict[str, list[dict]],
         # certificate lines of a block that has them. A shared lineage cannot be expanded, but a
         # block that keeps one can be given a lineage of its own (named after the block) — so the
         # button is offered unless the block's own lineage is the shared one (VERIFY A7).
-        block["can_issue"] = bool(cert) and (not block["shared_with"] or cert != block["block"])
+        block["can_issue"] = (bool(cert) and bool(block.get("has_cert"))
+                              and (not block["shared_with"] or cert != block["block"]))
         block["own_certificate"] = bool(cert) and bool(block["shared_with"]) \
             and cert != block["block"]
         exists = True

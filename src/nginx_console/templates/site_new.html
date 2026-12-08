@@ -17,6 +17,12 @@
       </label>
       <label>port <input name="port" value="{{ form.get('port','') }}" placeholder="8080" required></label>
       <label>max body <input name="max_body" value="{{ form.get('max_body','64m') }}"></label>
+    <label>certificate
+      <select name="no_cert">
+        <option value="">Issue now with ACME DNS (needs the CNAME record)</option>
+        <option value="1" {% if form.get('no_cert') == '1' %}selected{% endif %}>Not yet — HTTP-only proxy; I will run certbot</option>
+      </select>
+    </label>
     </div>
     <fieldset>
       <legend>apply on</legend>

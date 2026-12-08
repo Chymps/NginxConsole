@@ -31,6 +31,18 @@
   {% endif %}
 </div>
 
+{% if site.http_only %}
+<section class="panel">
+  <h2>No certificate yet — HTTP only</h2>
+  <p>This file proxies on port 80. Once DNS for
+    <span class="mono">{{ site.names|join(', ') }}</span> points at this host, get a Let's Encrypt
+    certificate with certbot's HTTP challenge:</p>
+  <pre class="cmd">sudo certbot --nginx --redirect --cert-name {{ site.cert_name or site.names[0] }}{% for name in site.names %} -d {{ name }}{% endfor %}</pre>
+  <p class="muted small">Run it as root on this host, then refresh this page. Certbot's nginx
+    plugin adds TLS to this vhost and reloads nginx itself. Refresh after a minute or two; the console's inventory runs every 5 minutes, and restarting nginx-console refreshes it immediately.</p>
+</section>
+{% endif %}
+
 {% set drift = site.drift_hosts %}
 {% if drift %}
 <div class="banner" id="host-drift">
@@ -170,7 +182,10 @@
 
     <section class="blockpart">
       <h3>SSL certificate</h3>
-      {% if not block.cert_name %}
+      {% if site.http_only %}
+      <p class="muted small">No TLS yet — run the certbot command at the top of this page, then
+        refresh. The console does not issue over HTTP; that command is the HTTP challenge.</p>
+      {% elif not block.cert_name %}
         <p class="bad small">no certificate on this block</p>
         {% if site.managed and not site.disabled and block.can_issue %}
         <p><a class="button primary" href="/sites/{{ site.key }}?issue={{ block.block|urlencode }}"
