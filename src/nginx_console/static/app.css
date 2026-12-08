@@ -190,6 +190,15 @@ button.ghost, .button.ghost { background: transparent; }
 button.link .ico, .button .ico, .help .ico { opacity: .9; }
 button.link { background: none; border: 0; padding: 0; color: var(--muted); cursor: pointer; font: inherit; }
 button.link:hover { color: var(--ink); }
+
+/* User admin actions that need a TOTP code: a quiet red tint while the change window is closed. */
+.user-actions { display: flex; flex-wrap: wrap; gap: 10px 18px; align-items: center; }
+.user-actions form.inline { display: inline-flex; align-items: center; gap: 6px; }
+button.link.needs-totp { color: #e29a9a; }
+button.link.needs-totp:hover { color: #ffb7b7; }
+.button.needs-totp { border-color: #6d3438; }
+.button.primary.needs-totp { background: #3a2426; color: #f3cccc; border-color: #6d3438; }
+.button.primary.needs-totp:hover { background: #482a2d; }
 .help {
   display: inline-flex; align-items: center; gap: 5px;
   color: var(--muted); font-size: 12px; cursor: pointer;

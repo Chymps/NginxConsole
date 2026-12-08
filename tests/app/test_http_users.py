@@ -94,17 +94,24 @@ async def test_register_works_from_a_console_outside_the_change(monkeypatch):
 
 
 async def test_user_forms_offer_a_totp_field_when_the_window_is_closed(monkeypatch):
-    """The invite/role/disable/reset forms require step-up; they had nowhere to type the code."""
+    """The invite/role/disable/reset forms require step-up; a popup now collects the code."""
     app, pool = make_app(monkeypatch, stepped_up=False)
     pool.rows = [(uuid.uuid4(), "bob", "operator", False, None, None, None, False)]
     async with client(app) as http:
         page = await http.get("/users")
     assert page.status_code == 200
-    assert page.text.count('name="totp"') == 4, "role, disable, reset and invite"
-    assert "User changes need a TOTP code" in page.text
+    assert page.text.count('name="totp"') == 1, "one field, inside the shared dialog"
+    assert page.text.count('data-totp="1"') == 4, "role, disable, reset and invite"
+    assert page.text.count("needs-totp") >= 4, "the actions carry the red tint"
+    assert 'id="totp-dialog"' in page.text
+    assert "/static/js/users-totp.js" in page.text
+    assert "20-minute change window is closed" in page.text
 
     app, pool = make_app(monkeypatch, stepped_up=True)
     pool.rows = [(uuid.uuid4(), "bob", "operator", False, None, None, None, False)]
     async with client(app) as http:
         page = await http.get("/users")
     assert 'name="totp"' not in page.text, "inside the window, no code is asked"
+    assert 'data-totp="1"' not in page.text
+    assert 'id="totp-dialog"' not in page.text
+    assert "needs-totp" not in page.text

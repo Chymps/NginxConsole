@@ -1442,3 +1442,13 @@ input. After the 20-minute window closed, every action returned 403 with nowhere
 including the first invite right after a password-only login. The page now gets `stepped_up` and
 shows a code field on each form when the window is closed (and a hint saying why). Inside the
 window no field is rendered.
+
+## User actions use one TOTP popup, with a locked look while the window is closed (2026-12-08)
+
+The inline code fields (one per row action) were ugly and repeated. The Users page now renders the
+code field once, in a native `<dialog>`. When the 20-minute window is closed every action that needs
+step-up gets a quiet red tint and a "needs TOTP" tooltip; clicking it opens the popup with the action
+name, copies that form's fields (role, username) into the dialog and posts to the same URL with the
+code. Inside the window the buttons are normal and submit directly; no popup, no extra field.
+`users-totp.js` is loaded only in the closed-window state; the dialog uses the existing
+dialogs.js close/backdrop behaviour and otp.js formatting.
