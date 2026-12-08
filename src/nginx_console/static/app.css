@@ -191,14 +191,24 @@ button.link .ico, .button .ico, .help .ico { opacity: .9; }
 button.link { background: none; border: 0; padding: 0; color: var(--muted); cursor: pointer; font: inherit; }
 button.link:hover { color: var(--ink); }
 
-/* User admin actions that need a TOTP code: a quiet red tint while the change window is closed. */
-.user-actions { display: flex; flex-wrap: wrap; gap: 10px 18px; align-items: center; }
-.user-actions form.inline { display: inline-flex; align-items: center; gap: 6px; }
-button.link.needs-totp { color: #e29a9a; }
-button.link.needs-totp:hover { color: #ffb7b7; }
-.button.needs-totp { border-color: #6d3438; }
-.button.primary.needs-totp { background: #3a2426; color: #f3cccc; border-color: #6d3438; }
-.button.primary.needs-totp:hover { background: #482a2d; }
+/* User admin table: actions are buttons, aligned right; a quiet red tint while TOTP is needed. */
+.user-cell { text-align: right; white-space: nowrap; }
+.user-actions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; align-items: center; }
+.user-actions form.inline { display: inline-flex; align-items: center; gap: 8px; margin: 0; }
+.user-actions select { width: auto; margin: 0; padding: 6px 9px; font-size: 12px; }
+.user-actions .button { padding: 6px 10px; font-size: 12px; }
+.user-actions .button.needs-totp { background: #1c1415; color: #e6b3b3; border-color: #5c2f33; }
+.user-actions .button.needs-totp:hover { background: #25191b; border-color: #7a3d42; }
+.button.primary.needs-totp { background: #2c1d1f; color: #f1c9c9; border-color: #5c2f33; }
+.button.primary.needs-totp:hover { background: #382326; border-color: #7a3d42; }
+.invite-form { display: grid; grid-template-columns: minmax(220px, 1fr) minmax(150px, 190px) auto;
+               gap: 12px; align-items: end; }
+.invite-form label { margin: 0; }
+@media (max-width: 780px) {
+  .invite-form { grid-template-columns: 1fr; }
+  .user-cell { text-align: left; white-space: normal; }
+  .user-actions { justify-content: flex-start; }
+}
 .help {
   display: inline-flex; align-items: center; gap: 5px;
   color: var(--muted); font-size: 12px; cursor: pointer;

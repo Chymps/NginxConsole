@@ -1452,3 +1452,10 @@ name, copies that form's fields (role, username) into the dialog and posts to th
 code. Inside the window the buttons are normal and submit directly; no popup, no extra field.
 `users-totp.js` is loaded only in the closed-window state; the dialog uses the existing
 dialogs.js close/backdrop behaviour and otp.js formatting.
+
+## Users page polish: action buttons, aligned invite form (2026-12-08)
+
+The row actions are real buttons now (ghost buttons with icons), right-aligned in an actions cell,
+with a consistent 8px gap; the role select is compact and sits beside its Set Role button. The invite
+card is a three-column grid (username / role / Create Invite, aligned on the baseline) that stacks on
+narrow screens. The TOTP tint is applied to the button itself, not to link text.

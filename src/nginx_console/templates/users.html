@@ -21,7 +21,7 @@
     <td>{{ 'enrolled' if row.enrolled else ('invited' if row.invited else '—') }}</td>
     <td>{{ row.last_login_at|display(tz_mode) or '—' }}</td>
     <td>{% if row.disabled %}<span class="pill bad">disabled</span>{% else %}<span class="pill ok">active</span>{% endif %}</td>
-    <td>
+    <td class="user-cell">
       <div class="user-actions">
         <form method="post" action="/users/{{ row.id }}/role" class="inline"
               {% if not stepped_up %}data-totp="1" data-totp-label="Change this user's role"{% endif %}>
@@ -29,17 +29,17 @@
             <option value="operator"{{ ' selected' if row.role == 'operator' else '' }}>operator</option>
             <option value="admin"{{ ' selected' if row.role == 'admin' else '' }}>admin</option>
           </select>
-          <button class="link{{ ' needs-totp' if not stepped_up else '' }}"
+          <button class="button ghost{{ ' needs-totp' if not stepped_up else '' }}"
                   {% if not stepped_up %}title="Needs a TOTP code — the change window is closed"{% endif %}>{{ ico('user') }}Set Role</button>
         </form>
         <form method="post" action="/users/{{ row.id }}/{{ 'enable' if row.disabled else 'disable' }}" class="inline"
               {% if not stepped_up %}data-totp="1" data-totp-label="{{ 'Enable' if row.disabled else 'Disable' }} this user"{% endif %}>
-          <button class="link{{ ' needs-totp' if not stepped_up else '' }}"
+          <button class="button ghost{{ ' needs-totp' if not stepped_up else '' }}"
                   {% if not stepped_up %}title="Needs a TOTP code — the change window is closed"{% endif %}>{{ ico('check' if row.disabled else 'x') }}{{ 'Enable' if row.disabled else 'Disable' }}</button>
         </form>
         <form method="post" action="/users/{{ row.id }}/reset" class="inline"
               {% if not stepped_up %}data-totp="1" data-totp-label="Reset this user's access"{% endif %}>
-          <button class="link{{ ' needs-totp' if not stepped_up else '' }}"
+          <button class="button ghost{{ ' needs-totp' if not stepped_up else '' }}"
                   {% if not stepped_up %}title="Needs a TOTP code — the change window is closed"{% endif %}>{{ ico('refresh') }}Reset Access</button>
         </form>
       </div>
@@ -49,7 +49,7 @@
 </table>
 <section class="card">
   <h2>Invite someone</h2>
-  <form method="post" action="/users/invite" class="row"
+  <form method="post" action="/users/invite" class="invite-form"
         {% if not stepped_up %}data-totp="1" data-totp-label="Create an invite"{% endif %}>
     <label>username <input name="username" required></label>
     <label>role <select name="role"><option>operator</option><option>admin</option></select></label>
