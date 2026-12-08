@@ -81,7 +81,7 @@ async def site_add_names(request: Request, site: str):
 
 @router.get("/users", response_class=HTMLResponse)
 async def users(request: Request):
-    auth.require_admin(request)
+    principal = auth.require_admin(request)
     pool = request.app.state.pool
     async with pool.connection() as conn:
         async with conn.cursor() as cur:
@@ -100,6 +100,7 @@ async def users(request: Request):
         "invite_link": ("%s/invite/%s" % (request.app.state.config.base_url, invite_token)
                         if invite_token else ""),
         "message": request.query_params.get("message"),
+        "stepped_up": principal.stepped_up,
     })
     if invite_token:
         response.delete_cookie(INVITE_COOKIE, path="/")

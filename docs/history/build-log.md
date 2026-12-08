@@ -1434,3 +1434,11 @@ console-managed vhost for the console is a bootstrap loop: a broken change to it
 with the only tool you would use to fix it. README-dev now documents the supported route: a
 hand-written vhost proxying 127.0.0.1:9100 (with SSE buffering off), certbot `--nginx`, then
 `base_url` set to the public HTTPS URL and a restart.
+
+## User admin forms ask for the TOTP code again (2026-12-08)
+
+The Users page's role/disable/reset/invite forms all call `require_stepup`, but none had a code
+input. After the 20-minute window closed, every action returned 403 with nowhere to type a code —
+including the first invite right after a password-only login. The page now gets `stepped_up` and
+shows a code field on each form when the window is closed (and a hint saying why). Inside the
+window no field is rendered.

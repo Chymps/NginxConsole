@@ -91,3 +91,20 @@ async def test_register_works_from_a_console_outside_the_change(monkeypatch):
                 and "does not include" in response.text), \
         "a host outside the change must not be refused"
     assert response.status_code in (303, 409, 502), response.status_code
+
+
+async def test_user_forms_offer_a_totp_field_when_the_window_is_closed(monkeypatch):
+    """The invite/role/disable/reset forms require step-up; they had nowhere to type the code."""
+    app, pool = make_app(monkeypatch, stepped_up=False)
+    pool.rows = [(uuid.uuid4(), "bob", "operator", False, None, None, None, False)]
+    async with client(app) as http:
+        page = await http.get("/users")
+    assert page.status_code == 200
+    assert page.text.count('name="totp"') == 4, "role, disable, reset and invite"
+    assert "User changes need a TOTP code" in page.text
+
+    app, pool = make_app(monkeypatch, stepped_up=True)
+    pool.rows = [(uuid.uuid4(), "bob", "operator", False, None, None, None, False)]
+    async with client(app) as http:
+        page = await http.get("/users")
+    assert 'name="totp"' not in page.text, "inside the window, no code is asked"
