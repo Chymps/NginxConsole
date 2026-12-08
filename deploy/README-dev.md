@@ -125,6 +125,41 @@ Add a site with **+ Add Site**: names must end in the suffix you gave the instal
 host is `localhost` (or the host IP the installer added), and the review page shows the planned
 vhost and every step before anything runs.
 
+## If adding a site says "no $connection_upgrade map"
+
+The generated vhost contains `proxy_set_header Connection $connection_upgrade;`, so nginx needs a
+`map` at http level. The installer adds one in
+`/etc/nginx/conf.d/nginx-console-upgrade.conf` when none exists. On a host where it was installed
+before that change, add it once:
+
+```bash
+sudo tee /etc/nginx/conf.d/nginx-console-upgrade.conf >/dev/null <<'EOF'
+map $http_upgrade $connection_upgrade {
+    default upgrade;
+    ''      close;
+}
+EOF
+sudo nginx -t && sudo systemctl reload nginx
+```
+
+Then press **Done** on the failed run page (it re-checks) or start the change again.
+
+## Where is "Lift"?
+
+It appears only on the page of a file that **defines** http-level directives (`log_format`, `map`,
+`geo`, `upstream`) that its blocks use: **site page → Advanced — shared directives (conf.d) →
+Lift Them To conf.d**. The console only lists files in `/etc/nginx/sites-available` (enabled or
+not); a vhost that exists only in `conf.d` or only as a symlink in `sites-enabled` is not a site
+page it can lift from. To find the file that defines a directive:
+
+```bash
+sudo nginx -T 2>/dev/null | grep -B3 'log_format chatserver'
+sudo grep -Rl 'log_format chatserver' /etc/nginx/sites-available
+```
+
+Lifting is not needed to **add a new site** — only the map above is. It is what unblocks extracting
+a block that uses `log_format`/`map` from the file that defines them.
+
 ## Reverse proxy (optional)
 
 Copy `deploy/vhost-snippet.conf`, change `server_name` and the certificate paths, point

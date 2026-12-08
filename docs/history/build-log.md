@@ -1392,3 +1392,14 @@ registration and a resolving CNAME", a check it had not run.
 - Verified in a throwaway Ubuntu 22.04 container: installer with `--db-url` migrated and minted the
   first invite; `--no-db` run showed 503, `/setup` 200, POST connected and minted the invite, the
   token was spent, and `/login` was 200 without a restart. Suite 453 passed, 1 skipped; ruff clean.
+
+## Dev installer: provision the map, and never erase a configured database (2026-12-08)
+
+- A fresh dev host with no `$connection_upgrade` map could not add a site: the generated vhost uses
+  it. `dev-install.sh` now adds `/etc/nginx/conf.d/nginx-console-upgrade.conf` when no map exists,
+  tests nginx and reloads it.
+- Re-running the installer with `--no-db` (or just Enter at the URL prompt) used to truncate
+  `/etc/nginx-console/database_url`, losing a database configured through `/setup`. An existing URL
+  is now kept; only `--db-url` replaces it (validated first). Migrations on a kept URL warn instead
+  of failing the install when the database is temporarily down.
+- README-dev has troubleshooting for the map error and for where "Lift" appears.

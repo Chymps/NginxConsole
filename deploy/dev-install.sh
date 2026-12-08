@@ -96,9 +96,60 @@ if [[ -f ${ETC}/config.json && ! -f ${ETC}/setup_allowed ]]; then
     die "${ETC}/config.json exists and this is not a dev install — use deploy/install.sh for it"
 fi
 
+# --- the map the generated vhost needs ---------------------------------------------------------
+# New sites are rendered with `Connection $connection_upgrade`; if this host has no map yet, every
+# add fails with "no $connection_upgrade map anywhere under /etc/nginx". Put one at http level.
+if ! python3 - <<'PY'
+import os
+import re
+import sys
+
+pattern = re.compile(r"map\s+\S+\s+\$connection_upgrade\s*\{")
+for root, _dirs, files in os.walk("/etc/nginx"):
+    for name in files:
+        path = os.path.join(root, name)
+        try:
+            with open(path, "r", encoding="utf-8", errors="replace") as handle:
+                # Comments do not define a map; strip them before looking.
+                text = "\n".join(line.split("#", 1)[0] for line in handle)
+        except OSError:
+            continue
+        if pattern.search(text):
+            sys.exit(0)
+sys.exit(1)
+PY
+then
+    say "adding the \$connection_upgrade map in /etc/nginx/conf.d (generated vhosts use it)"
+    install -d -o root -g root -m 0755 /etc/nginx/conf.d
+    cat > /etc/nginx/conf.d/nginx-console-upgrade.conf <<'EOF'
+# Added by nginx-console dev-install: the console's generated vhosts use this map.
+map $http_upgrade $connection_upgrade {
+    default upgrade;
+    ''      close;
+}
+EOF
+    chmod 0644 /etc/nginx/conf.d/nginx-console-upgrade.conf
+    if ! nginx -t >/dev/null 2>&1; then
+        rm -f /etc/nginx/conf.d/nginx-console-upgrade.conf
+        nginx -t || true
+        die "could not add the connection_upgrade map; is /etc/nginx/conf.d included in nginx.conf?"
+    fi
+    if command -v systemctl >/dev/null && systemctl is-active --quiet nginx; then
+        systemctl reload nginx
+    else
+        nginx -s reload 2>/dev/null || true
+    fi
+fi
+
 # --- database URL: prompt, flag, or --no-db ---------------------------------------------------
 if ((NO_DB)) && [[ -n ${DB_URL} ]]; then
     die "use either --db-url or --no-db, not both"
+fi
+DB_FROM_FILE=0
+if [[ -z ${DB_URL} && -s ${ETC}/database_url ]]; then
+    DB_URL=$(cat "${ETC}/database_url")
+    DB_FROM_FILE=1
+    say "keeping the configured database URL (pass --db-url to replace it)"
 fi
 if [[ -z ${DB_URL} ]] && ((NO_DB == 0)); then
     if [[ -t 0 ]]; then
@@ -117,6 +168,8 @@ if [[ -n ${DB_URL} ]]; then
 else
     say "no database URL given: the console will start in setup mode"
 fi
+HAVE_DB=0
+[[ -n ${DB_URL} ]] && HAVE_DB=1
 
 # --- domain suffixes --------------------------------------------------------------------------
 if ((${#SUFFIXES[@]} == 0)); then
@@ -234,8 +287,9 @@ if [[ ! -s ${ETC}/setup_token ]]; then
 fi
 SETUP_TOKEN=${SETUP_TOKEN:-$(cat "${ETC}/setup_token" 2>/dev/null || true)}
 
-# Validate the URL with the app's own driver before writing it anywhere.
-if [[ -n ${DB_URL} ]]; then
+# Validate a newly supplied URL with the app's own driver before writing it anywhere. A URL that
+# was already configured is kept as-is: a transient outage must not erase it during an upgrade.
+if [[ -n ${DB_URL} && ${DB_FROM_FILE} -eq 0 ]]; then
     PYTHONPATH="${PREFIX}/vendor" python3 - "${DB_URL}" <<'PY' || die "the database URL does not connect"
 import sys
 
@@ -248,7 +302,11 @@ except Exception as exc:  # noqa: BLE001
     print("dev-install: %s: %s" % (type(exc).__name__, exc), file=sys.stderr)
     sys.exit(1)
 PY
-    printf '%s\n' "${DB_URL}" > "${ETC}/database_url"
+fi
+if ((HAVE_DB)); then
+    if [[ ${DB_FROM_FILE} -eq 0 ]]; then
+        printf '%s\n' "${DB_URL}" > "${ETC}/database_url"
+    fi
 else
     : > "${ETC}/database_url"
 fi
@@ -266,9 +324,16 @@ fi
 # --- migrations, before the service is expected to sign anyone in ----------------------------
 ADMIN_CMD=(env NGINX_CONSOLE_CONFIG="${ETC}/config.json" /usr/local/sbin/nginx-console-admin)
 INVITE=""
-if [[ -n ${DB_URL} ]]; then
+DB_OK=0
+if ((HAVE_DB)); then
     say "applying database migrations"
-    "${ADMIN_CMD[@]}" migrate || die "migrations failed; the connection works but the role may lack rights"
+    if "${ADMIN_CMD[@]}" migrate; then
+        DB_OK=1
+    elif [[ ${DB_FROM_FILE} -eq 1 ]]; then
+        say "WARNING: could not migrate the configured database (is it up?); starting anyway"
+    else
+        die "migrations failed; the connection works but the role may lack rights"
+    fi
 fi
 
 # --- start it ---------------------------------------------------------------------------------
@@ -286,10 +351,10 @@ else
 fi
 
 CHECK_URL="${BASE_URL}"
-if [[ -z ${DB_URL} ]]; then
-    CHECK_URL="${BASE_URL}/setup?token=${SETUP_TOKEN}"
-else
+if ((HAVE_DB)); then
     CHECK_URL="${BASE_URL}/login"
+else
+    CHECK_URL="${BASE_URL}/setup?token=${SETUP_TOKEN}"
 fi
 READY=0
 for _ in $(seq 1 40); do
@@ -308,7 +373,7 @@ if ((READY == 0)); then
     fi
 fi
 
-if [[ -n ${DB_URL} ]]; then
+if ((HAVE_DB && DB_OK)); then
     if "${ADMIN_CMD[@]}" list 2>/dev/null | awk 'NR > 1 {print $1}' | grep -qx "${ADMIN}"; then
         say "user ${ADMIN} already exists; not resetting it"
     else
@@ -328,7 +393,7 @@ dev-install: done ($(cat "${PREFIX}/VERSION" 2>/dev/null || echo dev))
   service:   systemctl status nginx-console
 
 EOF
-if [[ -n ${DB_URL} ]]; then
+if ((HAVE_DB)); then
     if [[ -n ${INVITE} ]]; then
         echo "  first admin (one-time link, 24 h):"
         echo "      ${INVITE}"
