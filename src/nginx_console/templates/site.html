@@ -310,19 +310,29 @@
         serving the old config until that reload, and a failed test puts both files back.
       </p>
       <p class="muted small">
-        {% if block.cert_owned and block.cert_name == block.block %}
-        The certificate <span class="mono">{{ block.cert_name }}</span> is already named after the new
-        file, so it moves with the block.
-        {% else %}
+        {% if block.cert_name and block.cert_name == (block.names[0] if block.names else block.block)
+              and not block.shared_with %}
+        The certificate <span class="mono">{{ block.cert_name }}</span> is already the block's own
+        and named after the new file, so it moves with the block. <b>No new certificate is issued
+        and nothing needs to be registered.</b>
+        {% elif block.shared_with %}
         This block shares the certificate <span class="mono">{{ block.cert_name or '(none)' }}</span>
-        with another block, so the new file gets a certificate of its own (the name must be
-        registered with acme-dns and its CNAME must resolve, or the change stops at the DNS step).
-        The old certificate is left alone: it keeps listing these names, which is harmless, and the
-        site page shows that overlap.
+        with {{ block.shared_with|join(', ') }}, so by default the new file gets a certificate of
+        its own (the name must be registered with acme-dns and its CNAME must resolve, or the
+        change stops at the DNS step). The old certificate is left alone: it keeps listing these
+        names, which is harmless, and the site page shows that overlap.
+        {% else %}
+        The certificate <span class="mono">{{ block.cert_name or '(none)' }}</span> is not named
+        after the new file, so by default the new site gets a certificate named
+        <span class="mono">{{ block.names[0] if block.names else block.block }}</span> (the name
+        must be registered with acme-dns and its CNAME must resolve, or the change stops at the DNS
+        step). The current certificate is left alone.
         {% endif %}
       </p>
+      {% if block.shared_with or not (block.cert_name and block.cert_name == (block.names[0] if block.names else block.block)) %}
       <label class="check"><input type="checkbox" name="keep_cert" value="1">
-        Keep the shared certificate instead (no new certificate; the overlap is flagged)</label>
+        Keep the current certificate instead (no new certificate; the overlap is flagged)</label>
+      {% endif %}
     </div>
     <div class="dialog-foot">
       <button type="button" class="button ghost" data-close>{{ ico('x') }}Cancel</button>

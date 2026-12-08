@@ -1497,3 +1497,12 @@ itself, so only certbot's **manual** authenticator (the console's ACME DNS certi
   clean. `orphan` is no longer amber (it is informational; only expired/expiring/manual-hook are).
 - Tests: cron detection with an inactive timer, authenticator parsing, nginx vs manual flags, and
   the renewed panel text. 464 passed, 1 skipped; ruff clean.
+
+## Extract dialog: do not offer "keep the shared certificate" when nothing is shared (2026-12-08)
+
+Extracting a block whose certificate is already its own and named after the new file (fixtainer) is
+a **reuse**: the helper moves the lineage with the block and calls no certbot. The dialog still
+printed the shared-certificate paragraph and the "Keep the shared certificate instead" checkbox.
+It now says plainly that no new certificate is issued and hides the checkbox in that case; the
+checkbox remains only when the certificate is shared or named differently from the new file, where
+it actually matters.
