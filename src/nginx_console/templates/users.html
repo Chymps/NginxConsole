@@ -10,8 +10,9 @@
 <noscript><p class="hint">Enable JavaScript for the TOTP popup, or use
   <span class="mono">nginx-console-admin</span> on the host.</p></noscript>
 {% endif %}
-{% if invite_link %}<p class="ok mono">invite link: {{ invite_link }}<br>
-  <span class="muted small">shown once, and only for the next page load — copy it now.</span></p>{% endif %}
+{% if invite_link %}<p class="ok mono">invite link: {{ invite_link}}<br>
+  <span class="muted small">also available from the user's <b>Invite Link</b> button until it is
+    accepted.</span></p>{% endif %}
 <table>
   <tr><th>user</th><th>role</th><th>totp</th><th>last login</th><th>state</th><th></th></tr>
   {% for row in rows %}
@@ -23,6 +24,11 @@
     <td>{% if row.disabled %}<span class="pill bad">disabled</span>{% else %}<span class="pill ok">active</span>{% endif %}</td>
     <td class="user-cell">
       <div class="user-actions">
+        {% if row.invite_link %}
+        <button type="button" class="button ghost" data-dialog="invite-{{ row.id }}"
+                title="Show the invite link again; it works until the invite is accepted">
+          {{ ico('link') }}Invite Link</button>
+        {% endif %}
         <form method="post" action="/users/{{ row.id }}/role" class="inline"
               {% if not stepped_up %}data-totp="1" data-totp-label="Change this user's role"{% endif %}>
           <select name="role" title="Change this user's role; their sessions end.">
@@ -47,6 +53,32 @@
   </tr>
   {% endfor %}
 </table>
+
+{% for row in rows if row.invite_link %}
+<dialog id="invite-{{ row.id }}">
+  <div class="dialog-head">
+    <h2>Invite {{ row.username }}</h2>
+    <button type="button" class="dialog-x" data-close aria-label="close">×</button>
+  </div>
+  <div class="dialog-body">
+    <p class="muted small">
+      {% if row.invite_expired %}
+      <span class="bad">Expired</span> on {{ row.invite_expires_at|display(tz_mode) }} — use
+      <b>Reset Access</b> to issue a new link.
+      {% else %}
+      Works until the invite is accepted; expires {{ row.invite_expires_at|display(tz_mode) }}.
+      {% endif %}
+    </p>
+    <input class="mono" readonly value="{{ row.invite_link }}" aria-label="invite link"
+           onclick="this.select()">
+  </div>
+  <div class="dialog-foot">
+    <button type="button" class="button primary" data-copy="{{ row.invite_link }}"
+            title="Copy the invite link">Copy invite link</button>
+    <button type="button" class="button ghost" data-close>Close</button>
+  </div>
+</dialog>
+{% endfor %}
 <section class="card">
   <h2>Invite someone</h2>
   <form method="post" action="/users/invite" class="invite-form"
@@ -84,5 +116,6 @@
 {% endblock %}
 {% block scripts %}
 <script src="/static/js/otp.js"></script>
+<script src="/static/js/copy.js"></script>
 {% if not stepped_up %}<script src="/static/js/users-totp.js"></script>{% endif %}
 {% endblock %}

@@ -267,6 +267,7 @@ async def invite_confirm(request: Request, token: str):
                 """
                 UPDATE users SET totp_last_step = %s, totp_enrolled_at = now(),
                                  invite_hash = NULL, invite_expires_at = NULL,
+                                 invite_token_enc = NULL,
                                  failed_count = 0, locked_until = NULL
                  WHERE id = %s
                 """, (step, user_id))

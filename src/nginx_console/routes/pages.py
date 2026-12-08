@@ -87,17 +87,36 @@ async def users(request: Request):
         async with conn.cursor() as cur:
             await cur.execute("""
                 SELECT id, username, role, disabled, totp_enrolled_at, created_at,
-                       last_login_at, invite_hash IS NOT NULL AS invited
+                       last_login_at, invite_hash IS NOT NULL AS invited,
+                       invite_token_enc, invite_expires_at
                   FROM users ORDER BY username""")
             rows = await cur.fetchall()
-    # The invite link is carried in a short-lived cookie, never in the URL: it used to travel in
-    # `?invite=...`, which put a live token in nginx's access log, uvicorn's log and history.
+    # The invite link is carried in a short-lived cookie for the page right after creation, and the
+    # same token is stored sealed so the Users page can show/copy it again until it is accepted.
     invite_token = request.cookies.get(INVITE_COOKIE) or ""
+    config = request.app.state.config
+    import datetime as _dt
+    now = _dt.datetime.now(_dt.timezone.utc)
+    present = []
+    for r in rows:
+        token = ""
+        if r[8]:
+            try:
+                token = security.open_sealed(config.secret_key, r[8])
+            except Exception:  # noqa: BLE001 - a rotated key makes an old link unreadable
+                token = ""
+        present.append({
+            "id": str(r[0]), "username": r[1], "role": r[2], "disabled": r[3],
+            "enrolled": bool(r[4]), "created_at": r[5], "last_login_at": r[6],
+            "invited": r[7],
+            "invite_link": ("%s/invite/%s" % (config.base_url.rstrip("/"), token)
+                            if token else ""),
+            "invite_expires_at": r[9],
+            "invite_expired": bool(r[9] and r[9] < now),
+        })
     response = _render(request, "users.html", {
-        "rows": [{"id": str(r[0]), "username": r[1], "role": r[2], "disabled": r[3],
-                  "enrolled": bool(r[4]), "created_at": r[5], "last_login_at": r[6],
-                  "invited": r[7]} for r in rows],
-        "invite_link": ("%s/invite/%s" % (request.app.state.config.base_url, invite_token)
+        "rows": present,
+        "invite_link": ("%s/invite/%s" % (config.base_url.rstrip("/"), invite_token)
                         if invite_token else ""),
         "message": request.query_params.get("message"),
         "stepped_up": principal.stepped_up,
@@ -179,8 +198,11 @@ async def user_invite(request: Request):
             if await cur.fetchone():
                 raise HTTPException(status_code=409, detail="that username already exists")
             await cur.execute("""
-                INSERT INTO users (username, role, invite_hash, invite_expires_at)
-                VALUES (%s, %s, %s, %s)""", (username, role, digest, expires))
+                INSERT INTO users (username, role, invite_hash, invite_expires_at,
+                                   invite_token_enc)
+                VALUES (%s, %s, %s, %s, %s)""",
+                (username, role, digest, expires,
+                 security.seal(request.app.state.config.secret_key, token)))
             await conn.commit()
     await auth.audit(request, "invite.created", detail={"username": username, "role": role})
     return _invite_flash(RedirectResponse("/users", status_code=303), request, token)
@@ -287,10 +309,12 @@ async def user_reset(request: Request, user_id: str):
             await cur.execute("""
                 UPDATE users SET password_hash = NULL, totp_secret_enc = NULL,
                                  totp_enrolled_at = NULL, totp_last_step = 0,
-                                 invite_hash = %s, invite_expires_at = %s
+                                 invite_hash = %s, invite_expires_at = %s,
+                                 invite_token_enc = %s
                  WHERE id = %s""",
                 (security.invite_hash(token),
-                 _dt.datetime.now(_dt.timezone.utc) + _dt.timedelta(hours=24), user_id))
+                 _dt.datetime.now(_dt.timezone.utc) + _dt.timedelta(hours=24),
+                 security.seal(request.app.state.config.secret_key, token), user_id))
             await cur.execute("DELETE FROM sessions WHERE user_id = %s", (user_id,))
             await conn.commit()
     await auth.audit(request, "access.reset", detail={"username": row[1]})

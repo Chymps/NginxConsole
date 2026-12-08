@@ -57,6 +57,13 @@ async def test_an_invite_link_is_flashed_not_put_in_the_url(monkeypatch):
         cookie = response.headers["set-cookie"]
         assert "nc_invite=" in cookie
         token = cookie.split("nc_invite=")[1].split(";")[0]
+        insert = next(params for sql, params in pool.executed
+                      if sql.startswith("INSERT INTO users"))
+        assert "invite_token_enc" in pool.sql()
+        assert len(insert) == 5
+        assert insert[4] != token.encode(), "the stored token is sealed, not plaintext"
+        from nginx_console import security
+        assert security.open_sealed(config().secret_key, insert[4]) == token
         http.cookies.set("nc_invite", token)
         page = await http.get("/users")
     assert page.status_code == 200
@@ -96,7 +103,7 @@ async def test_register_works_from_a_console_outside_the_change(monkeypatch):
 async def test_user_forms_offer_a_totp_field_when_the_window_is_closed(monkeypatch):
     """The invite/role/disable/reset forms require step-up; a popup now collects the code."""
     app, pool = make_app(monkeypatch, stepped_up=False)
-    pool.rows = [(uuid.uuid4(), "bob", "operator", False, None, None, None, False)]
+    pool.rows = [(uuid.uuid4(), "bob", "operator", False, None, None, None, False, None, None)]
     async with client(app) as http:
         page = await http.get("/users")
     assert page.status_code == 200
@@ -108,10 +115,31 @@ async def test_user_forms_offer_a_totp_field_when_the_window_is_closed(monkeypat
     assert "20-minute change window is closed" in page.text
 
     app, pool = make_app(monkeypatch, stepped_up=True)
-    pool.rows = [(uuid.uuid4(), "bob", "operator", False, None, None, None, False)]
+    pool.rows = [(uuid.uuid4(), "bob", "operator", False, None, None, None, False, None, None)]
     async with client(app) as http:
         page = await http.get("/users")
     assert 'name="totp"' not in page.text, "inside the window, no code is asked"
     assert 'data-totp="1"' not in page.text
     assert 'id="totp-dialog"' not in page.text
     assert "needs-totp" not in page.text
+
+
+async def test_users_page_can_show_the_invite_link_again(monkeypatch):
+    """Until the invite is accepted, the same token is shown behind a per-user button."""
+    import datetime
+
+    from nginx_console import security
+
+    app, pool = make_app(monkeypatch, stepped_up=True)
+    expires = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=12)
+    sealed = security.seal(config().secret_key, "tok-again")
+    pool.rows = [(uuid.uuid4(), "newbie", "operator", False, None, None, None, True,
+                  sealed, expires)]
+    async with client(app) as http:
+        page = await http.get("/users")
+    assert page.status_code == 200
+    assert "Invite Link" in page.text
+    assert 'data-dialog="invite-' in page.text
+    assert "/invite/tok-again" in page.text
+    assert 'data-copy="' in page.text and "Copy invite link" in page.text
+    assert "Works until the invite is accepted" in page.text

@@ -84,16 +84,17 @@ async def _count_users(pool) -> int:
             return int(row[0])
 
 
-async def _first_admin(pool, host: str, username: str) -> str:
+async def _first_admin(pool, host: str, username: str, secret_key: str) -> str:
     """Mint one admin invite on an empty database; return the invite URL path."""
     token = security.random_invite()
     digest = security.invite_hash(token)
     async with pool.connection() as conn:
         async with conn.cursor() as cur:
             await cur.execute("""
-                INSERT INTO users (username, role, invite_hash, invite_expires_at)
-                VALUES (%s, 'admin', %s, now() + interval '24 hours')
-                """, (username, digest))
+                INSERT INTO users (username, role, invite_hash, invite_expires_at,
+                                   invite_token_enc)
+                VALUES (%s, 'admin', %s, now() + interval '24 hours', %s)
+                """, (username, digest, security.seal(secret_key, token)))
             await cur.execute(
                 "INSERT INTO audit (host, username, action, detail, ok) "
                 "VALUES (%s, %s, 'invite.created', %s, true)",
@@ -189,7 +190,8 @@ async def setup_save(request: Request):
     invite = ""
     try:
         if await _count_users(pool) == 0:
-            invite = await _first_admin(pool, request.app.state.config.host_id, username)
+            invite = await _first_admin(pool, request.app.state.config.host_id, username,
+                                        request.app.state.config.secret_key)
     except Exception as exc:  # noqa: BLE001 - the database is connected; say what failed
         return _render(request, mode=mode, token=token, status_code=500,
                        error="The database is connected, but creating the first admin failed: "

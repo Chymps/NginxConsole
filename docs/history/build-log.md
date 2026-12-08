@@ -1459,3 +1459,16 @@ The row actions are real buttons now (ghost buttons with icons), right-aligned i
 with a consistent 8px gap; the role select is compact and sits beside its Set Role button. The invite
 card is a three-column grid (username / role / Create Invite, aligned on the baseline) that stacks on
 narrow screens. The TOTP tint is applied to the button itself, not to link text.
+
+## Invite links are shown again until accepted (2026-12-08)
+
+A created invite used to be displayed once and then only stored as a hash, so the admin could not
+find it again after leaving the page. Migration 0003 adds `users.invite_token_enc`; the token is
+sealed with the app's Fernet key at creation/reset (web, CLI and first-run setup), cleared when the
+invite is confirmed, and decrypted for the Users page. Invited users get an **Invite Link** button
+next to their other actions; it opens a dialog with the link, its expiry, a **Copy invite link**
+button and the note that it works until accepted. The flash after creation remains, now saying the
+link is also available from the button.
+
+Old invites created before this migration have no stored token; Reset Access issues a new one.
+The 24-hour expiry is unchanged and shown in the dialog.

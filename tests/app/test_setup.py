@@ -48,7 +48,7 @@ def _fake_pool(monkeypatch):
     async def count(pool_):
         return 0
 
-    async def invite(pool_, host, username):
+    async def invite(pool_, host, username, secret_key):
         return "/invite/one-time"
 
     async def recover(app):

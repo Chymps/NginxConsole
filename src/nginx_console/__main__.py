@@ -51,6 +51,9 @@ def _connect():
 def cmd_invite(args) -> int:
     token = security.random_invite()
     digest = security.invite_hash(token)
+    from .config import load
+
+    sealed = security.seal(load(_config_path()).secret_key, token)
     with _connect() as conn, conn.cursor() as cur:
         cur.execute("SELECT id, disabled FROM users WHERE username = %s", (args.username,))
         row = cur.fetchone()
@@ -59,16 +62,18 @@ def cmd_invite(args) -> int:
                 UPDATE users SET password_hash = NULL, totp_secret_enc = NULL,
                                  totp_enrolled_at = NULL, totp_last_step = 0,
                                  invite_hash = %s, invite_expires_at = now() + interval '24 hours',
+                                 invite_token_enc = %s,
                                  disabled = false, failed_count = 0, locked_until = NULL
                  WHERE username = %s
-                """, (digest, args.username))
+                """, (digest, sealed, args.username))
             cur.execute("DELETE FROM sessions WHERE user_id = %s", (row[0],))
             action = "access.reset"
         else:
             cur.execute("""
-                INSERT INTO users (username, role, invite_hash, invite_expires_at)
-                VALUES (%s, %s, %s, now() + interval '24 hours')
-                """, (args.username, args.role, digest))
+                INSERT INTO users (username, role, invite_hash, invite_expires_at,
+                                   invite_token_enc)
+                VALUES (%s, %s, %s, now() + interval '24 hours', %s)
+                """, (args.username, args.role, digest, sealed))
             action = "invite.created"
         cur.execute(
             "INSERT INTO audit (host, username, action, detail, ok) VALUES (%s,%s,%s,%s,true)",
