@@ -40,6 +40,10 @@
   <pre class="cmd">sudo certbot --nginx --redirect --cert-name {{ site.cert_name or site.names[0] }}{% for name in site.names %} -d {{ name }}{% endfor %}</pre>
   <p class="muted small">Run it as root on this host, then refresh this page. Certbot's nginx
     plugin adds TLS to this vhost and reloads nginx itself. Refresh after a minute or two; the console's inventory runs every 5 minutes, and restarting nginx-console refreshes it immediately.</p>
+  <form method="post" action="/refresh" class="inline">
+    <input type="hidden" name="next" value="{{ request.url.path }}">
+    <button class="button ghost">{{ ico('play') }}Refresh inventory</button>
+  </form>
 </section>
 {% endif %}
 

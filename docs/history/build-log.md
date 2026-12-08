@@ -1418,3 +1418,11 @@ registration and a resolving CNAME", a check it had not run.
 - Tests: helper writes an HTTP-only file and skips certbot; request round-trip carries `no_cert`;
   the plan has only vhost/test/reload; the review shows the certbot command; inventory keeps the
   proxy block but not a redirect. 458 passed, 1 skipped; ruff clean.
+
+## Refresh inventory from the UI (2026-12-08)
+
+A certificate obtained outside the console (certbot `--nginx`) only appeared after the next
+snapshot, up to five minutes later, and there was no way to ask for one. There is now a **Refresh**
+button in the top bar (all pages) and in the HTTP-only banner. It sets the refresh flag for every
+configured host; each host's inventory loop picks it up within ~2 seconds. It is read-only, so it
+needs no TOTP step-up.

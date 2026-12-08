@@ -23,6 +23,23 @@ def _render(request: Request, name: str, context: dict, status_code: int = 200):
                                                        status_code=status_code)
 
 
+@router.post("/refresh")
+async def refresh_inventory(request: Request):
+    """Ask every host's console to re-run its inventory now (read-only; no step-up).
+
+    External changes — certbot's `--nginx`, a hand edit — are only visible after the next
+    snapshot. The flag is consumed by each host's inventory loop within ~2 seconds.
+    """
+    auth.require_user(request)
+    form = await request.form()
+    target = str(form.get("next") or "/")
+    if not target.startswith("/") or target.startswith("//"):
+        target = "/"
+    for host in request.app.state.config.hosts:
+        await inventory.request_refresh(request.app, host)
+    return RedirectResponse(target, status_code=303)
+
+
 @router.get("/certs", response_class=HTMLResponse)
 async def certs(request: Request):
     auth.require_user(request)

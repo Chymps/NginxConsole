@@ -66,6 +66,10 @@
       </form>
       <div class="who">
         <span class="pill" title="You are signed in as this user, with this role.">{{ principal.username }} · {{ principal.role }}</span>
+        <form method="post" action="/refresh" class="inline">
+          <input type="hidden" name="next" value="{{ request.url.path }}">
+          <button class="link" title="Re-run the inventory now — useful after certbot or a hand edit">Refresh</button>
+        </form>
         <a class="tz" href="/tz/{{ 'utc' if tz == 'local' else 'local' }}">{{ 'local' if tz == 'local' else 'UTC' }}</a>
         <form method="post" action="/logout" class="inline"><button class="link">{{ ico('log-out') }}Sign Out</button></form>
       </div>

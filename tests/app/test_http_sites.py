@@ -93,3 +93,18 @@ async def test_a_proxy_only_review_shows_the_certbot_command(monkeypatch):
     assert "No certificate will be issued" in response.text
     assert "sudo certbot --nginx --redirect --cert-name plain.planckly.com" in response.text
     assert "Add the DNS record" not in response.text
+
+
+async def test_refresh_requests_every_host_and_returns_to_the_page(monkeypatch):
+    app, pool = make_app(monkeypatch)
+    async with client(app) as http:
+        response = await http.post("/refresh", data={"next": "/sites/planckly"},
+                                   headers={"Origin": BASE})
+        assert response.status_code == 303
+        assert response.headers["location"] == "/sites/planckly"
+        # one UPDATE per configured host; each console consumes its own flag within ~2 s
+        assert pool.sql().count("refresh_requested = true") == 2
+
+        evil = await http.post("/refresh", data={"next": "//example.com/x"},
+                               headers={"Origin": BASE})
+        assert evil.headers["location"] == "/", "the next path must stay local"
