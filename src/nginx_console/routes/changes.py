@@ -126,7 +126,7 @@ async def _plan_for(request: Request, change: ChangeRequest) -> dict | None:
     lineage: adding loyalty.planckly.com to chat2 therefore reviewed as "expand the lineage
     loyalty.planckly.com". The inventory knows the block and its real lineage, so hand it over.
     """
-    if change.action not in ("add-names", "add-block", "issue-cert"):
+    if change.action not in ("add-names", "add-block", "issue-cert", "extract-block"):
         return None
     from .. import viewmodel
 
@@ -136,6 +136,26 @@ async def _plan_for(request: Request, change: ChangeRequest) -> dict | None:
     if site is not None and change.block:
         block = next((item for item in site.managed_blocks
                       if item["block"] == change.block), None)
+
+    if change.action == "extract-block":
+        if site is None or block is None:
+            return None
+        names = list(block.get("names") or []) or list(change.names)
+        primary = names[0] if names else block["block"]
+        cert_name = block.get("cert_name") or ""
+        keep = bool(getattr(change, "keep_cert", False))
+        # The helper reuses the lineage when the block owns it and it is already named after the
+        # new file; a shared or differently named lineage gets a new one. `shared_with` is the
+        # inventory's cross-file ownership signal.
+        if not keep and cert_name == primary and not block.get("shared_with"):
+            mode = "reuse"
+        elif keep:
+            mode = "keep"
+        else:
+            mode = "issue"
+        return {"cert": {"mode": mode,
+                         "cert_name": cert_name if mode in ("reuse", "keep") else primary},
+                "names": {"after": names}}
 
     if change.action == "add-names":
         if block is None:

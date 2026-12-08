@@ -346,12 +346,23 @@ def steps_for(row: dict, request: ChangeRequest, config: Config,
         return decorate(steps)
 
     if request.action == "extract-block":
-        # The DNS step only exists when the block is getting a certificate of its own: with
-        # `--keep-cert` nothing is issued, so there is nothing to check first.
-        mode = (result.get("cert") or {}).get("mode")
-        steps = [] if mode in ("keep", "reuse") else [_prereqs(context, result, request, plan)]
-        steps.append(_cert(context, config, result, request, plan))
-        steps.append(_extract(result, request))
+        # DNS and certificate steps exist only when the new file gets a lineage of its own. When
+        # the block already owns one (reuse) or keeps the shared one, both are no-ops and are shown
+        # crossed out rather than as a pending issuance plan.
+        cert = result.get("cert") or (plan or {}).get("cert") or {}
+        mode = cert.get("mode")
+        if mode in ("keep", "reuse"):
+            prereqs = _step("prereqs", kind="auto", state="skipped",
+                            summary="Not needed — the block's certificate moves with it. No DNS "
+                                    "record is required.")
+        else:
+            prereqs = _prereqs(context, result, request, plan)
+        cert_step = _cert(context, config, result, request, plan)
+        if mode in ("keep", "reuse"):
+            cert_step["state"] = "skipped"
+            cert_step["summary"] = ("The current certificate stays with the block; no "
+                                    "certificate is issued.")
+        steps = [prereqs, cert_step, _extract(result, request)]
         steps += _after(result, context)
         failed = FAILURE_STEP.get(code)
         if failed:
@@ -364,7 +375,8 @@ def steps_for(row: dict, request: ChangeRequest, config: Config,
                     step["state"] = "skipped"
         if running:
             for step in steps:
-                step["state"] = "pending"
+                if step["state"] != "skipped":
+                    step["state"] = "pending"
         return decorate(steps)
 
     if request.action == "register":

@@ -17,6 +17,7 @@ from nginx_console import steps, vhostrender  # noqa: E402
 from nginx_console.config import Config, Upstream  # noqa: E402
 from nginx_console.routes.changes import _run_state  # noqa: E402
 from nginx_console.validate import (  # noqa: E402
+    ChangeRequest,
     build_add,
     build_add_block,
     build_add_names,
@@ -456,3 +457,21 @@ def test_a_proxy_only_add_has_no_dns_or_certificate_step():
     keys = [step["key"] for step in steps_list]
     assert keys == ["vhost", "test", "reload"], keys
     assert "prereqs" not in keys and "cert" not in keys
+
+
+def test_extract_with_its_own_certificate_crosses_out_dns_and_cert():
+    """A reuse extraction has no DNS step and no issuance; both rows are skipped."""
+    request = ChangeRequest(action="extract-block", names=["fixtainer.api-dev.planckly.com"],
+                            site="homepc.ddns.net", block="fixtainer.api-dev.planckly.com")
+    plan = {"cert": {"mode": "reuse", "cert_name": "fixtainer.api-dev.planckly.com"},
+            "names": {"after": ["fixtainer.api-dev.planckly.com"]}}
+    steps_list = steps.steps_for(
+        {"host": "api-server", "kind": "preview", "status": "queued", "result": None,
+         "output": "", "id": "plan"}, request, config(), plan=plan)
+    by_key = {step["key"]: step for step in steps_list}
+    assert by_key["prereqs"]["state"] == "skipped"
+    assert by_key["cert"]["state"] == "skipped"
+    assert by_key["prereqs"]["mark"] == "skipped" and by_key["cert"]["mark"] == "skipped"
+    assert "No DNS" in by_key["prereqs"]["summary"]
+    assert "no certificate is issued" in by_key["cert"]["summary"]
+    assert by_key["extract"]["state"] == "pending"

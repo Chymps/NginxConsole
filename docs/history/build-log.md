@@ -1506,3 +1506,11 @@ printed the shared-certificate paragraph and the "Keep the shared certificate in
 It now says plainly that no new certificate is issued and hides the checkbox in that case; the
 checkbox remains only when the certificate is shared or named differently from the new file, where
 it actually matters.
+
+## Extract review: reuse means the DNS and certificate steps are skipped (2026-12-08)
+
+The extract dialog knew a block could reuse its lineage, but the confirm page had no plan for
+`extract-block`: it always drew "Add the DNS record" plus "Issue the lineage …". The plan now comes
+from the inventory (own lineage named after the new file, or keep/issue), and the timeline renders
+those two steps as skipped when the certificate simply moves with the block. The same applies on
+the run page once the result is in.
