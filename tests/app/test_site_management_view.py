@@ -158,14 +158,24 @@ def test_recent_errors_says_when_the_tail_is_empty():
     assert "No recent lines" in page
 
 
-def test_the_certs_page_shows_the_renewal_timer_and_flags_an_inactive_one():
+def test_the_certs_page_shows_the_renewal_mechanism_and_flags_an_inactive_one():
     page = render("certs.html", rows=[], hosts=["api01", "api02"], renewals=[
         {"host": "api01", "snap": {"age_s": 5}, "stale": False,
-         "renewal": {"timer_active": False, "timer_next": None,
+         "renewal": {"timer_active": False, "timer_next": None, "mechanism": "certbot.timer",
                      "last_log_mtime": "2026-12-05T10:00:00Z"}},
         {"host": "api02", "snap": None, "renewal": {}},
     ])
     assert "Renewal" in page
-    assert "timer not active" in page, "an inactive timer must be a flag, not a fact to notice"
+    assert "certbot.timer" in page
+    assert "renewal not active" in page, "an inactive timer must be a flag, not a fact to notice"
     assert "2026-12-05T10:00:00Z" in page
     assert "no inventory from this host yet" in page
+
+
+def test_nginx_renewal_is_not_flagged_for_a_missing_renew_hook():
+    """certbot --nginx renews and reloads itself; only manual (ACME DNS) needs the hook."""
+    nginx = {"days_left": 50, "used_by": ["app.planckly.com"], "renew_hook": False,
+             "authenticator": "nginx", "installer": "nginx"}
+    assert inventory.cert_flags(nginx) == []
+    manual = dict(nginx, authenticator="manual", installer="")
+    assert inventory.cert_flags(manual) == ["no renew hook"]

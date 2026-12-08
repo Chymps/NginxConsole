@@ -317,3 +317,27 @@ server {
     site = [s for s in result.json["sites"] if s["file"] == "pair.planckly.com"][0]
     assert [block["block"] for block in site["block_list"]] == ["pair.planckly.com"]
     assert [block["block"] for block in site["managed_info"]["blocks"]] == ["pair.planckly.com"]
+
+
+def test_renewal_uses_cron_when_the_systemd_timer_is_inactive(env):
+    """Debian's certbot package renews from /etc/cron.d and leaves certbot.timer inactive."""
+    env.marker("certbot_timer_inactive")
+    cron = os.path.join(env.root, "cron.d", "certbot")
+    os.makedirs(os.path.dirname(cron), exist_ok=True)
+    with open(cron, "w", encoding="utf-8") as handle:
+        handle.write("0 */12 * * * root certbot -q renew\n")
+    renewal = env.run("inventory", "--json").json["renewal"]
+    assert renewal["mechanism"] == "cron"
+    assert renewal["timer_active"] is True
+
+
+def test_inventory_reports_the_certificates_authenticator(env):
+    env.add_cert("nginx-plugin.planckly.com", ["nginx-plugin.planckly.com"], renew_hook=False)
+    renewal = os.path.join(env.le, "renewal", "nginx-plugin.planckly.com.conf")
+    with open(renewal, "w", encoding="utf-8") as handle:
+        handle.write("authenticator = nginx\ninstaller = nginx\n")
+    cert = [item for item in env.run("inventory", "--json").json["certs"]
+            if item["name"] == "nginx-plugin.planckly.com"][0]
+    assert cert["authenticator"] == "nginx"
+    assert cert["installer"] == "nginx"
+    assert cert["renew_hook"] is False

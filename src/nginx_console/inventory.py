@@ -131,7 +131,10 @@ def cert_flags(cert: dict) -> list[str]:
             flags.append("expired")
         elif days < EXPIRY_WARN_DAYS:
             flags.append("expiring")
-    if not cert.get("renew_hook"):
+    # A renew_hook is only required for certbot's manual authenticator (the console's ACME DNS
+    # certificates). certbot --nginx stores authenticator/installer = nginx and renews + reloads
+    # itself, so "no renew hook" there was a false alarm on every ordinary certificate.
+    if cert.get("authenticator") == "manual" and not cert.get("renew_hook"):
         flags.append("no renew hook")
     if not cert.get("used_by"):
         flags.append("orphan")

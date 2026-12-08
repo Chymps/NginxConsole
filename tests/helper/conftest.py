@@ -196,6 +196,7 @@ class Env:
         stub = "%s %s" % (quoted(sys.executable), quoted(STUB))
         env = {
             "NAP_NGINX_DIR": self.nginx,
+            "NAP_ETC_DIR": self.root,
             "NAP_LE_DIR": self.le,
             "NAP_ARCHIVE_DIR": self.archive,
             "NAP_LOCK_FILE": self.lock,

@@ -6,9 +6,9 @@
 
 <section class="panel">
   <div class="panel-head"><h2>Renewal</h2>
-    <span class="muted small">the certbot timer and the last log write, per host — read-only</span></div>
+    <span class="muted small">how certbot renews on each host, and the last log write — read-only</span></div>
   <table class="tight">
-    <tr><th>host</th><th>certbot.timer</th><th>next run</th><th>last letsencrypt.log write</th><th></th></tr>
+    <tr><th>host</th><th>renewal</th><th>next run</th><th>last letsencrypt.log write</th><th></th></tr>
     {% for row in renewals %}
     <tr>
       <td>{{ row.host }}</td>
@@ -16,17 +16,13 @@
       <td colspan="4" class="muted">no inventory from this host yet</td>
       {% else %}
       {% set active = row.renewal.get('timer_active') %}
-      <td>
-        {% if active is none %}<span class="muted">unknown</span>
-        {% elif active %}<span class="ok">active</span>
-        {% else %}<span class="bad">inactive</span>{% endif %}
-      </td>
+      <td class="mono">{{ row.renewal.get('mechanism') or 'none found' }}</td>
       <td class="mono">{{ row.renewal.get('timer_next') or '—' }}</td>
       <td class="mono">{{ row.renewal.get('last_log_mtime') or '—' }}</td>
       <td>
-        {% if active is not none and not active %}
-        {{ pill('timer not active', 'warn') }}
-        {% endif %}
+        {% if active is none %}<span class="muted">unknown</span>
+        {% elif active %}<span class="ok">active</span>
+        {% else %}<span class="bad">inactive</span> {{ pill('renewal not active', 'warn') }}{% endif %}
       </td>
       {% endif %}
     </tr>
@@ -44,7 +40,7 @@
     <td>{{ row.cert.not_after }}</td>
     <td class="{% if row.cert.days_left is not none and row.cert.days_left < 0 %}bad{% elif row.cert.days_left is not none and row.cert.days_left < 30 %}warn{% endif %}">{{ row.cert.days_left }}</td>
     <td class="wrap">{{ row.cert.used_by|join(', ') or '—' }}</td>
-    <td>{% for item in row.flags %}{{ pill(item, 'warn') }} {% endfor %}</td>
+    <td>{% for item in row.flags %}{{ pill(item, 'warn' if item in ('expired', 'expiring', 'no renew hook') else '') }} {% endfor %}</td>
   </tr>
   {% endfor %}
 </table>

@@ -180,6 +180,7 @@ class Context:
                     for p in parts]
 
         self.nginx_dir = env.get("NAP_NGINX_DIR", "/etc/nginx")
+        self.etc_dir = env.get("NAP_ETC_DIR", "/etc")
         self.le_dir = env.get("NAP_LE_DIR", "/etc/letsencrypt")
         self.archive_dir = env.get("NAP_ARCHIVE_DIR", "/root/nginx-add-proxy")
         self.le_log = env.get("NAP_LE_LOG", DEFAULT_LE_LOG)
@@ -812,10 +813,18 @@ def lineages(ctx: Context) -> list[dict]:
         info = cert_dates(ctx, fullchain)
         after = parse_openssl_date(info.get("not_after", ""))
         renew_hook = 0
+        authenticator = installer = ""
         renewal = os.path.join(ctx.renewal_dir, entry + ".conf")
         if os.path.isfile(renewal):
             with open(renewal, "r", encoding="utf-8", errors="replace") as handle:
-                renew_hook = sum(1 for line in handle if line.strip().startswith("renew_hook"))
+                for raw in handle:
+                    line = raw.strip()
+                    if line.startswith("renew_hook"):
+                        renew_hook += 1
+                    elif line.startswith("authenticator = "):
+                        authenticator = line.split("=", 1)[1].strip()
+                    elif line.startswith("installer = "):
+                        installer = line.split("=", 1)[1].strip()
         out.append({
             "name": entry,
             "names": cert_names(ctx, fullchain),
@@ -826,6 +835,8 @@ def lineages(ctx: Context) -> list[dict]:
             "not_after": info.get("not_after", ""),
             "days_left": int((after - _now()) // 86400) if after else None,
             "renew_hook": bool(renew_hook),
+            "authenticator": authenticator,
+            "installer": installer,
             "used_by": [],
         })
     return out
@@ -3048,39 +3059,74 @@ def _timer_next(listing: str) -> str | None:
 
 
 def _renewal_payload(ctx: Context) -> dict:
-    """Renewal visibility: is certbot.timer active, when it runs next, when it last logged.
+    """Renewal visibility: which mechanism handles certbot renewals, and when it runs.
 
-    Every call is optional. A host without systemd, without certbot, or without the log file
-    still gets an inventory — with nulls where the fact is unknown. The log's *contents* are
-    never read; only its mtime.
+    certbot is packaged in several ways: the classic `certbot.timer`, the snap's
+    `snap.certbot.renew.timer`, and Debian's `/etc/cron.d/certbot` (which is what a normal apt
+    install uses and leaves the systemd timer inactive). Every call is optional; a host without
+    systemd/certbot/cron still gets an inventory with nulls.
     """
-    payload: dict = {"timer_active": None, "timer_next": None, "last_log_mtime": None}
-    try:
-        proc = run(ctx.systemctl + ["is-active", "certbot.timer"], timeout=10)
-        states = [line.strip() for line in (proc.stdout or "").splitlines() if line.strip()]
-        if states:
-            payload["timer_active"] = states[0] == "active"
-    except Exception:  # noqa: BLE001 - visibility must never fail an inventory
-        pass
-    try:
-        proc = run(ctx.systemctl + ["list-timers", "certbot.timer", "--no-pager"], timeout=10)
-        payload["timer_next"] = _timer_next(proc.stdout or "")
-    except Exception:  # noqa: BLE001
-        pass
-    if payload["timer_next"] is None:
+    payload: dict = {"timer_active": None, "timer_next": None, "mechanism": "",
+                     "last_log_mtime": None}
+    units = ("certbot.timer", "snap.certbot.renew.timer", "certbot-renew.timer")
+    inactive_unit = ""
+    for unit in units:
         try:
-            proc = run(ctx.systemctl + ["show", "certbot.timer", "-p",
-                                        "NextElapseUSecMonotonic"], timeout=10)
-            match = re.search(r"NextElapseUSecMonotonic=(\S+)", proc.stdout or "")
-            if match and match.group(1) not in ("0", "n/a"):
-                payload["timer_next"] = match.group(1)
-        except Exception:  # noqa: BLE001
-            pass
+            proc = run(ctx.systemctl + ["is-active", unit], timeout=10)
+        except Exception:  # noqa: BLE001 - visibility must never fail an inventory
+            continue
+        states = [line.strip() for line in (proc.stdout or "").splitlines() if line.strip()]
+        state = states[0] if states else ""
+        if state == "active":
+            payload["mechanism"] = unit
+            payload["timer_active"] = True
+            try:
+                proc = run(ctx.systemctl + ["list-timers", unit, "--no-pager"], timeout=10)
+                payload["timer_next"] = _timer_next(proc.stdout or "")
+            except Exception:  # noqa: BLE001
+                pass
+            break
+        if state in ("inactive", "failed") and not inactive_unit:
+            inactive_unit = unit
+    if payload["timer_active"] is None:
+        cron = _renewal_cron(ctx)
+        if cron:
+            payload["mechanism"] = cron
+            payload["timer_active"] = True
+        elif inactive_unit:
+            payload["mechanism"] = inactive_unit
+            payload["timer_active"] = False
     try:
         payload["last_log_mtime"] = _iso_time(os.stat(ctx.le_log).st_mtime)
     except OSError:
         pass
     return payload
+
+
+def _renewal_cron(ctx: Context) -> str:
+    """The certbot renewal cron file, if this host uses cron instead of a systemd timer."""
+    candidates = [os.path.join(ctx.etc_dir, "crontab")]
+    for directory in ("cron.d", "cron.daily", "cron.weekly", "cron.monthly"):
+        base = os.path.join(ctx.etc_dir, directory)
+        try:
+            candidates += [os.path.join(base, name) for name in sorted(os.listdir(base))]
+        except OSError:
+            continue
+    for path in candidates:
+        if not os.path.isfile(path):
+            continue
+        try:
+            with open(path, "r", encoding="utf-8", errors="replace") as handle:
+                text = handle.read(64 * 1024)
+        except OSError:
+            continue
+        for line in text.splitlines():
+            stripped = line.strip()
+            if stripped.startswith("#") or "certbot" not in stripped.lower():
+                continue
+            if "renew" in stripped.lower():
+                return "cron"
+    return ""
 
 
 def _first_token(value: str) -> str:

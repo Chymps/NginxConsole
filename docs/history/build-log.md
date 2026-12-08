@@ -1481,3 +1481,19 @@ cpython/arch id; a re-run with the same values prints "already installed" and sk
 apt check for python3-pip). A changed requirements.in or a Python/architecture change reinstalls;
 `--reinstall-deps` forces it. Verified with two consecutive installs in a fresh Ubuntu 22.04
 container: the first installed, the second skipped.
+
+## Renewal: understand certbot's real mechanism, and stop false "no renew hook" flags (2026-12-08)
+
+Two assumptions were wrong on a normal apt/cron host. The renewal panel only checked
+`certbot.timer` (Debian installs renew from `/etc/cron.d/certbot`, leaving the timer inactive), and
+every certificate without a `renew_hook` was flagged — but `certbot --nginx` renews and reloads
+itself, so only certbot's **manual** authenticator (the console's ACME DNS certificates) needs one.
+
+- Inventory now reports each lineage's `authenticator` and `installer` from its renewal conf, plus
+  the renewal mechanism: `certbot.timer`, `snap.certbot.renew.timer`, `certbot-renew.timer`, or
+  `cron` (scanning `/etc/crontab`, `cron.d`, `cron.daily/weekly/monthly`). The panel shows the
+  mechanism instead of a hard-coded timer name, and only warns when nothing is active.
+- `cert_flags` adds `no renew hook` only for `authenticator = manual`; nginx-plugin certificates are
+  clean. `orphan` is no longer amber (it is informational; only expired/expiring/manual-hook are).
+- Tests: cron detection with an inactive timer, authenticator parsing, nginx vs manual flags, and
+  the renewed panel text. 464 passed, 1 skipped; ruff clean.
