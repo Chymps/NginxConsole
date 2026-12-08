@@ -1426,3 +1426,11 @@ snapshot, up to five minutes later, and there was no way to ask for one. There i
 button in the top bar (all pages) and in the HTTP-only banner. It sets the refresh flag for every
 configured host; each host's inventory loop picks it up within ~2 seconds. It is read-only, so it
 needs no TOTP step-up.
+
+## Hosting the console itself, without the self-managed loop (2026-12-08)
+
+`deny_ports` includes 9100 on purpose, so Add Site refuses to proxy to the console's own port. A
+console-managed vhost for the console is a bootstrap loop: a broken change to it takes the UI down
+with the only tool you would use to fix it. README-dev now documents the supported route: a
+hand-written vhost proxying 127.0.0.1:9100 (with SSE buffering off), certbot `--nginx`, then
+`base_url` set to the public HTTPS URL and a restart.

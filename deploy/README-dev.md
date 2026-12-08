@@ -177,6 +177,55 @@ site page afterwards — the certificate and its coverage appear there.
 This is separate from the default **ACME DNS** flow, which uses the console's Register button and a
 CNAME record. Use HTTP only if this host terminates the challenge itself.
 
+## Hosting the console itself
+
+Do **not** add the console through its own **+ Add Site** form. Port `9100` is in `deny_ports` on
+purpose: a console that manages its own vhost can lock you out when that vhost is broken, and it
+is a bootstrap loop. Create the vhost by hand instead (replace the names before running):
+
+```bash
+sudo tee /etc/nginx/sites-available/nginx-console-dev.planckly.com >/dev/null <<'EOF'
+server {
+    listen 80;
+    listen [::]:80;
+    server_name nginx-console-dev.planckly.com;
+
+    location / {
+        proxy_pass http://127.0.0.1:9100;
+        proxy_http_version 1.1;
+        proxy_set_header Host              $host;
+        proxy_set_header X-Real-IP         $remote_addr;
+        proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        # the job log is an SSE stream: do not buffer it
+        proxy_buffering off;
+        proxy_cache off;
+        proxy_read_timeout 3600s;
+        proxy_send_timeout 3600s;
+        add_header Cache-Control "no-store" always;
+    }
+}
+EOF
+sudo ln -sf /etc/nginx/sites-available/nginx-console-dev.planckly.com \
+            /etc/nginx/sites-enabled/nginx-console-dev.planckly.com
+sudo nginx -t && sudo systemctl reload nginx
+
+# port 80 must answer for this name; certbot's nginx plugin adds TLS and the redirect
+sudo certbot --nginx --redirect -d nginx-console-dev.planckly.com
+
+# the console must know the URL it is opened at (CSRF origin), then restart it
+sudo sed -i 's|"base_url": ".*"|"base_url": "https://nginx-console-dev.planckly.com"|' \
+  /etc/nginx-console/config.json
+sudo systemctl restart nginx-console
+```
+
+Open `https://nginx-console-dev.planckly.com`. The tunnel URL (`http://127.0.0.1:9100`) stops
+working after the `base_url` change, because it is now a foreign origin.
+
+If you really want to manage the console vhost from the console itself, remove `9100` from
+`deny_ports` in `config.json`, restart, and use Add Site's HTTP-only option. Be aware of the
+lock-out: a mistake in that vhost can only be fixed from the shell.
+
 ## Reverse proxy (optional)
 
 Copy `deploy/vhost-snippet.conf`, change `server_name` and the certificate paths, point
