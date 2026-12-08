@@ -48,6 +48,10 @@ sudo deploy/dev-install.sh --suffix example.com --listen 0.0.0.0:9100 \
 - `certbot` and `dig` for certificate issuance and the DNS check (warned about, not installed)
 - systemd for the normal install; `--no-systemd` starts it in the background (containers/CI only)
 
+Re-running keeps `config.json`, `secret.key` and `database_url`, and **skips pip** when
+`deploy/requirements.in` and the Python version are unchanged. Use `--reinstall-deps` to force a
+fresh dependency install.
+
 ## The database is yours
 
 Postgres is not in this bundle and the console never starts one. The URL is:

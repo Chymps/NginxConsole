@@ -11,7 +11,8 @@
 #
 # The database URL can be given here (hidden prompt or --db-url) or left out: the console then
 # starts and shows /setup, where you paste it. The URL is tested and migrations run before it is
-# saved; a failed attempt changes nothing.
+# saved; a failed attempt changes nothing. A re-run keeps the URL/config and reuses vendor/ unless
+# requirements.in or the Python version changed (--reinstall-deps forces pip).
 set -euo pipefail
 
 PREFIX=/opt/nginx-console
@@ -25,6 +26,7 @@ SUFFIXES=()
 DB_URL=""
 NO_DB=0
 SYSTEMD=1
+REINSTALL_DEPS=0
 ADMIN=admin
 SETUP_TOKEN=""
 
@@ -46,6 +48,7 @@ while (($#)); do
         --port) PORT=${2:?--port needs a value}; shift ;;
         --admin) ADMIN=${2:?--admin needs a value}; shift ;;
         --no-systemd) SYSTEMD=0 ;;
+        --reinstall-deps) REINSTALL_DEPS=1 ;;
         -h|--help) usage; exit 0 ;;
         *) die "unknown option $1 (try --help)" ;;
     esac
@@ -181,19 +184,32 @@ fi
 ((${#SUFFIXES[@]} > 0)) || die "pass --suffix example.com (repeat it for more than one suffix)"
 
 # --- Python dependencies (not a venv: the unit uses vendor/ + system python3) -----------------
-if ! python3 -m pip --version >/dev/null 2>&1; then
-    if command -v apt-get >/dev/null; then
-        say "python3-pip is missing; installing it with apt-get"
-        DEBIAN_FRONTEND=noninteractive apt-get update -qq
-        DEBIAN_FRONTEND=noninteractive apt-get install -y -qq python3-pip
-    else
-        die "python3-pip is required (or install the wheels into ${PREFIX}/vendor yourself)"
-    fi
-fi
+# Skip pip when the requirements and the interpreter/arch are unchanged. A stamp records both,
+# so a Python upgrade or an edited requirements.in reinstalls; --reinstall-deps forces it.
 install -d -o root -g root -m 0755 "${PREFIX}"
-say "installing pinned Python dependencies into ${PREFIX}/vendor"
-python3 -m pip install --quiet --disable-pip-version-check --upgrade \
-    --target "${PREFIX}/vendor" -r "${REPO}/deploy/requirements.in"
+REQ_STAMP="${PREFIX}/.vendor-requirements"
+PY_ID=$(python3 -c 'import platform, sys; print("cp%d%d-%s-%s" % (
+    sys.version_info[0], sys.version_info[1], platform.machine(), platform.system()))')
+REQ_HASH=$(sha256sum "${REPO}/deploy/requirements.in" | awk '{print $1}')
+if ((REINSTALL_DEPS == 0)) && [[ -d ${PREFIX}/vendor && -f ${REQ_STAMP} ]] \
+   && [[ $(cat "${REQ_STAMP}") == "${REQ_HASH} ${PY_ID}" ]]; then
+    say "Python dependencies already installed (${PY_ID}; --reinstall-deps to force)"
+else
+    if ! python3 -m pip --version >/dev/null 2>&1; then
+        if command -v apt-get >/dev/null; then
+            say "python3-pip is missing; installing it with apt-get"
+            DEBIAN_FRONTEND=noninteractive apt-get update -qq
+            DEBIAN_FRONTEND=noninteractive apt-get install -y -qq python3-pip
+        else
+            die "python3-pip is required (or install the wheels into ${PREFIX}/vendor yourself)"
+        fi
+    fi
+    say "installing pinned Python dependencies into ${PREFIX}/vendor"
+    PIP_ROOT_USER_ACTION=ignore python3 -m pip install --quiet \
+        --disable-pip-version-check --upgrade --target "${PREFIX}/vendor" \
+        -r "${REPO}/deploy/requirements.in"
+    printf '%s %s\n' "${REQ_HASH}" "${PY_ID}" > "${REQ_STAMP}"
+fi
 
 # --- the code tree (only what runs) -----------------------------------------------------------
 rm -rf "${PREFIX}/src" "${PREFIX}/script" "${PREFIX}/migrations"

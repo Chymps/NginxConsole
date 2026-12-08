@@ -1472,3 +1472,12 @@ link is also available from the button.
 
 Old invites created before this migration have no stored token; Reset Access issues a new one.
 The 24-hour expiry is unchanged and shown in the dialog.
+
+## The dev installer stops reinstalling unchanged dependencies (2026-12-08)
+
+`dev-install.sh` ran `pip install --target vendor` on every deploy. It now writes
+`/opt/nginx-console/.vendor-requirements` holding the requirements.in hash plus the
+cpython/arch id; a re-run with the same values prints "already installed" and skips pip (and the
+apt check for python3-pip). A changed requirements.in or a Python/architecture change reinstalls;
+`--reinstall-deps` forces it. Verified with two consecutive installs in a fresh Ubuntu 22.04
+container: the first installed, the second skipped.
