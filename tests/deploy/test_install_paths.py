@@ -47,8 +47,37 @@ def test_install_paths_exist_in_the_tree_it_ships():
     """Every file install.sh copies out of the release must exist in this repo."""
     for name in ("deploy/config.example.json", "deploy/sudoers", "deploy/README-host.md",
                  "deploy/vhost-snippet.conf", "deploy/nginx-console-admin", "deploy/backup.py",
-                 "script/nginx_add_proxy.py", "script/nginx_rename_site.py"):
+                 "script/nginx_add_proxy.py", "script/nginx_rename_site.py",
+                 "script/acme_dns_hook.py"):
         assert (dp.REPO / name).is_file(), "%s is missing from the release" % name
+
+
+def test_install_installs_the_acme_dns_hook_at_the_path_the_helper_uses():
+    """One path, or the helper starts certbot with a hook nobody installed."""
+    install = dp.read(dp.INSTALL)
+    helper = dp.read(dp.REPO / "script" / "nginx_add_proxy.py")
+    assert "/usr/local/bin/acme-dns-hook" in install
+    assert "/usr/local/bin/acme-dns-hook" in helper
+    assert "${TREE}/script/acme_dns_hook.py" in install
+
+
+def test_install_never_overwrites_an_existing_registrations_file():
+    """These credentials cannot be re-issued by acme-dns; the file is created only when absent."""
+    text = dp.read(dp.INSTALL)
+    assert "[[ ! -f /etc/letsencrypt/acme-dns/registrations.json ]]" in text
+    assert "printf '{}\\n' > /etc/letsencrypt/acme-dns/registrations.json" in text
+
+
+def test_install_keeps_a_replaced_hook_beside_it():
+    text = dp.read(dp.INSTALL)
+    assert "cmp -s" in text, "a differing hook must be detected before it is replaced"
+    assert ".bak-" in text, "the replaced hook must be kept"
+
+
+def test_install_replaces_the_hook_by_rename_not_by_rewriting_it():
+    """certbot may be running the old hook during a deploy; rewriting it fails with ETXTBSY."""
+    text = dp.read(dp.INSTALL)
+    assert 'mv -f "${HOOK}.new" "${HOOK}"' in text
 
 
 def test_readme_never_contains_a_database_password():

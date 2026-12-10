@@ -93,6 +93,8 @@ sudo systemctl start nginx-console
 | `/etc/sudoers.d/nginx-console` | the thirteen helper commands the service may run |
 | `/etc/systemd/system/nginx-console.service` | the service |
 | `/usr/local/sbin/nginx-add-proxy` | the helper (the only writer of nginx config) |
+| `/usr/local/bin/acme-dns-hook` | certbot's DNS-01 auth hook (installed with the console, not set up by hand) |
+| `/etc/letsencrypt/acme-dns/registrations.json` | acme-dns accounts, one per name; created empty and never overwritten |
 | `/usr/local/sbin/nginx-console-admin` | `migrate`, `invite`, `list`, `disable`, `enable`, `set-db-url` |
 
 Not installed: Postgres or any container, the production backup timer, `/root/work/nginx-console`,

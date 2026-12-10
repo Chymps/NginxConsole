@@ -6,8 +6,9 @@
 #     deploy/dev-install.sh --suffix example.com --no-db          # connect in the browser (/setup)
 #
 # It installs only what the console runs: src/, vendor/ (Python deps), script/, migrations/,
-# the helper, its sudoers entry, the admin wrapper and one systemd unit. It does NOT install a
-# database, a backup timer, the legacy CLI or any test/development tree.
+# the helper, certbot's acme-dns auth hook and its (empty) registrations file, the helper's
+# sudoers entry, the admin wrapper and one systemd unit. It does NOT install a database, a
+# backup timer, the legacy CLI or any test/development tree.
 #
 # The database URL can be given here (hidden prompt or --db-url) or left out: the console then
 # starts and shows /setup, where you paste it. The URL is tested and migrations run before it is
@@ -233,6 +234,15 @@ if ! id -u "${SERVICE_USER}" >/dev/null 2>&1; then
 fi
 install -o root -g root -m 0755 "${REPO}/script/nginx_add_proxy.py" \
     /usr/local/sbin/nginx-add-proxy
+# Install beside it, then rename, so a certbot renewal running the old hook is not disturbed.
+install -o root -g root -m 0755 "${REPO}/script/acme_dns_hook.py" \
+    /usr/local/bin/acme-dns-hook.new
+mv -f /usr/local/bin/acme-dns-hook.new /usr/local/bin/acme-dns-hook
+install -d -o root -g root -m 0700 /etc/letsencrypt/acme-dns
+if [[ ! -f /etc/letsencrypt/acme-dns/registrations.json ]]; then
+    printf '{}\n' > /etc/letsencrypt/acme-dns/registrations.json
+    chmod 0600 /etc/letsencrypt/acme-dns/registrations.json
+fi
 install -o root -g root -m 0755 "${REPO}/deploy/nginx-console-admin" \
     /usr/local/sbin/nginx-console-admin
 visudo -cf "${REPO}/deploy/sudoers" >/dev/null || die "deploy/sudoers does not parse"

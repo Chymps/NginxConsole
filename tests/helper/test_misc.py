@@ -66,6 +66,21 @@ def test_missing_connection_upgrade_map_blocks_the_add(env):
     assert env.calls("certbot") == []
 
 
+def test_a_missing_auth_hook_stops_the_plan_with_its_path(env):
+    """The hook ships with the console; without it certbot cannot answer a challenge."""
+    env.register("hookless.planckly.com")
+    missing = os.path.join(env.root, "bin", "no-such-hook")
+    env.extra_env = {"NAP_ACME_HOOK": missing}
+    result = env.run("add", "hookless.planckly.com", "8080", "--dry-run", "--json")
+    assert result.rc == 3, result
+    assert result.json["error"]["code"] == "hook_missing"
+    assert missing in result.json["error"]["message"]
+    assert "deploy/install.sh" in result.json["error"]["message"]
+    assert env.calls("certbot") == []
+    # The DNS check had already passed, and the run page needs that table even on this failure.
+    assert result.json["prereqs"][0]["registered"] is True
+
+
 def test_human_output_is_not_json(env):
     env.register("human.planckly.com")
     result = env.run("add", "human.planckly.com", "8080", "--dry-run")

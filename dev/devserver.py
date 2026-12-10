@@ -233,6 +233,10 @@ def export_env() -> None:
         "NAP_CURL": "%s curl" % stub,
         "NAP_DIG": "%s dig" % stub,
         "NAP_LEGACY": "%s legacy" % stub,
+        # The hook the host installs; the stub certbot never runs it, but the helper's dry run
+        # refuses to plan a certificate when it is missing. Quoted: the checkout can live under a
+        # path with a space, and the helper reads this one as a shell command line.
+        "NAP_ACME_HOOK": '"%s"' % (ROOT / "script" / "acme_dns_hook.py"),
         "NAP_STUB_CNAME": str(FAKE / "cname.json"),
         # Dev DNS: a name with no explicit record above answers from the registrations the helper
         # wrote, so Register then Done actually gets you through. Real DNS is the only authority

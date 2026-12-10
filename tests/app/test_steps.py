@@ -252,6 +252,18 @@ def test_a_failure_marks_its_step_and_skips_the_rest():
     assert marks["vhost"] == "skipped"
 
 
+def test_a_missing_auth_hook_fails_the_certificate_step_not_the_dns_one():
+    """The DNS check passed; what is missing is the hook certbot would run."""
+    failed = result(
+        ok=False, error={"code": "hook_missing", "message": "hook missing"},
+        nginx_test=None, reload=None, probes=[])
+    steps_list = steps.steps_for(row(failed), ADD, config())
+    states = {step["key"]: step["state"] for step in steps_list}
+    assert states["prereqs"] == "done"
+    assert states["cert"] == "failed"
+    assert states["vhost"] == "skipped"
+
+
 def test_issue_cert_has_no_vhost_step():
     issue = build_issue_cert("app.planckly.com", "shop.planckly.com", config())
     steps_list = steps.steps_for(row(result(vhost=None)), issue, config())

@@ -32,6 +32,7 @@ FAILURE_STEP = {
     "already_global": "lift",
     "site_missing": "extract",
     "certbot_failed": "cert",
+    "hook_missing": "cert",
     "lineage_conflict": "cert",
     "cert_not_owned": "cert",
     "nginx_test_failed": "test",

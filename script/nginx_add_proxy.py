@@ -992,13 +992,41 @@ def check_prereqs(ctx: Context, names: list[str], registered: dict) -> list[dict
     return rows
 
 
-def require_prereqs(rows: list[dict], data: dict | None = None) -> None:
+def require_auth_hook(ctx: Context, data: dict | None = None) -> None:
+    """The certbot auth hook is installed with this tool; without it nothing can be issued.
+
+    Certbot's own message names the hook path but not the cause, and it arrives only after the
+    dry run has passed and the console has started the real run. Checking here lets the review
+    page say "reinstall" before anything is written or reloaded.
+
+    The value is a command line, because certbot runs a manual hook through a shell: the seam may
+    hold `python3 stub.py` in tests, while production holds one installed path.
+    """
+    parts = shlex.split(ctx.acme_hook or "", posix=False)
+    program = parts[0] if parts else ""
+    if len(program) > 1 and program[0] == program[-1] and program[0] in "\"'":
+        program = program[1:-1]
+    found = bool(program) and os.path.isfile(program) and os.access(program, os.X_OK)
+    if not found and program and os.path.sep not in program:
+        found = shutil.which(program) is not None
+    if found:
+        return
+    raise Fail(EXIT_PREREQ, "hook_missing",
+               "the acme-dns auth hook %s is missing or not executable — it is installed by "
+               "deploy/install.sh; reinstall the console on this host, or point NAP_ACME_HOOK "
+               "at a hook" % (ctx.acme_hook or "?"), data)
+
+
+def require_prereqs(rows: list[dict], data: dict | None = None,
+                    ctx: Context | None = None) -> None:
     bad = [row for row in rows if not (row["registered"] and row["cname_ok"])]
     if bad:
         raise Fail(EXIT_PREREQ, "prereq_missing",
                    "%d of %d names are not ready for issuance: %s"
                    % (len(bad), len(rows), ", ".join(row["name"] for row in bad)),
                    data)
+    if ctx is not None:
+        require_auth_hook(ctx, data)
 
 
 # --------------------------------------------------------------------------- register
@@ -1068,7 +1096,9 @@ def action_register(ctx: Context, args, log: Log) -> dict:
         raise Fail(EXIT_USAGE, "usage", "at least one name is required")
     if not os.path.isfile(ctx.reg_file):
         raise Fail(EXIT_PREREQ, "registrations_missing",
-                   "%s does not exist — acme-dns is not set up on this host" % ctx.reg_file)
+                   "%s does not exist — deploy/install.sh creates it on a fresh host; if it was "
+                   "lost, restore it from the other host or a backup rather than starting from an "
+                   "empty file" % ctx.reg_file)
 
     registered = registrations(ctx)
     rows = []
@@ -1754,13 +1784,13 @@ def action_add(ctx: Context, args: argparse.Namespace, log: Log) -> dict:
         # The dry run is the check. DESIGN §5.5 puts prerequisites before the dry-run return, and
         # the console chains the real run straight after a passing dry run — so a missing record
         # has to fail here, or the chain would start a run it already knows will fail.
-        require_prereqs(result["prereqs"], dict(result, ok=True, error=None))
+        require_prereqs(result["prereqs"], dict(result, ok=True, error=None), ctx=ctx)
 
     if args.dry_run:
         return result
 
     if result["cert"]["mode"] == "issue":
-        require_prereqs(result["prereqs"], dict(result, ok=True, error=None))
+        require_prereqs(result["prereqs"], dict(result, ok=True, error=None), ctx=ctx)
         cert, key = issue(ctx, names, primary, log)
         content = render_file(site=primary, blocks=[_block_args(
             names, host, port, body, cert, key, primary)])
@@ -2060,7 +2090,7 @@ def action_add_names(ctx: Context, args: argparse.Namespace, log: Log) -> dict:
     result["vhost"]["diff"] = unified_diff(site.raw, new_raw, site.path)
 
     if result["cert"]["mode"] in ("issue", "expand"):
-        require_prereqs(result["prereqs"], dict(result, ok=True, error=None))
+        require_prereqs(result["prereqs"], dict(result, ok=True, error=None), ctx=ctx)
 
     if args.dry_run:
         return result
@@ -2200,7 +2230,7 @@ def action_add_block(ctx: Context, args: argparse.Namespace, log: Log) -> dict:
     result["vhost"]["diff"] = unified_diff(site.raw, new_raw, site.path)
 
     if result["cert"]["mode"] in ("issue", "expand"):
-        require_prereqs(result["prereqs"], dict(result, ok=True, error=None))
+        require_prereqs(result["prereqs"], dict(result, ok=True, error=None), ctx=ctx)
 
     if args.dry_run:
         return result
@@ -2297,7 +2327,7 @@ def action_issue_cert(ctx: Context, args: argparse.Namespace, log: Log) -> dict:
     result["vhost"]["diff"] = unified_diff(site.raw, new_raw, site.path)
 
     if mode != "reuse":
-        require_prereqs(result["prereqs"], dict(result, ok=True, error=None))
+        require_prereqs(result["prereqs"], dict(result, ok=True, error=None), ctx=ctx)
 
     if args.dry_run:
         return result
@@ -2968,7 +2998,7 @@ def action_extract_block(ctx: Context, args: argparse.Namespace, log: Log) -> di
     if mode == "issue":
         block_text = _retarget_cert(block_text, ctx, primary)
         result["prereqs"] = check_prereqs(ctx, names, registrations(ctx))
-        require_prereqs(result["prereqs"], dict(result, ok=True, error=None))
+        require_prereqs(result["prereqs"], dict(result, ok=True, error=None), ctx=ctx)
         if not result["dry_run"]:
             issue(ctx, names, primary, log)
             result["cert"]["cert_name"] = primary

@@ -214,6 +214,10 @@ The helper is the privileged seam, so it is the most carefully specified part.
 
 - One file, **stdlib only**, `#!/usr/bin/python3 -I`, Python 3.10-compatible, root-owned. External
   programs it may call: `certbot`, `nginx`, `systemctl`, `openssl`, `curl`, `dig` (if present).
+- Certbot's DNS-01 auth hook ships with the console as `script/acme_dns_hook.py` (stdlib only) and
+  `deploy/install.sh` installs it at `/usr/local/bin/acme-dns-hook` — the path every renewal conf
+  records, so lineages created before the console keep renewing. Endpoint overrides for a private
+  acme-dns instance live in `/etc/letsencrypt/acme-dns/hook.json`, never in the installed file.
 - The old bash script is installed as `nginx-add-proxy-legacy`. The new helper forwards `prepare` and
   `remove` to it with `os.execv`, so the human CLI is unchanged. Port those two later if wanted.
 - Requires reading the existing bash script and `ADD-PROXY.md` first. Existing behaviour that must be
@@ -312,8 +316,10 @@ live in `tests/app/test_validate.py`.
    - else `cert.mode = "issue"`, new lineage named `<primary>` covering all names, primary first.
 4. Prerequisites (only for `issue`): for each name, acme-dns registration present in
    `/etc/letsencrypt/acme-dns/registrations.json` **and** `dig +short CNAME _acme-challenge.<name>`
-   equals the registered fulldomain. Missing → exit 3 `prereq_missing` with per-name detail. Never
-   print `registrations.json` contents.
+   equals the registered fulldomain. Missing → exit 3 `prereq_missing` with per-name detail. The
+   installed auth hook (`/usr/local/bin/acme-dns-hook`) must also be executable, else exit 3
+   `hook_missing` — the console's timeline marks that as the certificate step, because the DNS
+   check already passed. Never print `registrations.json` contents.
 5. `--dry-run`: emit the plan (§5.6) and stop. No certbot, no writes.
 6. Issue (if needed), write the vhost via temp file + rename, symlink, `nginx -t` (failure → remove
    symlink, archive the file, exit 5), reload, loopback probe of **every name** with
@@ -478,6 +484,7 @@ src/nginx_console/
   templates/  static/
 migrations/0001_init.sql
 script/nginx_add_proxy.py        the helper (canonical copy lives in this repo)
+script/acme_dns_hook.py          certbot's DNS-01 auth hook (installed at /usr/local/bin/acme-dns-hook)
 tests/{helper,app,vectors}/
 deploy/{nginx-console.service,sudoers,vhost-snippet.conf,bundle.sh,install.sh,nginx-console-admin}
 ```

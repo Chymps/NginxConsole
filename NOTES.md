@@ -166,6 +166,7 @@ batch, before the commit. `dev\check_fast.py` is ruff plus `tests/app` and `test
 |---|---|
 | a route, `viewmodel.py`, a template, CSS or `static/js/` | `pytest tests/app` and `node tests/app/app_js.test.mjs` |
 | `script/nginx_add_proxy.py` | `pytest -q -n auto tests/helper` |
+| `script/acme_dns_hook.py` (the auth hook `install.sh` installs) | `pytest tests/deploy/test_acme_dns_hook.py` |
 | `deploy/` | `pytest tests/deploy` |
 | anything user-visible, before a commit | `dev/smoke.py` |
 | anything that reaches a host | `dev/hosts/twins.py`, and `E2E=1 pytest tests/e2e` |

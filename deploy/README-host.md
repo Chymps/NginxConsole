@@ -24,6 +24,8 @@ that lands on either host is rendered from both hosts' snapshots.
 | `/usr/local/sbin/nginx-add-proxy` | the helper: the only thing that writes nginx config and certificates |
 | `/usr/local/sbin/nginx-add-proxy-legacy` | the old bash tool; the human CLI for `prepare` and `remove` |
 | `/usr/local/sbin/nginx-rename-site` | host CLI that drops a legacy `.conf` suffix from a vhost file; not reachable from the console |
+| `/usr/local/bin/acme-dns-hook` | certbot's DNS-01 auth hook: publishes a name's challenge token to acme-dns and waits for the authoritative nameserver to answer with it. Installed here, so a host needs no separate hook setup |
+| `/etc/letsencrypt/acme-dns/registrations.json` | one acme-dns account per name (file 0600 root, directory 0700). **Register** in the console writes it; acme-dns cannot list or recover registrations, so never delete it |
 | `/root/work/nginx-console/README.md` | this file |
 | `/root/work/nginx-console/bin/nginx-console-admin` | root admin CLI: `migrate`, `invite`, `list`, `disable`, `enable`, `set-db-url` |
 | `/root/work/nginx-console/backup.py` | the backup job (see below) |
@@ -33,10 +35,11 @@ that lands on either host is rendered from both hosts' snapshots.
 | `/run/nginx-add-proxy.lock` | the helper's lock file; a busy lock means a run is in progress (exit 7) |
 | `/root/nginx-add-proxy` | the helper's rollback archives: `<site>-<timestamp>/` holding the previous vhost |
 
-Two paths are referenced but not written by `install.sh`: the vhost this console is meant to
-be served from, `/etc/nginx/sites-available/nginx.planckly.com.conf`, and the TLS material it
+A few paths are referenced but not written by `install.sh`: the vhost this console is meant to
+be served from, `/etc/nginx/sites-available/nginx.planckly.com.conf`, the TLS material it
 uses — `/etc/letsencrypt/live/nginx.planckly.com/fullchain.pem` and
-`/etc/letsencrypt/options-ssl-nginx.conf`. The cutover edits that vhost in place; see
+`/etc/letsencrypt/options-ssl-nginx.conf` — and the optional acme-dns endpoint overrides in
+`/etc/letsencrypt/acme-dns/hook.json`. The cutover edits that vhost in place; see
 `vhost-snippet.conf` for the target shape and `RUNBOOK.md` for the sequence.
 
 ## Service
@@ -70,6 +73,22 @@ CLI, run as root from a shell with `nginx-add-proxy-legacy`. `register` is the c
 narrower version of `prepare`: it writes only `registrations.json` (atomically, 0600, with a
 backup), never touches nginx, never issues a certificate and never reloads. Every helper run is
 journaled in the `jobs` table, and the console can only ask for the thirteen commands above.
+
+## acme-dns
+
+The console issues certificates through certbot's manual DNS-01 plugin, and that needs two files
+`install.sh` puts in place:
+
+- `/usr/local/bin/acme-dns-hook` — the hook, shipped in the release as `script/acme_dns_hook.py`.
+  It is the path every renewal conf records, so replacing it on a redeploy (the previous copy is
+  kept beside it as a `.bak-<timestamp>` file) does not disturb existing lineages.
+- `/etc/letsencrypt/acme-dns/registrations.json` — one account per name, written by **Register**
+  in the console. It is created empty on a fresh host and never overwritten: this is the only copy
+  of those credentials on the host, and acme-dns has no API to list or restore them.
+
+The hook talks to the public service by default. To use another acme-dns instance, put
+`{"api": "...", "auth_ns": "..."}` in `/etc/letsencrypt/acme-dns/hook.json`; the hook reads it on
+every run and `install.sh` never writes that file. Do not edit the installed hook itself.
 
 ## Backups
 
@@ -105,8 +124,9 @@ On this host:
     /opt/nginx-console/deploy/install.sh /root/work/nginx-console/releases/nginx-console-<version>.tar.gz
 
 `install.sh` refuses while a job is running, stages the new tree, swaps it, re-installs the
-helper, sudoers and units, runs `migrate`, restarts the service and probes `127.0.0.1:9100`.
-It never overwrites the configuration or the secrets.
+helper, the acme-dns hook, sudoers and units, runs `migrate`, restarts the service and probes
+`127.0.0.1:9100`. It never overwrites the configuration, the secrets or an existing
+`registrations.json`.
 
 ## Rollback
 
@@ -116,8 +136,10 @@ It never overwrites the configuration or the secrets.
     systemctl start nginx-console
 
 The third line re-installs the helper, sudoers and units from the previous release; the second
-restores the code. Reverting the schema is not automatic: migrations are forward-only, so roll
-back only to a release that still knows the current schema.
+restores the code. The acme-dns hook stays in place through that rollback — it reads the same
+`registrations.json` and talks to the same service, so an older console keeps renewing with it.
+Reverting the schema is not automatic: migrations are forward-only, so roll back only to a release
+that still knows the current schema.
 
 ## Where the design lives
 

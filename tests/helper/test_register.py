@@ -96,6 +96,7 @@ def test_a_missing_registrations_file_is_explained(env):
     result = env.run("register", "demo.planckly.com", "--json")
     assert result.rc == 3, result
     assert result.json["error"]["code"] == "registrations_missing"
+    assert "deploy/install.sh" in result.json["error"]["message"]
 
 
 def test_an_invalid_name_is_refused(env):

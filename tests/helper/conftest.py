@@ -94,6 +94,9 @@ class Env:
         self.lock = os.path.join(self.root, "run", "nginx-add-proxy.lock")
         self.log = os.path.join(self.root, "stub-log.jsonl")
         self.cname = os.path.join(self.root, "cname.json")
+        # The host installs certbot's auth hook at /usr/local/bin/acme-dns-hook; here it is a
+        # file that only has to exist, because the stub certbot never runs it.
+        self.hook = os.path.join(self.root, "bin", "acme-dns-hook")
         self.markers = {}
 
     # ---- paths
@@ -202,6 +205,7 @@ class Env:
             "NAP_LOCK_FILE": self.lock,
             "NAP_LEGACY": "%s legacy" % stub,
             "NAP_CERTBOT": "%s certbot" % stub,
+            "NAP_ACME_HOOK": quoted(self.hook),
             "NAP_NGINX": "%s nginx" % stub,
             "NAP_SYSTEMCTL": "%s systemctl" % stub,
             "NAP_OPENSSL": "%s openssl" % stub,
@@ -276,4 +280,8 @@ def env(tmp_path):
     base.add_cert("loyalty.game.planckly.com", ["loyalty.game.planckly.com"])
     base.write_site("old.planckly.com", base.managed_text("old.planckly.com"))
     base.add_cert("old.planckly.com", ["old.planckly.com"])
+    os.makedirs(os.path.dirname(base.hook), exist_ok=True)
+    with open(base.hook, "w", encoding="utf-8", newline="\n") as handle:
+        handle.write("#!/bin/sh\nexit 0\n")
+    os.chmod(base.hook, 0o755)
     return base

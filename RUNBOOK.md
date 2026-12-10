@@ -13,6 +13,16 @@ Conventions: `sudo` means root on that host. The console is at
 Nothing below works until three files exist in `/etc/nginx-console`. `install.sh` creates
 `config.json` from the example and warns about the other two; it never invents them.
 
+`install.sh` also places the acme-dns pieces the console needs, so a host does **not** need the
+separate hook setup from the old TLS runbook:
+
+* `/usr/local/bin/acme-dns-hook` — certbot's DNS-01 auth hook, shipped in the release
+  (`script/acme_dns_hook.py`). It is the path every renewal conf records, including lineages that
+  existed before the console, so installing over an existing host keeps those renewing.
+* `/etc/letsencrypt/acme-dns/registrations.json` — one acme-dns account per name. Created empty
+  (0600, directory 0700) only when absent and **never** overwritten; **Register** in the console
+  fills it. Keep it: acme-dns cannot list or recover registrations.
+
 **a. `config.json`** — check `host_id` matches this host (`api01` or `api02`). Everything else
 must be identical on both hosts (the snapshot heartbeat compares a hash of it and shows
 "config drift" on the overview when they diverge).
@@ -110,6 +120,10 @@ The CLI path still exists for a host with no console reachable, or for a batch:
 
 `register` and `prepare` write the same file, so the two paths are interchangeable.
 
+The hook needs no configuration for the public acme-dns service. To point a host at its own
+instance, write `{"api": "...", "auth_ns": "..."}` to `/etc/letsencrypt/acme-dns/hook.json`;
+`install.sh` never writes that file, and a redeploy leaves it alone.
+
 The certificate that covers the block is expanded, never replaced: the primary stays first and
 no existing name is dropped. If the block shares a certificate it does not own, the preview
 refuses with `cert_not_owned` — that is deliberate; a shared lineage must not be rewritten for
@@ -122,6 +136,7 @@ call is made at all.
 |---|---|---|
 | `prereq_missing`, `CNAME not found` | the `_acme-challenge` CNAME is missing, stale, or was typed with a trailing dot | fix DNS on one.com, wait for TTL, preview again |
 | `prereq_missing`, `not registered` | the name was never registered with acme-dns on **this** host | press **Register** on the preview's prerequisites step, or run `prepare` on the host |
+| `hook_missing` | certbot's auth hook is missing or not executable on this host | reinstall with `deploy/install.sh` (it installs `/usr/local/bin/acme-dns-hook`); do not hand-copy one |
 | `certbot failed` (exit 4) | rate limit, a `_acme-challenge` TXT still present, or the acme-dns service is down | fix the cause first; retrying blindly burns rate limit |
 | `nginx -t` failed (exit 5) | the rendered vhost does not parse | nothing was reloaded: the previous vhost is back, the rejected file is archived under `/root/nginx-add-proxy/` |
 | `busy` (exit 7) | another helper run holds the lock | wait; the console runs one job per host at a time |
@@ -188,10 +203,10 @@ From the build host: `bash deploy/bundle.sh` (records the size and a sha256; the
     /opt/nginx-console/deploy/install.sh /root/work/nginx-console/releases/nginx-console-<version>.tar.gz
 
 `install.sh` refuses while a job is running, stages the new tree, swaps it, re-installs the
-helper, sudoers and units, runs `migrate`, restarts the service and probes the port. It never
-overwrites `/etc/nginx-console`. To roll back, see the block `install.sh` prints at the end
-(`/opt/nginx-console.prev` is the previous tree). Migrations are forward-only: roll back only
-to a release that still knows the current schema.
+helper, the acme-dns hook, sudoers and units, runs `migrate`, restarts the service and probes the
+port. It never overwrites `/etc/nginx-console`. To roll back, see the block `install.sh` prints at
+the end (`/opt/nginx-console.prev` is the previous tree). Migrations are forward-only: roll back
+only to a release that still knows the current schema.
 
 ## 10. Cut over `nginx.planckly.com` (once per host, api01 first)
 
@@ -234,6 +249,10 @@ refuses; it never edits the contents and never touches a name that already has n
 - Regenerate `secret.key` (it invalidates every TOTP secret in the database).
 - Add `ProtectSystem`, `ProtectHome`, `ReadOnlyPaths`, `RestrictAddressFamilies` or
   `NoNewPrivileges` to the unit: the sudo'd helper inherits the sandbox and will fail mid-apply.
+- Hand-edit `/usr/local/bin/acme-dns-hook` or delete
+  `/etc/letsencrypt/acme-dns/registrations.json`. The hook is installed by `deploy/install.sh` (a
+  redeploy replaces it and keeps the old copy beside it); endpoint overrides belong in
+  `/etc/letsencrypt/acme-dns/hook.json`, and the registrations file is unrecoverable if lost.
 - Deploy while a job is running. `install.sh` refuses; do not work around it.
 
 ## 7. Move a block into its own file

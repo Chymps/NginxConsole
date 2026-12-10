@@ -1543,3 +1543,34 @@ using it in the default `VERSION` (which was an unbound-variable failure under `
 The default now matches the production install path (`/root/work/nginx-console/releases` for root,
 `$HOME/work/nginx-console/releases` for a normal user) and is created on demand. The earlier
 `$HOME/nginx-console-releases` fallback is gone; `OUT_DIR=` still overrides.
+
+## The console installs its own acme-dns hook (2026-12-10)
+
+The console still depended on a hook set up outside it. `/usr/local/bin/acme-dns-hook` came from the
+TLS runbook, and a fresh host had neither the hook nor `registrations.json`, so "install the console"
+was really a two-part job — which the owner hit when deploying to the live hosts.
+
+- `script/acme_dns_hook.py` is now part of the release: the same contract as the runbook hook
+  (`CERTBOT_DOMAIN`/`CERTBOT_VALIDATION`, POST to acme-dns, then poll the authoritative nameserver
+  until the token is visible), stdlib only, with the flock and the 43-character token check. It adds
+  optional endpoint overrides in `/etc/letsencrypt/acme-dns/hook.json`, so a private acme-dns
+  instance is configured without editing an installed file.
+- `install.sh` and `dev-install.sh` install it at `/usr/local/bin/acme-dns-hook` — the path every
+  renewal conf records, so lineages created before the console keep renewing. A differing hook is
+  copied aside first as `<path>.bak-<timestamp>`. The installer creates an empty
+  `registrations.json` (0600, directory 0700) only when the file is absent and never touches an
+  existing one.
+- The helper's dry run now refuses to plan a certificate when the hook is missing or not
+  executable: exit 3 `hook_missing`, naming the path and `deploy/install.sh`. The run timeline marks
+  the certificate step, not the DNS one, because the DNS check already passed. Before this the first
+  sign of a missing hook was certbot's own error during the real run.
+- The two-host rig installs the bundled hook instead of a do-nothing stub, and the devserver points
+  `NAP_ACME_HOOK` at the same file, so neither path can pass without it.
+
+Tests: twelve hook tests against a local acme-dns stand-in and a `dig` stub (publish and verify,
+short token, unknown and incomplete registration, HTTP refusal, unexpected answer, invisible token,
+missing dig, `hook.json`, environment precedence); a helper test for `hook_missing`; the install,
+packaging and README path tests extended. 488 passed, 1 skipped; ruff clean. The two-host rig was
+rebuilt from the release and its walkthrough passed every functional step (its final disk check
+needs the Docker API, which the sandboxed process cannot reach; the files were compared with
+`docker exec` instead).

@@ -57,8 +57,9 @@ Everything is real except the CA: real acme-dns, real DNS, real certbot, real ng
 
 Prerequisites:
 
-- a machine that is not a production host (a VM is fine), with `deploy/install.sh` run and the
-  console configured with its own `host_id`;
+- a machine that is not a production host (a VM is fine), with `deploy/install.sh` run (it installs
+  certbot's acme-dns hook too, so nothing else needs setting up) and the console configured with its
+  own `host_id`;
 - **a name in a domain you control** — staging still validates the challenge, so the CNAME must
   really resolve. A throwaway subdomain of a domain you own is the cheapest option;
 - the real acme-dns service (the default: `NAP_ACME_REGISTER=https://auth.acme-dns.io/register`).

@@ -21,6 +21,9 @@ NC_PATHS=(
     /usr/local/sbin/nginx-add-proxy
     /usr/local/sbin/nginx-add-proxy-legacy
     /usr/local/sbin/nginx-rename-site
+    /usr/local/bin/acme-dns-hook
+    /etc/letsencrypt/acme-dns
+    /etc/letsencrypt/acme-dns/registrations.json
     /etc/nginx-console
     /etc/nginx-console/config.json
     /etc/nginx-console/secret.key
@@ -41,11 +44,13 @@ NC_PATHS=(
     /root/nginx-add-proxy
 )
 # Named in the README for orientation but not written by this script: the interpreter the
-# units run, the vhost being cut over, and the TLS material it references.
+# units run, the vhost being cut over, the TLS material it references, and the optional
+# endpoint overrides for the acme-dns hook.
 NC_PATHS_CONTEXT=(
     /usr/bin/python3
     /etc/nginx
     /etc/letsencrypt
+    /etc/letsencrypt/acme-dns/hook.json
     /etc/nginx/sites-available/nginx.planckly.com.conf
     /etc/letsencrypt/live/nginx.planckly.com/fullchain.pem
     /etc/letsencrypt/options-ssl-nginx.conf
@@ -88,6 +93,7 @@ tar -xzf "${TARBALL}" -C "${STAGE}" --strip-components=1
 [[ -f ${STAGE}/src/nginx_console/__main__.py ]] || die "tarball has no src/nginx_console"
 [[ -d ${STAGE}/vendor ]] || die "tarball has no vendor/"
 [[ -f ${STAGE}/deploy/sudoers ]] || die "tarball has no deploy/sudoers"
+[[ -f ${STAGE}/script/acme_dns_hook.py ]] || die "tarball has no script/acme_dns_hook.py"
 say "staged into ${STAGE}"
 
 # --- refuse mid-apply ----------------------------------------------------------------------
@@ -162,6 +168,32 @@ if [[ -f ${TREE}/script/nginx_add_proxy_legacy.sh ]]; then
     fi
 fi
 say "helper installed: /usr/local/sbin/nginx-add-proxy (and nginx-rename-site)"
+
+# --- acme-dns: the certbot auth hook and its credentials -------------------------------------
+# The hook ships with this release: /usr/local/bin/acme-dns-hook is the path every renewal conf
+# records, including lineages that existed before the console, so replacing it keeps those
+# renewing. A hook that differs is kept beside it first — an operator may have edited the old
+# copy by hand.
+HOOK=/usr/local/bin/acme-dns-hook
+if [[ -f ${HOOK} ]] && ! cmp -s "${TREE}/script/acme_dns_hook.py" "${HOOK}"; then
+    KEPT="${HOOK}.bak-$(date -u +%Y%m%d%H%M%S)"
+    cp -a "${HOOK}" "${KEPT}"
+    say "replacing ${HOOK}; the previous copy is kept as ${KEPT}"
+fi
+# Install beside it, then rename: a certbot renewal may be running the old hook right now, and
+# rewriting an executing file fails with ETXTBSY while an atomic rename does not.
+install -o root -g root -m 0755 "${TREE}/script/acme_dns_hook.py" "${HOOK}.new"
+mv -f "${HOOK}.new" "${HOOK}"
+# acme-dns cannot list or recover registrations, so an existing file is never touched.
+install -d -o root -g root -m 0700 /etc/letsencrypt/acme-dns
+if [[ ! -f /etc/letsencrypt/acme-dns/registrations.json ]]; then
+    printf '{}\n' > /etc/letsencrypt/acme-dns/registrations.json
+    chmod 0600 /etc/letsencrypt/acme-dns/registrations.json
+    say "created an empty acme-dns registrations file — Register a name in the console to fill it"
+else
+    say "keeping the existing acme-dns registrations (never overwritten)"
+fi
+say "certbot auth hook installed: ${HOOK}"
 
 # --- config and secrets (never overwritten) -------------------------------------------------
 install -d -o root -g "${SERVICE_USER}" -m 0750 "${ETC}"

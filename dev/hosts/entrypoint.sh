@@ -31,10 +31,12 @@ for lineage in api2.planckly.com-0001 arcane.planckly.com promocue.planckly.com 
 done
 
 # acme-dns's registration file exists but is empty: every name starts unregistered, so the
-# Register button has something to do, exactly like a fresh host.
-mkdir -p /etc/letsencrypt/acme-dns
-[ -f /etc/letsencrypt/acme-dns/registrations.json ] || echo '{}' \
-    > /etc/letsencrypt/acme-dns/registrations.json
+# Register button has something to do, exactly like a fresh host (install.sh: 0700 dir, 0600 file).
+install -d -o root -g root -m 0700 /etc/letsencrypt/acme-dns
+if [ ! -f /etc/letsencrypt/acme-dns/registrations.json ]; then
+    printf '{}\n' > /etc/letsencrypt/acme-dns/registrations.json
+    chmod 0600 /etc/letsencrypt/acme-dns/registrations.json
+fi
 
 install -d -m 0755 /var/www/certbot /var/log/nginx
 ln -sfn /etc/nginx/sites-available/planckly /etc/nginx/sites-enabled/planckly

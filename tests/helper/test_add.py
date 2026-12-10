@@ -85,6 +85,16 @@ def test_reuses_a_certificate_that_already_covers_every_name(env):
     assert "# cert-name: wild.planckly.com" in text
 
 
+def test_reusing_a_certificate_does_not_need_the_auth_hook(env):
+    """No certbot call means no hook: the check belongs to issuance, not to every add."""
+    env.add_cert("wild.planckly.com", ["app.planckly.com"])
+    env.extra_env = {"NAP_ACME_HOOK": os.path.join(env.root, "bin", "no-such-hook")}
+    result = env.run("add", "app.planckly.com", "8080", "--json")
+    assert result.rc == 0, result
+    assert result.json["cert"]["mode"] == "reuse"
+    assert env.calls("certbot") == []
+
+
 def test_name_already_used_by_another_vhost(env):
     result = env.run("add", "loyalty.game.planckly.com", "8080", "--json")
     assert result.rc == 6, result

@@ -46,6 +46,9 @@ cp -a "${REPO}/deploy" "${STAGE}/deploy"
 mkdir -p "${STAGE}/script"
 cp -a "${REPO}/script/nginx_add_proxy.py"   "${STAGE}/script/"
 cp -a "${REPO}/script/nginx_rename_site.py" "${STAGE}/script/"
+# certbot's DNS-01 auth hook: install.sh puts it at /usr/local/bin/acme-dns-hook, the path every
+# renewal conf records, so a host no longer needs the hook set up by hand before the console.
+cp -a "${REPO}/script/acme_dns_hook.py"     "${STAGE}/script/"
 # The old bash tool, for `prepare`/`remove` (the helper forwards those two to it).
 if [[ -f "${REPO}/reference/legacy-nginx-add-proxy.sh" ]]; then
     cp -a "${REPO}/reference/legacy-nginx-add-proxy.sh" "${STAGE}/script/nginx_add_proxy_legacy.sh"

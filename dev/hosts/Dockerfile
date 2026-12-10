@@ -60,12 +60,15 @@ RUN useradd -r -U -M -s /usr/sbin/nologin nginxadmin \
     && chmod 0440 /etc/sudoers.d/nginx-console \
     && visudo -c -q
 
-# The three stubs, at the paths the helper already looks for.
+# The three stubs at the paths the helper already looks for, and certbot's auth hook taken from
+# the release itself — the same file deploy/install.sh installs on a host, so the rig cannot pass
+# with a hook nobody ships.
 COPY dev/hosts/ /opt/nginx-console/dev/hosts/
 RUN install -m 0755 /opt/nginx-console/dev/hosts/stubs/certbot /usr/local/bin/certbot \
     && install -m 0755 /opt/nginx-console/dev/hosts/stubs/dig /usr/local/bin/dig \
     && install -m 0755 /opt/nginx-console/dev/hosts/stubs/systemctl /usr/local/bin/systemctl \
-    && install -m 0755 /opt/nginx-console/dev/hosts/stubs/acme-dns-hook /usr/local/bin/acme-dns-hook
+    && install -o root -g root -m 0755 /opt/nginx-console/script/acme_dns_hook.py \
+        /usr/local/bin/acme-dns-hook
 
 # A dhparam once, at build time: nginx refuses to start without it and generating 2048 bits per
 # container start would make the first minute of every test look like a hang.
