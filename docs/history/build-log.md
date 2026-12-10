@@ -1537,3 +1537,9 @@ normal user, so a dev-box build died with "cannot create directory '/root'". It 
 `$HOME/nginx-console-releases` unless root, still accepts `OUT_DIR=...`, and resolves `REPO` before
 using it in the default `VERSION` (which was an unbound-variable failure under `set -u` when
 `VERSION` was not set).
+
+## bundle.sh default output is \$HOME/work/nginx-console/releases (2026-12-10)
+
+The default now matches the production install path (`/root/work/nginx-console/releases` for root,
+`$HOME/work/nginx-console/releases` for a normal user) and is created on demand. The earlier
+`$HOME/nginx-console-releases` fallback is gone; `OUT_DIR=` still overrides.
