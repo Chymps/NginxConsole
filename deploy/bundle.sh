@@ -5,18 +5,24 @@
 #     bash deploy/bundle.sh
 #     VERSION=2026-12-03-r1 bash deploy/bundle.sh
 #
-# Output: /root/work/nginx-console/releases/nginx-console-<version>.tar.gz plus a line in
-# SHA256SUMS. The tarball is self-contained: src/ (code, static, templates), vendor/ (the
-# hash-pinned wheels), migrations/, script/ (the helper and the rename CLI), deploy/ (units,
-# sudoers, admin, backup, README). deploy/install.sh turns it into an installation on a host.
+# Output: /root/work/nginx-console/releases/nginx-console-<version>.tar.gz when run as root
+# (or $HOME/nginx-console-releases as a normal user), plus a line in SHA256SUMS. The tarball is
+# self-contained: src/ (code, static, templates), vendor/ (the hash-pinned wheels), migrations/,
+# script/ (the helper and the rename CLI), deploy/ (units, sudoers, admin, backup, README).
+# deploy/install.sh turns it into an installation on a host.
 set -euo pipefail
 
+REPO=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 VERSION=${VERSION:-$(git -C "${REPO}" rev-parse --short HEAD 2>/dev/null || echo dev)-$(date -u +%Y%m%d-%H%M)}
 PYVER=${PYVER:-3.10}
 PLATFORM=${PLATFORM:-manylinux2014_x86_64}
 BUDGET_MB=${BUDGET_MB:-80}
-REPO=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
-OUT_DIR=${OUT_DIR:-/root/work/nginx-console/releases}
+if [[ ${EUID:-$(id -u)} -eq 0 ]]; then
+    DEFAULT_OUT=/root/work/nginx-console/releases
+else
+    DEFAULT_OUT=${HOME:-/tmp}/nginx-console-releases
+fi
+OUT_DIR=${OUT_DIR:-${DEFAULT_OUT}}
 BUILD=$(mktemp -d "${TMPDIR:-/tmp}/nginx-console-bundle.XXXXXX")
 trap 'rm -rf "${BUILD}"' EXIT
 

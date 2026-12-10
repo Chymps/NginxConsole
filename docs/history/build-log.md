@@ -1529,3 +1529,11 @@ site page show:
 `certonly` performs only the HTTP challenge; the vhost already points at the lineage, and the
 deploy hook reloads nginx. The site page shows it under "Names not covered by …" until the console
 sees the expanded certificate. 469 passed, 1 skipped; ruff clean.
+
+## bundle.sh works for a non-root builder (2026-12-10)
+
+`deploy/bundle.sh` defaulted its output to `/root/work/nginx-console/releases` even when run as a
+normal user, so a dev-box build died with "cannot create directory '/root'". It now defaults to
+`$HOME/nginx-console-releases` unless root, still accepts `OUT_DIR=...`, and resolves `REPO` before
+using it in the default `VERSION` (which was an unbound-variable failure under `set -u` when
+`VERSION` was not set).
