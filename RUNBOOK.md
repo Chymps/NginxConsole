@@ -134,8 +134,9 @@ call is made at all.
 
 | Symptom in the job output | Cause | What to do |
 |---|---|---|
-| `prereq_missing`, `CNAME not found` | the `_acme-challenge` CNAME is missing, stale, or was typed with a trailing dot | fix DNS on one.com, wait for TTL, preview again |
+| `prereq_missing`, `CNAME not found` | the `_acme-challenge` CNAME is missing, stale, has a trailing dot, or its owner is doubled (`_acme-challenge.<name>.<zone>`) | fix DNS on one.com, wait for TTL, preview again |
 | `prereq_missing`, `not registered` | the name was never registered with acme-dns on **this** host | press **Register** on the preview's prerequisites step, or run `prepare` on the host |
+| `TimeoutExpired: ... dig ...` or "DNS check unavailable" | the registration exists, but this host got no answer from its local resolver or from 1.1.1.1 in time | the CNAME target is already known — use §4.1 to create the record, then verify host DNS before pressing **Done** |
 | `hook_missing` | certbot's auth hook is missing or not executable on this host | reinstall with `deploy/install.sh` (it installs `/usr/local/bin/acme-dns-hook`); do not hand-copy one |
 | `certbot failed` (exit 4) | rate limit, a `_acme-challenge` TXT still present, or the acme-dns service is down | fix the cause first; retrying blindly burns rate limit |
 | `nginx -t` failed (exit 5) | the rendered vhost does not parse | nothing was reloaded: the previous vhost is back, the rejected file is archived under `/root/nginx-add-proxy/` |
@@ -145,6 +146,40 @@ call is made at all.
 The helper is the authority on all of this: `sudo nginx-add-proxy add ... --dry-run --json`
 reproduces any decision outside the console, and `inventory --json` shows what nginx really
 has.
+
+### 4.1 Recovering a CNAME that was never shown
+
+A registration is written and saved **before** the DNS check runs, so a failed or timed-out check
+does not lose it. The target is in `registrations.json` on the host whose console handled the
+**Register** click; the other host gets a copy through the `adopt` job. Do not press **Register**
+again: the name already has one account.
+
+On **each** host, print only the target for the name (this does not print credentials):
+
+    sudo python3 -c 'import json; print(json.load(open("/etc/letsencrypt/acme-dns/registrations.json")).get("haymo.planckly.com", {}).get("fulldomain", ""))'
+
+One host prints `<id>.auth.acme-dns.io`. At one.com create:
+
+    _acme-challenge.haymo.planckly.com  CNAME  <that target>
+
+If one.com asks for a host that is relative to the zone, enter `_acme-challenge.haymo` — **not**
+the full name. Entering the full name there saves
+`_acme-challenge.haymo.planckly.com.planckly.com`, which no resolver will ever query for the
+challenge.
+
+Then confirm from **each** host that at least one resolver answers — the local resolver is what the
+helper normally uses, and the public fallback is bounded now:
+
+    dig +time=2 +tries=1 +short CNAME _acme-challenge.haymo.planckly.com
+    dig +time=2 +tries=1 +short CNAME _acme-challenge.haymo.planckly.com @1.1.1.1
+
+Press **Done** on the step. If both commands are empty, fix name resolution/egress on that host
+before pressing Done; Done only re-runs the same check. If the local resolver answers, the check
+never needs 1.1.1.1, so a blocked public resolver cannot hold the run back.
+
+Releases from 2026-12-20 make the helper catch resolver timeouts and still return each name's
+`cname_target`, so the record stays visible even when the DNS check cannot complete. Deploy to
+both hosts (§9); the timeline marks such a step unverified rather than done.
 
 ## 5. Users
 

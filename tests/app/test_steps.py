@@ -191,6 +191,46 @@ def test_a_registered_name_without_its_record_shows_the_record_not_the_register_
     assert step["records"] == [{"name": "_acme-challenge.demo.planckly.com",
                                 "target": "demo.auth.acme-dns.io"}]
     assert "press Done" in step["note"]
+    assert "zone" in step["note"], \
+        "the host field of a DNS panel may be relative to the zone; pasting the full name doubles it"
+
+
+def test_a_failed_check_without_prereq_rows_is_not_reported_as_done():
+    """The timeout returned only an error. No rows is not evidence that the CNAME resolves."""
+    failed = {"schema": 1, "ok": False,
+              "error": {"code": "unexpected",
+                        "message": "TimeoutExpired: Command '['dig', ...]' timed out"}}
+    step = steps.steps_for(row(failed, "failed"), ADD, config())[0]
+    assert step["state"] == "failed", step
+    assert step["mark"] == "robot"
+    assert "unverified" in step["summary"]
+    assert "already has a registration" not in step["summary"]
+
+
+def test_a_dns_lookup_that_could_not_run_still_shows_the_record_and_done():
+    unavailable = result(prereqs=[
+        {"name": "demo.planckly.com", "required": True, "registered": True,
+         "cname_ok": False, "cname_check": "unavailable", "cname_target": "demo.auth.acme-dns.io",
+         "detail": "DNS check unavailable — the local resolver did not answer within 5s."},
+    ])
+    step = steps.steps_for(row(unavailable), ADD, config())[0]
+    assert step["kind"] == "user" and step["state"] == "waiting"
+    assert step["register"] == []
+    assert step["records"] == [{"name": "_acme-challenge.demo.planckly.com",
+                                "target": "demo.auth.acme-dns.io"}]
+    assert "press Done" in step["note"]
+    cell = step["table"]["rows"][0][2]
+    assert cell == {"text": "DNS check unavailable", "tone": "bad"}
+
+
+def test_a_failed_run_after_a_reused_certificate_does_not_mark_dns_failed():
+    """A reuse needs no DNS row; a later failure (here a bad upstream) is not a DNS failure."""
+    failed = result(ok=False, error={"code": "certbot_failed", "message": "boom"},
+                    cert={"mode": "reuse", "cert_name": "app.planckly.com", "foreign": True},
+                    prereqs=[])
+    step = steps.steps_for(row(failed, "failed"), ADD, config())[0]
+    assert step["state"] == "done", step
+    assert "already has a registration" in step["summary"]
 
 
 def test_a_step_that_cannot_be_done_yet_is_pending_with_its_number():

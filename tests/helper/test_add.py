@@ -253,6 +253,16 @@ def test_a_cached_miss_falls_back_to_a_public_resolver(env):
     assert any("@1.1.1.1" in argv for argv in asked), "the fallback query must have happened"
 
 
+def test_each_dig_call_has_its_own_deadline(env):
+    """Default dig retries (5s x 3) outlived the helper's old 10s subprocess timeout."""
+    env.register("bounded.planckly.com")
+    result = env.run("add", "bounded.planckly.com", "8080", "--dry-run", "--json")
+    assert result.rc == 0, result
+    asked = [call["argv"] for call in env.calls("dig")]
+    assert asked
+    assert all("+time=2" in argv and "+tries=1" in argv for argv in asked), asked
+
+
 def test_no_cert_writes_an_http_only_proxy(env):
     """VERIFY: proxy-only add, no DNS and no certbot; the operator runs the HTTP challenge later."""
     result = env.run("add", "plain.planckly.com", "8080", "--no-cert", "--json")

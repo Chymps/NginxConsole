@@ -1574,3 +1574,41 @@ packaging and README path tests extended. 488 passed, 1 skipped; ruff clean. The
 rebuilt from the release and its walkthrough passed every functional step (its final disk check
 needs the Docker API, which the sandboxed process cannot reach; the files were compared with
 `docker exec` instead).
+
+## A DNS lookup timeout no longer hides the CNAME to create (2026-12-20)
+
+Adding `haymo.planckly.com` in production registered the name, then the next dry run stopped with
+`TimeoutExpired: Command ['dig', '+short', 'CNAME', ..., '@1.1.1.1'] timed out after 10 seconds`.
+No CNAME target and no Register button appeared; instead the "Add the DNS record" step showed a
+green tick and "Every name already has a registration and a resolving CNAME."
+
+- **Cause:** `cname_target` called `dig` with default retries (5s × 3) under a 10s
+  `subprocess.run` timeout, and no handler for `TimeoutExpired`. A public resolver that dropped
+  packets therefore crashed the check before it returned any row. The catch-all emitted only
+  `{ok: false, error}`; `_prereqs` treated the empty `prereqs` list as success, and the target
+  that the registration already knew was never drawn. It also told the operator to create a record
+  that had already been made.
+- **Helper:** each `dig` now has `+time=2 +tries=1` and a 5s subprocess cap, and a timeout, a
+  failed `dig` or an `OSError` is recorded per resolver instead of raised. `check_prereqs` still
+  emits the name's `cname_target`; rows carry `cname_check` (`ok`, `missing`, `mismatch`,
+  `unavailable`, `not_checked`) and a diagnostic `detail`. A local timeout can still fall back
+  to 1.1.1.1, and a successful fallback after a local timeout says so.
+- **Timeline:** a failed result with no `prereqs` rows is now `failed — unverified`, never
+  `done`, when the change needs a certificate/DNS check. A change that reuses a certificate is
+  still `done`, so a later certbot failure is not mislabelled a DNS failure. The table shows
+  "DNS check unavailable" and, crucially, still shows the CNAME row and its Done button.
+- **Runbook:** §4.1 shows how to recover a CNAME that was never displayed: read only the
+  `fulldomain` from `registrations.json` on each host, create the record, verify from each host,
+  then press Done. It warns not to click Register again and that the check needs a resolving host.
+- **The record itself:** the follow-up showed the intended owner was NXDOMAIN in public DNS while
+  the record existed at `_acme-challenge.haymo.planckly.com.planckly.com`, and 1.1.1.1 was
+  unreachable from the host. The console's record note and §4.1 now warn that one.com's host field
+  is relative to the zone: entering the full name there doubles it. The timeout fix remains
+  necessary — a wrong record must still leave the target visible and the step truthful.
+- **Tests:** `test_a_dns_timeout_keeps_the_cname_target_to_create`,
+  `test_a_timeout_from_the_local_resolver_can_fall_back_to_the_public_one`,
+  `test_each_dig_call_has_its_own_deadline`,
+  `test_a_failed_check_without_prereq_rows_is_not_reported_as_done`,
+  `test_a_dns_lookup_that_could_not_run_still_shows_the_record_and_done`, and
+  `test_a_failed_run_after_a_reused_certificate_does_not_mark_dns_failed`. 494 passed, 1 skipped;
+  ruff clean.

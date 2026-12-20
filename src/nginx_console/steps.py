@@ -53,6 +53,11 @@ FAILURE_STEP = {
     "invalid_archive": "vhost",
 }
 
+# Some DNS panels append the zone to their host field. Pasting the full name there turns
+# _acme-challenge.<name> into _acme-challenge.<name>.<zone>, which no resolver will ever ask for.
+CNAME_NAME_HINT = (" If your provider appends the zone to the host field, enter only the part "
+                   "before it — the saved name must be exactly the one listed.")
+
 TITLES = {
     "prereqs": "Add the DNS record",
     "cert": "Issue or reuse the certificate",
@@ -113,6 +118,22 @@ def decorate(steps: list[dict]) -> list[dict]:
     return steps
 
 
+def _prereq_check_was_expected(request: ChangeRequest, result: dict,
+                                plan: dict | None) -> bool:
+    """Whether this change needs an acme-dns check, as far as its result or plan can say."""
+    cert = result.get("cert") or (plan or {}).get("cert") or {}
+    mode = cert.get("mode")
+    if mode in ("issue", "expand"):
+        return True
+    if mode in ("reuse", "covered", "none", "keep"):
+        return False
+    if getattr(request, "no_cert", False):
+        return False
+    if request.action == "extract-block":
+        return not getattr(request, "keep_cert", False)
+    return request.action in ("add", "add-names", "add-block", "issue-cert")
+
+
 def _prereqs(context, result: dict, request: ChangeRequest, plan: dict | None = None) -> dict:
     prereqs = result.get("prereqs") or []
     needed = [p for p in prereqs if p.get("required", True)]
@@ -132,11 +153,21 @@ def _prereqs(context, result: dict, request: ChangeRequest, plan: dict | None = 
             {"text": p.get("name") or "?"},
             {"text": "registered" if p.get("registered") else "not registered",
              "tone": "ok" if p.get("registered") else "bad"},
-            {"text": "ok" if p.get("cname_ok") else "no DNS entry found",
+            {"text": ("ok" if p.get("cname_ok") else
+                      "DNS check unavailable" if p.get("cname_check") == "unavailable" else
+                      "no DNS entry found"),
              "tone": "ok" if p.get("cname_ok") else "bad"},
         ] for p in needed],
     }
     if not prereqs:
+        if (result and not result.get("ok", True)
+                and _prereq_check_was_expected(request, result, plan)):
+            # The timeout crashed before check_prereqs returned its rows. This step's absence of
+            # data is not a passing check: saying "every name already has a registration and a
+            # resolving CNAME" here hid the CNAME the operator had just registered for.
+            return _step("prereqs", kind="auto", state="failed",
+                         summary="The check stopped before it reported a registration or CNAME — "
+                                 "this step is unverified.")
         return _step("prereqs", kind="auto", state="done" if result else "pending",
                      summary="Every name already has a registration and a resolving CNAME.")
     if blocked:
@@ -146,7 +177,8 @@ def _prereqs(context, result: dict, request: ChangeRequest, plan: dict | None = 
                    for p in blocked if p.get("registered")]
         note = ("Register the name here, then create the record it gives you."
                 if unregistered else
-                "Create the record at the DNS provider, then press Done — the check runs again.")
+                "Create the record at the DNS provider, then press Done — the check runs again."
+                + CNAME_NAME_HINT)
         return _step("prereqs", kind="user", state="waiting",
                      summary="%d of %d names are not ready yet." % (len(blocked), len(needed)),
                      table=table, note=note, records=records, register=unregistered)
@@ -278,7 +310,7 @@ def _register_steps(result: dict, request: ChangeRequest, context) -> list[dict]
                 "cannot do.",
         records=[{"name": row.get("cname"),
                   "target": row.get("target") or ""} for row in names],
-        note="Create the record, then press Done — the check runs again.",
+        note="Create the record, then press Done — the check runs again." + CNAME_NAME_HINT,
         rows=[(row.get("name", "?"), row.get("target") or "not registered") for row in names]))
     return steps
 

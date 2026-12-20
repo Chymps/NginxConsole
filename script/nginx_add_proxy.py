@@ -951,23 +951,60 @@ def registrations(ctx: Context) -> dict:
         return {}
 
 
-def cname_target(ctx: Context, name: str) -> tuple[str, str]:
-    """(target, who answered). A public resolver is asked when the local one has no answer.
+# A single dig invocation gets two seconds and one try; the subprocess itself is capped a little
+# above that. Without both limits a resolver that silently drops packets lets dig's own retry loop
+# (5s x 3 by default) run past the helper's subprocess timeout, and the TimeoutExpired used to
+# abort the whole prerequisite check before the operator was shown the CNAME target they needed.
+DNS_DIG_SECONDS = 2
+DNS_TRIES = 1
+DNS_LOOKUP_TIMEOUT_S = 5
 
-    A record created a minute ago can still be negatively cached by the host's resolver, and the
-    operator sees "CNAME not found" for a record that exists (REVIEW §4). The fallback also tells
-    them which server answered, so a resolver problem is visible rather than guessed at.
+
+def cname_lookup(ctx: Context, name: str) -> dict:
+    """Look for a name's CNAME on the local resolver, then at 1.1.1.1.
+
+    Returns target, source (who answered), answered (at least one resolver gave a real answer,
+    including "no record") and problems (resolvers that did not answer). A slow or unreachable
+    resolver is a problem to report, never an exception that discards the record to create:
+    the registration's target is known before this check runs, and it is what the operator needs
+    to see even when DNS cannot be queried from this host.
     """
     host = "_acme-challenge." + name
-    attempts = [(ctx.dig + ["+short", "CNAME", host], ""),
-                (ctx.dig + ["+short", "CNAME", host, "@1.1.1.1"], "1.1.1.1")]
-    for argv, resolver in attempts:
-        proc = run(argv, timeout=10)
+    problems: list[str] = []
+    answered = False
+    for resolver in ("", "1.1.1.1"):
+        label = resolver or "the local resolver"
+        argv = list(ctx.dig) + ["+short", "+time=%d" % DNS_DIG_SECONDS,
+                               "+tries=%d" % DNS_TRIES, "CNAME", host]
+        if resolver:
+            argv.append("@" + resolver)
+        try:
+            proc = run(argv, timeout=DNS_LOOKUP_TIMEOUT_S)
+        except subprocess.TimeoutExpired:
+            problems.append("%s did not answer within %ds"
+                            % (label, DNS_LOOKUP_TIMEOUT_S))
+            continue
+        except OSError as exc:
+            problems.append("%s: %s" % (label, exc))
+            continue
         lines = [line.strip().rstrip(".")
-                 for line in (proc.stdout or "").splitlines() if line.strip()]
+                 for line in (proc.stdout or "").splitlines()
+                 if line.strip() and not line.lstrip().startswith(";")]
         if lines:
-            return lines[0], (resolver or "the local resolver")
-    return "", ""
+            return {"target": lines[0], "source": label, "answered": True, "problems": problems}
+        if proc.returncode != 0:
+            detail = [line.strip() for line in (proc.stderr or "").splitlines() if line.strip()]
+            problems.append("%s failed (dig exit %d%s)"
+                            % (label, proc.returncode, (": " + detail[-1]) if detail else ""))
+            continue
+        answered = True
+    return {"target": "", "source": "", "answered": answered, "problems": problems}
+
+
+def cname_target(ctx: Context, name: str) -> tuple[str, str]:
+    """(target, who answered). Kept for callers that only need the resolved value."""
+    found = cname_lookup(ctx, name)
+    return found["target"], found["source"]
 
 
 def check_prereqs(ctx: Context, names: list[str], registered: dict) -> list[dict]:
@@ -975,20 +1012,51 @@ def check_prereqs(ctx: Context, names: list[str], registered: dict) -> list[dict
     for name in names:
         entry = registered.get(name)
         expected = (entry or {}).get("fulldomain", "")
-        actual, source = cname_target(ctx, name) if expected else ("", "")
+        found = (cname_lookup(ctx, name) if expected
+                 else {"target": "", "source": "", "answered": False, "problems": []})
+        actual = found["target"]
+        source = found["source"]
+        problems = found["problems"]
+        matched = bool(expected) and actual == expected.rstrip(".")
+        if not entry:
+            cname_check = "not_checked"
+        elif matched:
+            cname_check = "ok"
+        elif actual:
+            cname_check = "mismatch"
+        elif found["answered"]:
+            cname_check = "missing"
+        else:
+            cname_check = "unavailable"
         rows.append({
             "name": name,
             "required": True,
             "registered": bool(entry),
-            "cname_ok": bool(expected) and actual == expected.rstrip("."),
+            "cname_ok": matched,
+            "cname_check": cname_check,
             "cname_target": expected,
             "detail": "" if entry else "no acme-dns registration for this name",
         })
-        if entry and rows[-1]["cname_ok"] is False:
-            rows[-1]["detail"] = ("CNAME points at %s" % (actual or "nothing")) if actual \
-                else "CNAME not found (asked the local resolver and 1.1.1.1)"
-        elif entry and source and source != "the local resolver":
-            rows[-1]["detail"] = ("resolved by %s — the local resolver had no answer yet" % source)
+        row = rows[-1]
+        if matched:
+            if source and source != "the local resolver":
+                if problems:
+                    row["detail"] = ("resolved by %s — %s"
+                                     % (source, "; ".join(problems)))
+                else:
+                    row["detail"] = ("resolved by %s — the local resolver had no answer yet"
+                                     % source)
+        elif actual:
+            row["detail"] = "CNAME points at %s" % actual
+        elif problems:
+            if found["answered"]:
+                row["detail"] = ("CNAME not found (one resolver answered no); other lookup "
+                                 "failed: %s" % "; ".join(problems))
+            else:
+                row["detail"] = ("DNS check unavailable — %s. The record above is still the "
+                                 "one to create." % "; ".join(problems))
+        else:
+            row["detail"] = "CNAME not found (asked the local resolver and 1.1.1.1)"
     return rows
 
 

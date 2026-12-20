@@ -85,6 +85,48 @@ def test_managed_means_the_header_says_so_and_only_then(tmp_path):
     assert site("server {\n    # managed-by: nginx-add-proxy\n}\n").managed is False
 
 
+def test_a_dns_timeout_keeps_the_cname_target_to_create(monkeypatch):
+    """The timeout that hid haymo.planckly.com's CNAME: a slow resolver must not abort the check."""
+    import subprocess
+
+    helper = load()
+
+    def hung(argv, timeout=None, stdin=None):
+        raise subprocess.TimeoutExpired(argv, timeout)
+
+    monkeypatch.setattr(helper, "run", hung)
+    rows = helper.check_prereqs(
+        helper.Context({}), ["slow.planckly.com"],
+        {"slow.planckly.com": {"fulldomain": "slow.auth.acme-dns.io"}})
+    row = rows[0]
+    assert row["registered"] is True, "the registration is known before DNS is asked"
+    assert row["cname_target"] == "slow.auth.acme-dns.io", "the record to create must survive"
+    assert row["cname_check"] == "unavailable"
+    assert row["cname_ok"] is False
+    assert "still the one to create" in row["detail"]
+    assert "did not answer" in row["detail"]
+
+
+def test_a_timeout_from_the_local_resolver_can_fall_back_to_the_public_one(monkeypatch):
+    import subprocess
+
+    helper = load()
+
+    def answer_or_hang(argv, timeout=None, stdin=None):
+        if "@1.1.1.1" in argv:
+            return subprocess.CompletedProcess(argv, 0, "fast.auth.acme-dns.io\n", "")
+        raise subprocess.TimeoutExpired(argv, timeout)
+
+    monkeypatch.setattr(helper, "run", answer_or_hang)
+    and_then = helper.check_prereqs(
+        helper.Context({}), ["fast.planckly.com"],
+        {"fast.planckly.com": {"fulldomain": "fast.auth.acme-dns.io"}})[0]
+    assert and_then["cname_ok"] is True
+    assert and_then["cname_check"] == "ok"
+    assert "resolved by 1.1.1.1" in and_then["detail"]
+    assert "did not answer" in and_then["detail"], "the local resolver's failure stays visible"
+
+
 def test_an_unexpected_exception_rolls_back_the_write(tmp_path, monkeypatch):
     """VERIFY A8: the catch-all must not leave a written, untested vhost behind."""
     helper = load()
