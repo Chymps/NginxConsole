@@ -78,9 +78,9 @@ are host-local, and a new name must be applied on *both* hosts, one after the ot
 share one acme-dns TXT record per name, so never run issuance concurrently). So:
 
 - Every helper run is a row in `jobs` with a target `host`. An instance executes only jobs where
-  `host = HOST_ID`. A site change creates, per selected host, a `preview` job and then an `apply` job
-  that depends on it, all chained with `depends_on` in the configured host order; if one fails the
-  jobs after it are `cancelled`.
+  `host = HOST_ID`. A site change first chains a `preview` job for every selected host in configured
+  host order, then chains the `apply` jobs in that same order after **all** previews; if one fails
+  the jobs after it are `cancelled`. No host is written until every selected host's dry run passes.
 - Each instance runs `inventory --json` every 5 min, after every job, and on request, and stores
   the result in `host_snapshots`. Any instance therefore renders **both** hosts. The snapshot row
   doubles as a heartbeat (`taken_at`, `app_version`, `config_hash`).
@@ -710,12 +710,12 @@ For `add`, the first name is the primary. `upstream_host` must equal one of `con
    exact text the helper would write (rendered by the helper's own renderer, `vhostrender.py`, so it
    cannot drift), and the per-host timeline of steps, all pending, with **Begin Process**.
 2. **Begin Process** requires the step-up code (§6.5) and creates the whole chain in one group, in
-   configured host order: `preview(h1) → apply(h1) → preview(h2) → apply(h2)`. Each `apply` has
-   `depends_on` = its own `preview`, so a dry run that fails cancels the real run behind it and every
-   later host; `source_group` on the apply jobs is the group id, which the unique index
-   `(source_group, host)` uses to make a second real run per host per group impossible. Nothing is
-   written by a `preview` job; the real run runs the same validated arguments, created in the same
-   authorized request.
+   configured host order: `preview(h1) → preview(h2) → apply(h1) → apply(h2)`. `apply(h1)` depends on
+   `preview(h2)`, so a dry run that fails on any host cancels every real run before the first host
+   is written; `apply(h2)` then depends on `apply(h1)`. `source_group` on each apply is its own
+   preview's id, which the unique index `(source_group, host)` uses to make a second real run per
+   host per group impossible. Nothing is written by a `preview` job; the real run runs the same
+   validated arguments, created in the same authorized request.
 3. `GET /changes/{group}` shows one card per host: `Running on host: …`, a sentence naming the phase
    (dry run queued/in progress/failed, real run next/in progress/finished), the timeline, and a link to
    the job log of whichever job the card is showing. The page polls itself every 3 s while a job is
@@ -726,7 +726,8 @@ For `add`, the first name is the primary. `upstream_host` must equal one of `con
    user icon, a table of every name showing its acme-dns registration and its CNAME, a **Register**
    button for names with no registration) and, once the names are registered, the record with a
    **Copy** button and **Done**: `POST /changes/{group}/recheck` re-arms the chain with the same
-   stored arguments.
+   stored arguments for the hosts whose real run has not succeeded. A host already applied is
+   finished and is never re-run just because a later host needed another check.
    A chain that *stopped* on a step the helper runs gets the same **Done** on the host card, because
    the failure is fixed on the host (or by lifting a directive) and then the check and the change have
    to run again — and the card carries the helper's own sentence for why it stopped, plus a link to the
@@ -737,9 +738,10 @@ For `add`, the first name is the primary. `upstream_host` must equal one of `con
    `POST /changes/{group}/register` (step-up) does this: a name the cluster already knows is
    *adopted* here from the sealed row; a name nobody registered is registered here with
    `register --share` (the credentials come back in the JSON of a synchronous run that never reaches
-   the jobs table) and stored in `acme_registrations` sealed with the app key; then every other host
-   in the change gets an `adopt` job, chained before the new dry run, whose runner decrypts the row
-   and pipes it to `register --adopt` on **stdin** — never argv, never the job row, never `ps`.
+   the jobs table) and stored in `acme_registrations` sealed with the app key; then every other
+   unfinished host gets an `adopt` job, chained before the new dry runs, whose runner decrypts the
+   row and pipes it to `register --adopt` on **stdin** — never argv, never the job row, never `ps`.
+   Hosts that already applied the change are skipped by both the adopt chain and the new dry runs.
 6. `GET /jobs/{id}/stream` (SSE; `X-Accel-Buffering: no`, a `: ping` every 15 s) tails the output; the
    job page shows the stream and the final result (names, probes, archived path on rollback).
 

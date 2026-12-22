@@ -85,14 +85,20 @@ Testing a real issuance off production: see [TESTING.md](TESTING.md).
    `192.168.1.4`) plus the port the container publishes.
 2. The **review page** shows the vhost that will be written and, per host, the steps in order with
    **Begin Process** at the top. It has not run anything yet.
-3. **Begin Process** (TOTP unless the window is open) starts one chain per host: the helper runs
-   `--dry-run` first — checking the acme-dns registration, the CNAME, the certificate mode and the
-   rendered file — and only if that passes does the real run follow, automatically. Hosts run one at
-   a time, api01 first; a failure cancels everything after it. Each job streams the helper's own
-   output.
+3. **Begin Process** (TOTP unless the window is open) starts a two-phase chain. First the helper
+   runs `--dry-run` on **every** selected host, in configured host order, api01 first — checking the
+   acme-dns registration, the CNAME, the certificate mode and the rendered file. Only after every
+   host's check passes do the real runs start, one host at a time in the same order. A failed check
+   on any host cancels **every** real run, so no host is left half-applied because another host's
+   CNAME was not visible yet. Each job streams the helper's own output.
 
 A failed dry run is never a console bug: read the step that is marked. `prereq_missing` means the
 name is not registered or its CNAME does not resolve — see §3.
+
+**Done resumes; it does not redo finished hosts.** A real run that succeeded has already changed
+that host for this change. `Done` and `Register` now skip it, check only the hosts still
+unfinished, and never re-run `add` on a host that already has its site file. If a run stopped
+after one host applied, use §4.2.
 
 ## 3. Add a name to an existing site (and the prerequisites per name)
 
@@ -109,7 +115,8 @@ with the record and a **Copy** button. Then:
    with a TXT at the same name, so delete a stale TXT first.
 2. Confirm from **each** host: `dig +short CNAME _acme-challenge.shop.planckly.com`
 3. Press **Done** on the step. Nothing is issued until the CNAME resolves on every selected host;
-   that is what the first step checks.
+   that is what the first phase checks. Done re-runs only the hosts that have not already applied
+   this change.
 
 The CLI path still exists for a host with no console reachable, or for a batch:
 
@@ -180,6 +187,27 @@ never needs 1.1.1.1, so a blocked public resolver cannot hold the run back.
 Releases from 2026-12-20 make the helper catch resolver timeouts and still return each name's
 `cname_target`, so the record stays visible even when the DNS check cannot complete. Deploy to
 both hosts (§9); the timeline marks such a step unverified rather than done.
+
+### 4.2 One host has the site, the other does not
+
+Symptom: the site page says the site is **on api01** and pressing **Done** on the run page fails
+with `sites-available/<site> already exists — use add-names to extend it`. Before the
+2026-12-22 release, `Done` re-armed the whole chain. The earlier attempt had already created the
+site on api01, so the retry only collided with its own work and never reached api02.
+
+**Before that release is deployed (immediate recovery):** create the missing copy with **+ Add a
+site**, using the same name, upstream, port and max body that api01 has, and **untick api01** so
+only api02 is selected. The shared acme-dns registration is already on api02 and the CNAME is
+public, so api02's own dry run, certificate and vhost complete without touching api01. The site
+page then shows the site on both hosts. Do **not** press Register again.
+
+**Once both hosts run the 2026-12-22 release:** pressing **Done** on the original run is enough.
+It skips every host whose real run already succeeded, checks only the missing host (api02 in this
+example), and applies the change there.
+
+These are **alternatives, not steps to combine**. If you created api02 through a new Add Site,
+leave the old two-host run alone. Its history still has no successful apply for api02, so pressing
+Done there after the release would try to add api02 again and fail on the existing site file.
 
 ## 5. Users
 
@@ -319,8 +347,8 @@ the lift against the host rather than remember it. If it says **not loaded**, th
 does not include `conf.d/*.conf` and the lift would not take effect; fix that include first.
 
 A chain that stops is not a dead end: the run page shows the helper's sentence for why, and **Done**
-on that host re-runs the check and the change. Fix the step it points at first — the failed step is
-the one the timeline opens.
+on that host re-checks and applies only the hosts whose real run has not succeeded. Fix the step it
+points at first — the failed step is the one the timeline opens.
 
 The old file is never deleted, even when the move leaves it with no blocks: it stays valid and
 enabled, and removing it is a deliberate CLI act.

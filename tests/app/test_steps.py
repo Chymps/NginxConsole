@@ -207,6 +207,18 @@ def test_a_failed_check_without_prereq_rows_is_not_reported_as_done():
     assert "already has a registration" not in step["summary"]
 
 
+def test_an_existing_site_conflict_is_a_vhost_failure_not_a_dns_failure():
+    failed = {"schema": 1, "ok": False,
+              "error": {"code": "site_exists",
+                        "message": "sites-available/x already exists — use add-names"}}
+    steps_list = steps.steps_for(row(failed, "failed"), ADD, config())
+    by_key = {step["key"]: step for step in steps_list}
+    assert by_key["vhost"]["state"] == "failed"
+    assert by_key["prereqs"]["state"] == "pending", \
+        "the dry run stopped before it checked DNS; this is not an unverified DNS failure"
+    assert "DNS" not in by_key["prereqs"]["summary"]
+
+
 def test_a_dns_lookup_that_could_not_run_still_shows_the_record_and_done():
     unavailable = result(prereqs=[
         {"name": "demo.planckly.com", "required": True, "registered": True,
@@ -397,7 +409,7 @@ def test_the_run_state_says_which_part_of_the_chain_you_are_looking_at():
     assert "followed automatically" in _run_state(preview_ok, apply_ok)
     assert "The real run stopped" in _run_state(preview_ok, apply_failed)
     assert "The real run was cancelled" in _run_state(preview_failed, apply_cancelled)
-    assert "Cancelled: an earlier host" in _run_state(None, apply_cancelled)
+    assert "Cancelled: another host" in _run_state(None, apply_cancelled)
     assert "Queued" in _run_state(None, None)
 
 # ------------------------------------------------ the helper is not a .py file on a host

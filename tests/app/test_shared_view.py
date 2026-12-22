@@ -357,6 +357,46 @@ def test_a_successful_recheck_hides_the_previous_attempts_failure():
     assert "Back to site details" in page
 
 
+def test_an_applied_host_stays_finished_when_a_later_retry_fails():
+    """The production loop: api01 applied, then a retry re-ran `add` and said "site already exists".
+
+    That error is about work already done; the host must stay finished and offer no further Done.
+    """
+    t1 = "2026-12-22 10:00:00+00"
+    t2 = "2026-12-22 10:05:00+00"
+    ok = {"ok": True, "error": None, "prereqs": [],
+          "cert": {"mode": "issue", "cert_name": "influencer-voucher.planckly.com"},
+          "vhost": {"path": "/etc/nginx/sites-available/influencer-voucher.planckly.com",
+                    "action": "create"},
+          "nginx_test": {"ok": True}, "reload": {"ok": True}, "probes": []}
+    failed = {"ok": False, "error": {"code": "site_exists",
+                                     "message": "/etc/nginx/sites-available/x already exists"}}
+    rows = [
+        {"id": "1" * 8, "host": "api01", "kind": "preview", "status": "succeeded",
+         "exit_code": 0, "created_at": t1, "output": "", "args": {}, "result": ok},
+        {"id": "2" * 8, "host": "api01", "kind": "apply", "status": "succeeded",
+         "exit_code": 0, "created_at": t1, "output": "", "args": {}, "result": ok},
+        {"id": "3" * 8, "host": "api01", "kind": "preview", "status": "failed",
+         "exit_code": 6, "created_at": t2, "output": "", "args": {}, "result": failed},
+        {"id": "4" * 8, "host": "api01", "kind": "apply", "status": "cancelled",
+         "exit_code": None, "created_at": t2, "output": "", "args": {}, "result": None},
+    ]
+    change = ChangeRequest(action="add", names=["influencer-voucher.planckly.com"])
+    card = changes._cards(rows, change, config())[0]
+    assert card["succeeded"] is True
+    assert card["error"] == "", "the retry's site_exists error must not outlive the applied host"
+    assert card["retry"] is False
+    assert "Finished" in card["state"]
+    assert card["steps_row"]["kind"] == "apply" and card["steps_row"]["status"] == "succeeded"
+
+    page = render("change.html", group="abc", cards=[card], change=change,
+                  apply_title="Apply", stepped_up=True, pending=False,
+                  done_url="/sites/influencer-voucher.planckly.com")
+    assert "already exists" not in page
+    assert 'action="/changes/abc/recheck"' not in page
+    assert "Back to site details" in page
+
+
 def test_steps_come_from_the_apply_even_when_it_sorts_before_its_preview():
     """The two rows share a timestamp, so their order is not meaningful; the apply has the facts.
 

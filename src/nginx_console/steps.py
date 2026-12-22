@@ -24,7 +24,7 @@ FAILURE_STEP = {
     "nothing_to_add": "prereqs",
     "nothing_to_issue": "prereqs",
     "name_in_use": "prereqs",
-    "site_exists": "prereqs",
+    "site_exists": "vhost",
     "block_not_found": "extract",
     "shared_definition": "extract",
     "nothing_to_lift": "lift",
@@ -162,12 +162,18 @@ def _prereqs(context, result: dict, request: ChangeRequest, plan: dict | None = 
     if not prereqs:
         if (result and not result.get("ok", True)
                 and _prereq_check_was_expected(request, result, plan)):
-            # The timeout crashed before check_prereqs returned its rows. This step's absence of
-            # data is not a passing check: saying "every name already has a registration and a
-            # resolving CNAME" here hid the CNAME the operator had just registered for.
-            return _step("prereqs", kind="auto", state="failed",
-                         summary="The check stopped before it reported a registration or CNAME — "
-                                 "this step is unverified.")
+            code = ((result.get("error") or {}).get("code") or "")
+            if code == "unexpected" or FAILURE_STEP.get(code) == "prereqs":
+                # The check crashed before check_prereqs returned its rows. This step's absence
+                # of data is not a passing check: saying "every name already has a registration
+                # and a resolving CNAME" here hid the CNAME the operator had just registered.
+                return _step("prereqs", kind="auto", state="failed",
+                             summary="The check stopped before it reported a registration or "
+                                     "CNAME — this step is unverified.")
+            # A conflict found before the DNS step (for example `site_exists`): the timeline must
+            # not blame DNS for a check that never ran.
+            return _step("prereqs", kind="auto", state="pending",
+                         summary="The dry run stopped before this check reported.")
         return _step("prereqs", kind="auto", state="done" if result else "pending",
                      summary="Every name already has a registration and a resolving CNAME.")
     if blocked:

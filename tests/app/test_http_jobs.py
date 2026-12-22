@@ -10,9 +10,11 @@ from __future__ import annotations
 import uuid
 from types import SimpleNamespace
 
+from fastapi.responses import RedirectResponse
 from httpkit import BASE, client, config, make_app
 
 from nginx_console.routes import changes
+from nginx_console.validate import ChangeRequest
 
 
 async def test_the_stream_sends_the_lines_and_then_the_status(monkeypatch):
@@ -71,6 +73,82 @@ async def test_a_malformed_id_is_a_404_not_a_database_error(monkeypatch):
         assert (await http.get("/jobs/not-a-uuid/stream")).status_code == 404
         assert (await http.get("/changes/not-a-uuid")).status_code == 404
     assert pool.executed == [], "a malformed id must not reach the database"
+
+
+def _job_row(args, host, kind, status, ts, result=None):
+    return (uuid.uuid4(), host, kind, status, 0 if status == "succeeded" else None, result,
+            ts, ts, ts, "", args)
+
+
+async def test_done_resumes_only_a_host_that_has_not_applied(monkeypatch):
+    """api01 succeeded; a retry must not re-run `add` there and trip over its own site file."""
+    app, pool = make_app(monkeypatch)
+    group = uuid.uuid4()
+    args = ChangeRequest(action="add", names=["influencer-voucher.planckly.com"],
+                         upstream_host="localhost", port=3003, max_body="64m").as_args()
+    t1 = "2026-12-22 10:00:00+00"
+    t2 = "2026-12-22 10:05:00+00"
+    pool.rows = [
+        _job_row(args, "api01", "preview", "succeeded", t1),
+        _job_row(args, "api01", "apply", "succeeded", t1),
+        _job_row(args, "api02", "preview", "failed", t2,
+                 {"ok": False, "error": {"code": "prereq_missing", "message": "CNAME not found"}}),
+        _job_row(args, "api02", "apply", "cancelled", t2),
+    ]
+    seen = {}
+
+    async def fake_start(request, change, hosts, **kwargs):
+        seen["hosts"] = hosts
+        seen["group"] = kwargs.get("group")
+        return RedirectResponse("/changes/%s" % group, status_code=303)
+
+    monkeypatch.setattr(changes, "_start_run", fake_start)
+    async with client(app) as http:
+        response = await http.post("/changes/%s/recheck" % group, data={},
+                                   headers={"Origin": BASE})
+    assert response.status_code == 303
+    assert seen["hosts"] == ["api02"], "api01 is finished and must not be re-added"
+    assert seen["group"] == str(group)
+
+
+def test_pending_hosts_keep_configured_order_and_skip_applied_ones():
+    rows = [
+        {"host": "api02", "kind": "preview", "status": "failed"},
+        {"host": "api01", "kind": "apply", "status": "succeeded"},
+    ]
+    assert changes._pending_hosts(rows, config()) == ["api02"]
+
+
+def test_unregistered_names_ignore_finished_hosts_old_failures():
+    unregistered = {"prereqs": [{"name": "old.planckly.com", "required": True,
+                                 "registered": False}]}
+    rows = [{"host": "api01", "result": unregistered},
+            {"host": "api02", "result": {"prereqs": []}}]
+    assert changes._unregistered(rows) == ["old.planckly.com"]
+    assert changes._unregistered(rows, ["api02"]) == [], \
+        "a finished host's old prerequisite failure must not make the operator register again"
+
+
+async def test_done_with_every_host_applied_does_not_start_another_run(monkeypatch):
+    app, pool = make_app(monkeypatch)
+    group = uuid.uuid4()
+    args = ChangeRequest(action="add", names=["influencer-voucher.planckly.com"],
+                         upstream_host="localhost", port=3003, max_body="64m").as_args()
+    ts = "2026-12-22 10:00:00+00"
+    pool.rows = [
+        _job_row(args, "api01", "apply", "succeeded", ts),
+        _job_row(args, "api02", "apply", "succeeded", ts),
+    ]
+
+    async def should_not_start(*args, **kwargs):
+        raise AssertionError("an already-applied change must not be enqueued again")
+
+    monkeypatch.setattr(changes, "_start_run", should_not_start)
+    async with client(app) as http:
+        response = await http.post("/changes/%s/recheck" % group, data={},
+                                   headers={"Origin": BASE})
+    assert response.status_code == 303
+    assert response.headers["location"] == "/changes/%s" % group
 
 
 def test_an_adopt_result_does_not_drive_the_timeline():

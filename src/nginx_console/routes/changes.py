@@ -303,11 +303,11 @@ def _unified(current: str, new: str, path: str, change: ChangeRequest) -> str:
 
 async def _start_run(request: Request, request_obj: ChangeRequest, hosts: list[str],
                      *, after: str | None = None, group: str | None = None) -> RedirectResponse:
-    """Begin Process: one chain per host, dry run then real run, in the configured order.
+    """Begin Process: dry-run every selected host, then run the real change, in configured order.
 
     The step-up code was already checked by the caller, so this request is the authorization:
-    both jobs are created here, from one validated request, with the real run depending on the
-    dry run it was reviewed against.
+    both kinds of job are created here, from one validated request, with the real runs depending
+    on every host's dry run, not just their own.
 
     `group` reuses an existing group when the change is being *checked again* — after a DNS record
     was created, or a name registered. Staying in the same group is what keeps the run page one
@@ -585,9 +585,9 @@ def _run_state(preview: dict | None, apply_row: dict | None) -> str:
     if preview and preview["status"] == "running":
         return "Dry run in progress, checking this host. Nothing is written by it."
     if preview and preview["status"] == "succeeded":
-        return "Dry run passed — the real run is next on this host."
+        return "Dry run passed — the real run starts after every selected host passes its check."
     if apply_row and apply_row["status"] == "cancelled":
-        return "Cancelled: an earlier host failed first."
+        return "Cancelled: another host stopped the run first."
     return "Queued — waiting for this host's console."
 
 
@@ -706,10 +706,38 @@ def _adopt_state(row: dict | None) -> str:
     if status in ("queued", "running"):
         return "Copying the shared acme-dns registration to this host…"
     if status == "succeeded":
-        return "The shared acme-dns registration is on this host now — press Done to check again."
+        return ("The shared acme-dns registration is already on this host — nothing to register. "
+                "When the CNAME resolves from here, press Done to check again.")
     if status == "failed":
         return "Copying the shared acme-dns registration to this host failed — see its job log."
     return ""
+
+
+def _applied_hosts(rows: list[dict]) -> set[str]:
+    """Hosts whose real run has already succeeded for this change group.
+
+    A group accumulates attempts (Register, then Done, then Done again). Once an apply has
+    succeeded on a host, that host already holds this exact change; later attempts must not
+    re-run it, and `add` would refuse it with "site already exists".
+    """
+    return {row["host"] for row in rows
+            if row["kind"] == "apply" and row["status"] == "succeeded"}
+
+
+def _pending_hosts(rows: list[dict], config: Config) -> list[str]:
+    """The selected hosts still needing this change, in the configured order."""
+    present = {row["host"] for row in rows}
+    applied = _applied_hosts(rows)
+    return [host for host in config.hosts if host in present and host not in applied]
+
+
+def _applied_attempt(attempts: list[dict]) -> dict | None:
+    """The newest attempt whose real run succeeded, if the host is already applied."""
+    for attempt in reversed(attempts):
+        apply_row = attempt.get("apply")
+        if apply_row and apply_row["status"] == "succeeded":
+            return attempt
+    return None
 
 
 def _cards(rows: list[dict], change: ChangeRequest, config: Config) -> list[dict]:
@@ -738,9 +766,15 @@ def _cards(rows: list[dict], change: ChangeRequest, config: Config) -> list[dict
     for host in order:
         card = by_host[host]
         attempts = _attempts(card["jobs"])
-        attempt = attempts[-1] if attempts else {"preview": None, "apply": None}
+        # Once a host's real run has succeeded, that is the outcome this change has on it. A
+        # later retry (appended after a Done click) may fail with "site already exists" simply
+        # because it re-ran work already done; it must not turn a finished host red or offer
+        # another Done. Only an unfinished host shows its latest attempt.
+        applied = _applied_attempt(attempts)
+        visible = [applied] if applied else attempts
+        attempt = visible[-1] if visible else {"preview": None, "apply": None}
         preview_row, apply_row = attempt.get("preview"), attempt.get("apply")
-        steps_row = _steps_row(attempts) or card["result_row"] or apply_row or preview_row
+        steps_row = _steps_row(visible) or card["result_row"] or apply_row or preview_row
         busy = any(row["status"] in ("queued", "running") for row in card["jobs"])
         live = next((row for row in reversed(card["jobs"])
                      if row["status"] in ("queued", "running")), None)
@@ -837,11 +871,12 @@ def _site_key(change: ChangeRequest) -> str:
 
 @router.post("/changes/{group}/recheck")
 async def change_recheck(request: Request, group: str):
-    """'Done' on a step that needs the operator: start the same change again.
+    """'Done' on a step that needs the operator: resume the change on unfinished hosts.
 
-    It re-arms the whole chain — check, then run — because the record the operator had to create
-    is not something the console can verify after the fact. The step-up window is normally still
-    open from Begin Process, so this usually costs no code.
+    Only hosts without a successful real run get a new check and run. Re-running `add` on a host
+    that already applied it would fail with "site already exists" and block the host that still
+    needs the change. The step-up window is normally still open from Begin Process, so this
+    usually costs no code.
     """
     principal = auth.require_user(request)
     _uuid_or_404(group, "change group")
@@ -852,17 +887,25 @@ async def change_recheck(request: Request, group: str):
     if not rows:
         raise HTTPException(status_code=404, detail="no such change group")
     request_obj = ChangeRequest.from_args(rows[0]["args"])
-    hosts = [row["host"] for row in rows]
+    config: Config = request.app.state.config
+    hosts = _pending_hosts(rows, config)
     await auth.audit(request, "change.recheck",
                      detail={"group": group, "action": request_obj.action,
                              "names": request_obj.names, "hosts": hosts})
+    if not hosts:
+        # Every selected host already applied this request. Re-arming `add` would only fail with
+        # "site already exists"; there is nothing left to check.
+        return RedirectResponse("/changes/%s" % group, status_code=303)
     return await _start_run(request, request_obj, hosts, group=group)
 
 
-def _unregistered(rows: list[dict]) -> list[str]:
-    """The names the group's dry run reported as having no acme-dns registration."""
+def _unregistered(rows: list[dict], hosts: list[str] | None = None) -> list[str]:
+    """The names the pending hosts' dry runs reported as having no acme-dns registration."""
+    only = set(hosts) if hosts is not None else None
     names: list[str] = []
     for row in rows:
+        if only is not None and row.get("host") not in only:
+            continue
         result = row.get("result") or {}
         for prereq in (result.get("prereqs") or []):
             name = prereq.get("name")
@@ -880,7 +923,7 @@ async def change_register(request: Request, group: str):
 
     1. a name this cluster already knows is *adopted* here, from the sealed row;
     2. a name nobody has registered is registered here, `--share` so the credentials come back;
-    3. every other host in this change gets an `adopt` job, chained before the new dry run, so it
+    3. every other *unfinished* host gets an `adopt` job, chained before the new dry runs, so it
        ends up with the same account instead of a second one with a different CNAME target.
 
     The synchronous part is what keeps it inline: the CNAME target exists by the time the page comes
@@ -896,13 +939,19 @@ async def change_register(request: Request, group: str):
     if not rows:
         raise HTTPException(status_code=404, detail="no such change group")
     change = ChangeRequest.from_args(rows[0]["args"])
-    hosts = [row["host"] for row in rows]
+    # A host that already applied this change keeps its registration; re-running `add` there
+    # would only collide with the site file it wrote. Only the unfinished hosts need the account
+    # and the next check.
+    hosts = _pending_hosts(rows, config)
+    if not hosts:
+        raise HTTPException(status_code=409,
+                            detail="every host in this change has already applied it")
     # The click can land on any console behind the LB, including one that is not part of the
     # change. That is fine: the registration is done here, the credentials are sealed in the
-    # shared database, and an `adopt` job is queued for every *other* host in the change — which
-    # is all of them when this host is outside it (VERIFY A9). Refusing would leave a user behind
-    # one LB address with no way to finish.
-    names = _unregistered(rows)
+    # shared database, and an `adopt` job is queued for every *other* pending host — which is all
+    # of them when this host is outside it (VERIFY A9). Refusing would leave a user behind one LB
+    # address with no way to finish.
+    names = _unregistered(rows, hosts)
     if not names:
         raise HTTPException(status_code=409,
                             detail="every name on this change is already registered")
@@ -941,8 +990,8 @@ async def change_register(request: Request, group: str):
         for name, payload in payloads.items():
             await acmereg.save(pool, config.secret_key, name, payload, principal.id)
 
-    # Copy the account to the other hosts of this change; the chain starts after those jobs.
-    elsewhere = [host for host in dict.fromkeys(hosts) if host != config.host_id]
+    # Copy the account to the other unfinished hosts; the chain starts after those jobs.
+    elsewhere = [host for host in hosts if host != config.host_id]
     adopt_last = None
     for host in elsewhere:
         adopt_last = await jobs.enqueue(

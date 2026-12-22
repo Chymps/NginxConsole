@@ -69,11 +69,11 @@ async def queue_by_host(pool) -> dict[str, dict[str, int]]:
 
 async def enqueue_run(pool, *, group_id: str, hosts: list[str], user_id: str,
                       request: ChangeRequest, after: str | None = None) -> list[str]:
-    """One process per host: its dry run, then the real run, chained in host order.
+    """Two phases: every selected host's dry run, then every host's real run, in host order.
 
-    This is what Begin Process creates. The chain is the safety property: the real run's
-    `depends_on` is the dry run, so a dry run that fails cancels it rather than letting a
-    change through unchecked, and a failing host stops the ones after it.
+    This is what Begin Process creates. All dry runs come first, so a prerequisite failure on the
+    last host cancels every real run before the first host is written; the applies then run one at
+    a time, each depending on the previous one, so issuance never overlaps.
 
     Every row is inserted *with* its dependency and the whole chain commits once: a job that
     existed for even a moment without `depends_on` was claimable, so api02's dry run could start
@@ -83,16 +83,24 @@ async def enqueue_run(pool, *, group_id: str, hosts: list[str], user_id: str,
     last = after
     async with pool.connection() as conn:
         async with conn.cursor() as cur:
+            # Phase 1: every host's dry run, in host order. NONE of the applies is inserted yet,
+            # so a prerequisite failure on the last host cancels the whole change before the
+            # first host is written (the old preview/apply per host left api01 changed while
+            # api02 was still waiting for its CNAME).
+            previews: list[tuple[str, str]] = []
             for host in hosts:
                 preview = await _insert(cur, group_id=group_id, source_group=None, host=host,
                                         user_id=user_id, kind="preview", request=request,
                                         depends_on=last)
-                # `source_group` is the preview this run belongs to, not the group: a change can
-                # be re-checked in the same group, and the unique index (source_group, host) must
-                # then allow a second run rather than refuse it.
+                previews.append((host, preview))
+                last = preview
+            # Phase 2: the real runs, chained after EVERY preview. Each apply still records the
+            # preview it belongs to in `source_group`: a change can be re-checked in the same
+            # group, and the unique index (source_group, host) must then allow a second run.
+            for host, preview in previews:
                 apply_id = await _insert(cur, group_id=group_id, source_group=preview, host=host,
                                          user_id=user_id, kind="apply", request=request,
-                                         depends_on=preview)
+                                         depends_on=last)
                 last = apply_id
                 applies.append(apply_id)
             await conn.commit()

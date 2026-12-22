@@ -12,9 +12,11 @@ def request_() -> ChangeRequest:
                          site="app.planckly.com", block="app.planckly.com")
 
 
-async def test_the_whole_chain_is_one_insert_with_dependencies_and_one_commit():
+async def test_every_host_is_checked_before_any_host_is_changed():
+    """The run cannot leave api01 applied while api02 is still waiting for its CNAME."""
     pool = FakePool()
-    pool.next_row = (uuid.uuid4(),)
+    ids = [str(uuid.uuid4()) for _ in range(4)]
+    pool.next_rows = [(item,) for item in ids]
     applies = await jobs.enqueue_run(pool, group_id=uuid.uuid4(), hosts=["api01", "api02"],
                                      user_id=str(uuid.uuid4()), request=request_())
     inserts = [(sql, params) for sql, params in pool.executed if sql.startswith("INSERT INTO jobs")]
@@ -22,10 +24,13 @@ async def test_the_whole_chain_is_one_insert_with_dependencies_and_one_commit():
     assert all("depends_on" in sql for sql, _ in inserts)
     assert pool.commits == 1, "one transaction, so no window where a job has no dependency"
     assert len(applies) == 2
-    # each dry run depends on the previous host's real run; each real run on its own dry run
+    assert [(params[2], params[4]) for _sql, params in inserts] == [
+        ("api01", "preview"), ("api02", "preview"), ("api01", "apply"), ("api02", "apply")]
     depends = [params[7] for _sql, params in inserts]
-    assert depends[0] is None
-    assert depends[2] == depends[1]
+    assert depends == [None, ids[0], ids[1], ids[2]], \
+        "preview 2 follows preview 1; apply 1 waits for BOTH previews; apply 2 follows apply 1"
+    assert [params[1] for _sql, params in inserts[2:]] == ids[:2], \
+        "each real run still names the preview it belongs to"
 
 
 async def test_an_adopt_job_can_carry_its_dependency_in_the_insert():

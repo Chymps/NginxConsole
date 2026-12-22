@@ -1612,3 +1612,40 @@ green tick and "Every name already has a registration and a resolving CNAME."
   `test_a_dns_lookup_that_could_not_run_still_shows_the_record_and_done`, and
   `test_a_failed_run_after_a_reused_certificate_does_not_mark_dns_failed`. 494 passed, 1 skipped;
   ruff clean.
+
+## Done re-added api01, so api02 never got the site (2026-12-22)
+
+Adding `influencer-voucher.planckly.com` to api01 and api02: api01 was registered, its CNAME was
+created, its dry run passed and its real run created the certificate and site. api02 had the
+shared registration copied to it, but its dry run reported "no DNS entry found" (its own resolver
+had not caught up). Pressing **Done** re-armed the whole chain: api01's fresh dry run now failed
+`site_exists — use add-names to extend it`, api02 never ran, and the site page said "on api01".
+
+Three defects combined; fixing only one would leave the trap open.
+
+- **The run applied host one before checking host two.** `enqueue_run` chained
+  `preview(h1) → apply(h1) → preview(h2) → apply(h2)`, so a CNAME visible to api01 but not yet to
+  api02 let api01 change first. It now chains **all** previews in host order, then the applies in
+  host order after every preview. A failure in any dry run cancels every real run.
+- **Done re-ran hosts already applied.** `change_recheck` took the hosts from the group and
+  re-armed all of them; `add` is not idempotent and refuses an existing site. New
+  `_pending_hosts` excludes hosts with a succeeded `apply`; both recheck and register use it, and
+  registration/adopt jobs go only to unfinished hosts. With every host applied, Done redirects
+  without enqueueing anything.
+- **The page kept showing the retry's self-inflicted failure.** `_cards` now displays the newest
+  attempt whose real run succeeded and ignores later attempts on that host; an applied host stays
+  finished and offers no Done. The adopt message now says there is nothing to register and points
+  at the CNAME check. Simultaneously, `site_exists` is a `vhost` failure, not a DNS one, and a
+  dry run that stopped before the DNS check shows the DNS step as pending rather than
+  `failed — unverified`.
+- **Runbook:** §2 and §3 state the two-phase order and that Done resumes only unfinished hosts;
+  §4.2 covers the partial-host state, including the immediate recovery before this release (add
+  the site on api02 only) and the post-release Done behaviour.
+- **Tests:** `test_every_host_is_checked_before_any_host_is_changed`,
+  `test_done_resumes_only_a_host_that_has_not_applied`,
+  `test_done_with_every_host_applied_does_not_start_another_run`,
+  `test_pending_hosts_keep_configured_order_and_skip_applied_ones`,
+  `test_unregistered_names_ignore_finished_hosts_old_failures`,
+  `test_an_applied_host_stays_finished_when_a_later_retry_fails`, and
+  `test_an_existing_site_conflict_is_a_vhost_failure_not_a_dns_failure`. 500 passed, 1 skipped;
+  ruff clean.
