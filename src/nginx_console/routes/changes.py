@@ -12,7 +12,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse, StreamingResponse
 
 from .. import acmereg, auth, helper, jobs, vhostrender
 from ..config import Config
-from ..steps import steps_for
+from ..steps import group_prereqs, steps_for
 from ..validate import (
     ChangeRequest,
     Invalid,
@@ -39,6 +39,13 @@ def _render(request: Request, name: str, context: dict, status_code: int = 200):
     context.setdefault("tz_mode", getattr(request.state, "tz_mode", "local"))
     return request.app.state.templates.TemplateResponse(request, name, context,
                                                        status_code=status_code)
+
+
+def _stored_change(rows: list[dict]) -> ChangeRequest:
+    """The change a group belongs to, without a per-host `dns_checked` job option."""
+    args = dict(rows[0].get("args") or {})
+    args.pop("dns_checked", None)
+    return ChangeRequest.from_args(args)
 
 
 def _uuid_or_404(value: str, what: str = "job") -> None:
@@ -233,6 +240,11 @@ async def _confirm(request: Request, config: Config, change: ChangeRequest, form
                          "output": "", "id": "plan"}, change, config, plan=plan)
         for host in hosts
     }
+    # DNS is shared by every host. Fold the planned per-host prerequisite into one step above
+    # the host cards, and leave the cards with only their host-specific work.
+    dns_step = group_prereqs([step for host_steps in steps.values() for step in host_steps])
+    for host_steps in steps.values():
+        host_steps[:] = [step for step in host_steps if step["key"] != "prereqs"]
     if change.action in ("extract-block", "lift-shared", "restore"):
         # The files are computed by the helper from the file it is about to change; rendering
         # them here would be a second implementation. The steps after the dry run show both diffs.
@@ -264,7 +276,7 @@ async def _confirm(request: Request, config: Config, change: ChangeRequest, form
         "change": change, "summary": _summary(change),
         "preview": preview,
         "action": request.url.path, "cancel": cancel,
-        "hosts": hosts, "hosts_selected": hosts, "steps": steps,
+        "hosts": hosts, "hosts_selected": hosts, "steps": steps, "dns_step": dns_step,
         "stepped_up": principal.stepped_up if principal else False,
         "names": "\n".join(change.names),
         "cert_command": cert_command,
@@ -834,8 +846,13 @@ async def change_page(request: Request, group: str):
     if not rows:
         raise HTTPException(status_code=404, detail="no such change group")
     config: Config = request.app.state.config
-    change = ChangeRequest.from_args(rows[0]["args"])
+    change = _stored_change(rows)
     cards = _cards(rows, change, config)
+    # One DNS task for the change, above all host cards. The per-host cards keep only the work
+    # that is actually specific to that API server (certificate, vhost, test, reload, probe).
+    dns_step = group_prereqs([step for card in cards for step in card["steps"]])
+    for card in cards:
+        card["steps"] = [step for step in card["steps"] if step["key"] != "prereqs"]
     pending = any(row["status"] in ("queued", "running") for row in rows)
     # Everything finished on every host: the change is over, so send the operator to what it made.
     done_url = ""
@@ -851,7 +868,7 @@ async def change_page(request: Request, group: str):
         if site_key:
             done_url = "/sites/%s" % site_key
     return _render(request, "change.html", {
-        "group": group, "cards": cards, "change": change,
+        "group": group, "cards": cards, "change": change, "dns_step": dns_step,
         "apply_title": "Register" if change.action == "register" else "Apply",
         "stepped_up": principal.stepped_up if principal else False,
         "pending": pending, "done_url": done_url,
@@ -886,7 +903,7 @@ async def change_recheck(request: Request, group: str):
     rows = await _group_jobs(pool, group)
     if not rows:
         raise HTTPException(status_code=404, detail="no such change group")
-    request_obj = ChangeRequest.from_args(rows[0]["args"])
+    request_obj = _stored_change(rows)
     config: Config = request.app.state.config
     hosts = _pending_hosts(rows, config)
     await auth.audit(request, "change.recheck",
@@ -938,7 +955,7 @@ async def change_register(request: Request, group: str):
     rows = await _group_jobs(pool, group)
     if not rows:
         raise HTTPException(status_code=404, detail="no such change group")
-    change = ChangeRequest.from_args(rows[0]["args"])
+    change = _stored_change(rows)
     # A host that already applied this change keeps its registration; re-running `add` there
     # would only collide with the site file it wrote. Only the unfinished hosts need the account
     # and the next check.

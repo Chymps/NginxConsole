@@ -6,12 +6,23 @@
 {% if pending %}<meta http-equiv="refresh" content="3">{% endif %}
 <div class="page-head">
   <h1>{{ 'Registering names' if apply_title == 'Register' else 'Run' }}</h1>
-  <p class="sub">One chain per host: a check first, then the change itself. What each step ran is
-    in its details; the helper's raw output is in the host's job log.</p>
+  <p class="sub">One shared DNS step, then every host checks and runs its change in order. What each
+    step ran is in its details; the helper's raw output is in the host's job log.</p>
 </div>
 
 {% if done_url %}
 <p class="ok">Finished on every host.</p>
+{% endif %}
+
+{% if dns_step %}
+<section class="card hostcard dns-shared">
+  <div class="hostcard-head">
+    <h2>DNS setup <span class="muted small">shared by every host</span></h2>
+  </div>
+  <p class="run-state">One acme-dns registration and one CNAME per name — the same record serves
+    every host.</p>
+  {{ timeline([dns_step], group=group, stepped_up=stepped_up, busy=pending) }}
+</section>
 {% endif %}
 
 {% for card in cards %}
@@ -38,7 +49,7 @@
     <span class="hint otp-note" hidden>six digits, spaces are fine</span>
     {% endif %}
     <button class="button primary"
-            title="Fix the step marked red, then run the check and the change again on every host">Done</button>
+            title="Fix the step marked red, then re-check and apply only the unfinished hosts">Done</button>
   </form>
   {% endif %}
 

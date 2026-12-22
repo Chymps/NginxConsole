@@ -192,6 +192,100 @@ def _prereqs(context, result: dict, request: ChangeRequest, plan: dict | None = 
                  summary="Every name is registered and its CNAME resolves.", table=table)
 
 
+def group_prereqs(host_steps: list[dict]) -> dict | None:
+    """One DNS prerequisite for the whole change, folded from every host's prereq step.
+
+    The acme-dns account and the CNAME belong to a *name*, not an API host. The console checks
+    the shared CNAME on the first host and tells later hosts it already passed, so the operator
+    must see one table, one record and one Register/Done action — not the same task per host.
+    Returns None once every host is done (or DNS is not needed), so the run page can show the
+    shared step only while it still needs attention.
+    """
+    steps = [step for step in host_steps if step.get("key") == "prereqs"]
+    if not steps:
+        return None
+    register: list[str] = []
+    records: dict[str, dict] = {}
+    entries: dict[str, list[tuple[str, str]]] = {}
+    for step in steps:
+        for name in step.get("register") or []:
+            if name not in register:
+                register.append(name)
+        for rec in step.get("records") or []:
+            name = rec.get("name")
+            if not name:
+                continue
+            prior = records.get(name)
+            if prior is None or (not prior.get("target") and rec.get("target")):
+                records[name] = {"name": name, "target": rec.get("target") or ""}
+        for line in (step.get("table") or {}).get("rows") or []:
+            if len(line) < 3:
+                continue
+            name = line[0].get("text") or "?"
+            entries.setdefault(name, []).append((line[1].get("text") or "",
+                                                  line[2].get("text") or ""))
+
+    rows = []
+    for name, host_entries in entries.items():
+        registered = bool(host_entries) and all(reg == "registered" for reg, _c in host_entries)
+        # A host missing its local credentials reports no CNAME for that reason, not because the
+        # shared record is absent; only hosts that have the account contribute a CNAME verdict.
+        verdicts = [cname for reg, cname in host_entries if reg == "registered"]
+        cname = next((text for text in verdicts if text != "ok"),
+                     "ok" if verdicts else "not checked")
+        rows.append([
+            {"text": name},
+            {"text": "registered" if registered else "not registered",
+             "tone": "ok" if registered else "bad"},
+            {"text": cname, "tone": "ok" if cname == "ok" else "bad"},
+        ])
+
+    all_skipped = all(step.get("state") == "skipped" for step in steps)
+    needs_operator = bool(register) or any(
+        step.get("kind") == "user" and step.get("state") == "waiting" for step in steps)
+    failed = [step for step in steps if step.get("state") == "failed"]
+    pending = [step for step in steps if step.get("state") == "pending"]
+    if all_skipped:
+        return None
+    if needs_operator:
+        state, kind = "waiting", "user"
+    elif failed:
+        state, kind = "failed", "auto"
+    elif pending:
+        state, kind = "pending", "auto"
+    else:
+        return None
+
+    if register:
+        summary = ("%d name%s still need%s an acme-dns account — register once and the console "
+                   "copies it to every selected host."
+                   % (len(register), "" if len(register) == 1 else "s",
+                      "s" if len(register) == 1 else ""))
+        note = ("Register the missing name%s once here; the console copies the same account to "
+                "every selected host." % ("" if len(register) == 1 else "s"))
+        if records:
+            note += " Create the listed record once at the DNS provider."
+    elif state == "waiting":
+        summary = ("The CNAME is not ready yet. Create it once and press Done — it is the same "
+                   "record for every host.")
+        note = ("Create the record once at the DNS provider, then press Done. The same CNAME is "
+                "checked for the whole change, not recreated per host." + CNAME_NAME_HINT)
+    elif state == "failed":
+        summary = next((step.get("summary") for step in failed if step.get("summary")),
+                       "The shared DNS check failed — see the host card.")
+        note = ""
+    else:
+        summary = next((step.get("summary") for step in pending if step.get("summary")),
+                       "The dry run checks each name's registration and CNAME before anything "
+                       "is written.")
+        note = ""
+    step = _step("prereqs", kind=kind, state=state, summary=summary,
+                 table={"columns": ["Name", "acme-dns registration", "CNAME"], "rows": rows},
+                 records=list(records.values()), register=register, note=note)
+    _mark(step)
+    return step
+
+
 def _cert(context, config: Config, result: dict, request: ChangeRequest,
           plan: dict | None = None) -> dict:
     planned = plan or {}

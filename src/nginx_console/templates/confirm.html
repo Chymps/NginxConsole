@@ -49,13 +49,24 @@
 </section>
 {% endif %}
 
+{% if dns_step %}
+<section class="card hostcard dns-shared">
+  <div class="hostcard-head">
+    <h2>DNS setup <span class="muted small">shared by every host</span></h2>
+  </div>
+  <p class="run-state">One acme-dns registration and one CNAME per name. It is checked once, before
+    any host is changed.</p>
+  {{ timeline([dns_step]) }}
+</section>
+{% endif %}
+
 {% for host in hosts %}
 <section class="card hostcard">
   <div class="hostcard-head">
     <h2>Running on host: <span class="mono">{{ host }}</span></h2>
   </div>
-  <p class="run-state">These steps run in this order. The first one checks this host; only if it
-    passes does the change itself run.</p>
+  <p class="run-state">After the shared DNS step, these host-specific steps run in this order. The
+    dry run checks this host before its change is allowed to run.</p>
   {{ timeline(steps[host]) }}
 </section>
 {% endfor %}

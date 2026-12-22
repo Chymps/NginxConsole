@@ -127,6 +127,29 @@ def test_a_timeout_from_the_local_resolver_can_fall_back_to_the_public_one(monke
     assert "did not answer" in and_then["detail"], "the local resolver's failure stays visible"
 
 
+def test_a_host_trusting_the_shared_cname_check_does_not_dig(monkeypatch):
+    """Later hosts still check their own credentials and hook, but must not repeat DNS."""
+    helper = load()
+    calls = []
+
+    def fail(*args, **kwargs):
+        calls.append(args)
+        raise AssertionError("a shared CNAME check must not run dig again on this host")
+
+    monkeypatch.setattr(helper, "run", fail)
+    ctx = helper.Context({})
+    ctx.dns_checked = True
+    rows = helper.check_prereqs(
+        ctx, ["shared.planckly.com"], {"shared.planckly.com": {"fulldomain": "shared.auth.acme-dns.io"}})
+    assert calls == []
+    assert rows[0]["cname_ok"] is True
+    assert rows[0]["cname_check"] == "shared"
+    assert "already checked once" in rows[0]["detail"]
+    missing = helper.check_prereqs(ctx, ["missing.planckly.com"], {})[0]
+    assert missing["registered"] is False and missing["cname_ok"] is False, \
+        "a missing local registration is still a failure on this host"
+
+
 def test_an_unexpected_exception_rolls_back_the_write(tmp_path, monkeypatch):
     """VERIFY A8: the catch-all must not leave a written, untested vhost behind."""
     helper = load()

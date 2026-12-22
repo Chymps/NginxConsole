@@ -20,6 +20,11 @@ BODY_RE = re.compile(r"^[1-9][0-9]{0,5}[kKmMgG]?$")
 SITE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,199}$")
 MAX_NAMES = 25
 
+# Actions whose helper dry run checks the shared DNS prerequisite (registration + CNAME).
+# The console performs that check once with the first host; every later host is told the check
+# already passed, so it still verifies local credentials and the hook but does not repeat dig.
+DNS_SHARED_ACTIONS = ("add", "add-names", "add-block", "issue-cert", "extract-block")
+
 
 def split_command(raw: str) -> list[str]:
     """A configured command, possibly with arguments (development runs the helper
@@ -150,6 +155,10 @@ class ChangeRequest:
     share: bool = False              # register: include the credentials so another host can adopt
     keep_cert: bool = False          # extract-block: move the block but keep its current lineage
     no_cert: bool = False            # add: HTTP-only proxy; the operator gets the certificate
+    # Console-internal, per-host job option: another host has already checked the shared CNAME
+    # for this change. It never changes what the operator fills in, and the UI strips it when
+    # reconstructing the base request.
+    dns_checked: bool = False
     extra: dict = field(default_factory=dict, compare=False)
 
     def as_args(self) -> dict:
@@ -179,6 +188,8 @@ class ChangeRequest:
             # Only the console's inline path sets this; the flag is part of the args hash so two
             # different registrations never collide on one job row.
             payload["share"] = True
+        if self.dns_checked and self.action in DNS_SHARED_ACTIONS:
+            payload["dns_checked"] = True
         return payload
 
     def canonical(self) -> str:
@@ -206,6 +217,7 @@ class ChangeRequest:
             share=bool(args.get("share")),
             keep_cert=bool(args.get("keep_cert")),
             no_cert=bool(args.get("no_cert")),
+            dns_checked=bool(args.get("dns_checked")),
         )
 
 
@@ -342,6 +354,8 @@ def helper_argv(request: ChangeRequest, helper: str, *, dry_run: bool) -> list[s
         argv = cmd + ["restore", str(request.site), str(request.archive)]
     else:
         raise Invalid("action", "unknown action %r" % request.action)
+    if getattr(request, "dns_checked", False) and request.action in DNS_SHARED_ACTIONS:
+        argv.append("--dns-checked")
     if dry_run:
         argv.append("--dry-run")
     argv.append("--json")

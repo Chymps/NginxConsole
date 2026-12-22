@@ -81,6 +81,9 @@ share one acme-dns TXT record per name, so never run issuance concurrently). So:
   `host = HOST_ID`. A site change first chains a `preview` job for every selected host in configured
   host order, then chains the `apply` jobs in that same order after **all** previews; if one fails
   the jobs after it are `cancelled`. No host is written until every selected host's dry run passes.
+  The CNAME is DNS shared by the names, so only the **first** host in the chain performs that lookup;
+  the later hosts are invoked with `--dns-checked` and still check their local acme-dns credentials
+  and hook, but do not repeat `dig`.
 - Each instance runs `inventory --json` every 5 min, after every job, and on request, and stores
   the result in `host_snapshots`. Any instance therefore renders **both** hosts. The snapshot row
   doubles as a heartbeat (`taken_at`, `app_version`, `config_hash`).
@@ -319,7 +322,10 @@ live in `tests/app/test_validate.py`.
    equals the registered fulldomain. Missing → exit 3 `prereq_missing` with per-name detail. The
    installed auth hook (`/usr/local/bin/acme-dns-hook`) must also be executable, else exit 3
    `hook_missing` — the console's timeline marks that as the certificate step, because the DNS
-   check already passed. Never print `registrations.json` contents.
+   check already passed. Never print `registrations.json` contents. The console's later hosts for
+   one change pass `--dns-checked`: the helper still requires this host's local registration and
+   hook (so a missing credential copy is caught), but it skips the CNAME lookup because the first
+   host checked that shared DNS record once.
 5. `--dry-run`: emit the plan (§5.6) and stop. No certbot, no writes.
 6. Issue (if needed), write the vhost via temp file + rename, symlink, `nginx -t` (failure → remove
    symlink, archive the file, exit 5), reload, loopback probe of **every name** with
@@ -708,26 +714,32 @@ For `add`, the first name is the primary. `upstream_host` must equal one of `con
 
 1. The form posts to its own route. Without a `confirmed` field it renders a **review page**: the
    exact text the helper would write (rendered by the helper's own renderer, `vhostrender.py`, so it
-   cannot drift), and the per-host timeline of steps, all pending, with **Begin Process**.
+   cannot drift), the one shared DNS step, and the per-host host-specific timeline of steps, all
+   pending, with **Begin Process**.
 2. **Begin Process** requires the step-up code (§6.5) and creates the whole chain in one group, in
    configured host order: `preview(h1) → preview(h2) → apply(h1) → apply(h2)`. `apply(h1)` depends on
    `preview(h2)`, so a dry run that fails on any host cancels every real run before the first host
    is written; `apply(h2)` then depends on `apply(h1)`. `source_group` on each apply is its own
    preview's id, which the unique index `(source_group, host)` uses to make a second real run per
    host per group impossible. Nothing is written by a `preview` job; the real run runs the same
-   validated arguments, created in the same authorized request.
+   validated arguments, created in the same authorized request. The first host's request has the
+   normal DNS prerequisite check; every later host's request carries the console-internal
+   `dns_checked` flag, which skips only the CNAME lookup (`--dns-checked`), not the local
+   registration or auth-hook checks.
 3. `GET /changes/{group}` shows one card per host: `Running on host: …`, a sentence naming the phase
    (dry run queued/in progress/failed, real run next/in progress/finished), the timeline, and a link to
    the job log of whichever job the card is showing. The page polls itself every 3 s while a job is
    pending.
 4. **A dry run is the check, and it fails on unmet prerequisites** — a missing acme-dns registration or
-   a CNAME that does not resolve makes it exit 3 with the full prerequisite table (§5.5), which is what
-   stops the chain before a certificate call. The step that needs the operator is drawn as theirs (a
-   user icon, a table of every name showing its acme-dns registration and its CNAME, a **Register**
-   button for names with no registration) and, once the names are registered, the record with a
-   **Copy** button and **Done**: `POST /changes/{group}/recheck` re-arms the chain with the same
-   stored arguments for the hosts whose real run has not succeeded. A host already applied is
-   finished and is never re-run just because a later host needed another check.
+   an unresolved CNAME makes it exit 3 with the full prerequisite table (§5.5), stopping the chain
+   before a certificate call. Because registration and CNAME are per name, the operator-facing DNS
+   step is **one change-level step above the host cards**, not one per host: a user icon, one table
+   of every name showing its acme-dns registration and CNAME, one **Register** button for names with
+   no registration, and, once registered, one record per name with a **Copy** button and one
+   **Done**. `POST /changes/{group}/recheck` re-arms the chain with the same stored arguments for
+   the hosts whose real run has not succeeded. A host already applied is finished and is never
+   re-run just because a later host needed another check. Host cards show only their host-specific
+   steps (certificate, vhost, test, reload, probe).
    A chain that *stopped* on a step the helper runs gets the same **Done** on the host card, because
    the failure is fixed on the host (or by lifting a directive) and then the check and the change have
    to run again — and the card carries the helper's own sentence for why it stopped, plus a link to the

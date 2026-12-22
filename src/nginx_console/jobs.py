@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from dataclasses import replace
 
 from psycopg import errors
 
@@ -81,25 +82,32 @@ async def enqueue_run(pool, *, group_id: str, hosts: list[str], user_id: str,
     """
     applies: list[str] = []
     last = after
+    base = replace(request, dns_checked=False)
     async with pool.connection() as conn:
         async with conn.cursor() as cur:
             # Phase 1: every host's dry run, in host order. NONE of the applies is inserted yet,
             # so a prerequisite failure on the last host cancels the whole change before the
             # first host is written (the old preview/apply per host left api01 changed while
             # api02 was still waiting for its CNAME).
-            previews: list[tuple[str, str]] = []
-            for host in hosts:
+            #
+            # The CNAME is shared DNS, not a per-host setting. The first host checked does the
+            # real lookup; later hosts are told it already passed, so they still verify their
+            # local acme-dns credentials and hook but do not repeat dig (and cannot fail on a
+            # stale local resolver cache).
+            previews: list[tuple[str, str, ChangeRequest]] = []
+            for index, host in enumerate(hosts):
+                per_host = base if index == 0 else replace(base, dns_checked=True)
                 preview = await _insert(cur, group_id=group_id, source_group=None, host=host,
-                                        user_id=user_id, kind="preview", request=request,
+                                        user_id=user_id, kind="preview", request=per_host,
                                         depends_on=last)
-                previews.append((host, preview))
+                previews.append((host, preview, per_host))
                 last = preview
             # Phase 2: the real runs, chained after EVERY preview. Each apply still records the
             # preview it belongs to in `source_group`: a change can be re-checked in the same
             # group, and the unique index (source_group, host) must then allow a second run.
-            for host, preview in previews:
+            for host, preview, per_host in previews:
                 apply_id = await _insert(cur, group_id=group_id, source_group=preview, host=host,
-                                         user_id=user_id, kind="apply", request=request,
+                                         user_id=user_id, kind="apply", request=per_host,
                                          depends_on=last)
                 last = apply_id
                 applies.append(apply_id)

@@ -105,6 +105,19 @@ def test_no_shell_metacharacters_survive():
             build_add([name], "localhost", "8080", "64m", config())
 
 
+def test_the_shared_dns_flag_round_trips_before_dry_run():
+    base = build_add(["a.planckly.com"], "localhost", "8080", "64m", config())
+    args = dict(base.as_args())
+    args["dns_checked"] = True
+    checked = ChangeRequest.from_args(args)
+    assert checked.dns_checked is True
+    rebuilt = ChangeRequest.from_args(checked.as_args())
+    assert rebuilt == checked
+    argv = helper_argv(rebuilt, "/h", dry_run=True)
+    assert "--dns-checked" in argv
+    assert argv.index("--dns-checked") < argv.index("--dry-run") < argv.index("--json")
+
+
 def test_helper_argv_accepts_an_interpreter_prefix():
     add = build_add(["a.planckly.com"], "localhost", "8080", "64m", config())
     argv = helper_argv(add, '"C:\\python.exe" "C:\\app\\helper.py"', dry_run=True)

@@ -203,6 +203,9 @@ class Context:
         self.openssl = tool("NAP_OPENSSL", "openssl")
         self.curl = tool("NAP_CURL", "curl")
         self.dig = tool("NAP_DIG", "dig")
+        # Set by main() from --dns-checked: the console checked the shared CNAME once on another
+        # host for this change. This host still checks its local credentials and the auth hook.
+        self.dns_checked = False
 
     @classmethod
     def from_env(cls) -> "Context":
@@ -1012,14 +1015,22 @@ def check_prereqs(ctx: Context, names: list[str], registered: dict) -> list[dict
     for name in names:
         entry = registered.get(name)
         expected = (entry or {}).get("fulldomain", "")
-        found = (cname_lookup(ctx, name) if expected
-                 else {"target": "", "source": "", "answered": False, "problems": []})
+        shared = bool(getattr(ctx, "dns_checked", False)) and bool(expected)
+        if expected and not shared:
+            found = cname_lookup(ctx, name)
+        elif shared:
+            found = {"target": expected, "source": "the shared change check",
+                     "answered": True, "problems": []}
+        else:
+            found = {"target": "", "source": "", "answered": False, "problems": []}
         actual = found["target"]
         source = found["source"]
         problems = found["problems"]
         matched = bool(expected) and actual == expected.rstrip(".")
         if not entry:
             cname_check = "not_checked"
+        elif shared:
+            cname_check = "shared"
         elif matched:
             cname_check = "ok"
         elif actual:
@@ -1039,7 +1050,10 @@ def check_prereqs(ctx: Context, names: list[str], registered: dict) -> list[dict
         })
         row = rows[-1]
         if matched:
-            if source and source != "the local resolver":
+            if shared:
+                row["detail"] = ("CNAME already checked once for this change; this host verified "
+                                 "its local credentials and the auth hook")
+            elif source and source != "the local resolver":
                 if problems:
                     row["detail"] = ("resolved by %s — %s"
                                      % (source, "; ".join(problems)))
@@ -3516,6 +3530,7 @@ def build_parser() -> argparse.ArgumentParser:
     add.add_argument("--max-body", default="64m")
     add.add_argument("--no-cert", action="store_true",
                      help="write the HTTP-only proxy; obtain the certificate later with certbot")
+    add.add_argument("--dns-checked", action="store_true", help=argparse.SUPPRESS)
     add.add_argument("--dry-run", action="store_true")
     add.add_argument("--json", action="store_true")
 
@@ -3525,6 +3540,7 @@ def build_parser() -> argparse.ArgumentParser:
     addn.add_argument("--block", help="which server block (default: the only one)")
     addn.add_argument("--no-cert", action="store_true",
                       help="add the names only; do not issue or expand a certificate")
+    addn.add_argument("--dns-checked", action="store_true", help=argparse.SUPPRESS)
     addn.add_argument("--dry-run", action="store_true")
     addn.add_argument("--json", action="store_true")
 
@@ -3536,12 +3552,14 @@ def build_parser() -> argparse.ArgumentParser:
                       help="another name for the same block (repeatable)")
     addb.add_argument("--host", default="127.0.0.1")
     addb.add_argument("--max-body", default="64m")
+    addb.add_argument("--dns-checked", action="store_true", help=argparse.SUPPRESS)
     addb.add_argument("--dry-run", action="store_true")
     addb.add_argument("--json", action="store_true")
 
     iss = sub.add_parser("issue-cert", help="issue the certificate a block's names need")
     iss.add_argument("site")
     iss.add_argument("--block", required=True, help="which server block")
+    iss.add_argument("--dns-checked", action="store_true", help=argparse.SUPPRESS)
     iss.add_argument("--dry-run", action="store_true")
     iss.add_argument("--json", action="store_true")
 
@@ -3593,6 +3611,7 @@ def build_parser() -> argparse.ArgumentParser:
     ext.add_argument("block")
     ext.add_argument("--dry-run", action="store_true")
     ext.add_argument("--keep-cert", action="store_true")
+    ext.add_argument("--dns-checked", action="store_true", help=argparse.SUPPRESS)
     ext.add_argument("--json", action="store_true")
 
     reg = sub.add_parser("register",
@@ -3717,6 +3736,7 @@ def main(argv: list[str] | None = None) -> int:
 
     log = Log(quiet=False)
     ctx = Context.from_env()
+    ctx.dns_checked = bool(getattr(args, "dns_checked", False))
     _install_signal_handlers()
 
     if args.command in ("prepare", "remove"):

@@ -263,6 +263,18 @@ def test_each_dig_call_has_its_own_deadline(env):
     assert all("+time=2" in argv and "+tries=1" in argv for argv in asked), asked
 
 
+def test_a_later_host_reuses_the_shared_cname_check(env):
+    """The console checked the one public CNAME on api01; api02 must not fail on its own cache."""
+    env.register("shared.planckly.com")
+    env.set_cname({})  # this host's resolver says no record; without the flag this would fail
+    result = env.run("add", "shared.planckly.com", "8080", "--dns-checked", "--dry-run", "--json")
+    assert result.rc == 0, result
+    row = result.json["prereqs"][0]
+    assert row["registered"] is True and row["cname_ok"] is True
+    assert row["cname_check"] == "shared"
+    assert env.calls("dig") == [], "later hosts must not repeat the shared CNAME lookup"
+
+
 def test_no_cert_writes_an_http_only_proxy(env):
     """VERIFY: proxy-only add, no DNS and no certbot; the operator runs the HTTP challenge later."""
     result = env.run("add", "plain.planckly.com", "8080", "--no-cert", "--json")

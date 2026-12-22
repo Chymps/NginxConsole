@@ -1649,3 +1649,37 @@ Three defects combined; fixing only one would leave the trap open.
   `test_an_applied_host_stays_finished_when_a_later_retry_fails`, and
   `test_an_existing_site_conflict_is_a_vhost_failure_not_a_dns_failure`. 500 passed, 1 skipped;
   ruff clean.
+
+## DNS is one shared step, checked once, not once per host (2026-12-22)
+
+The follow-up was right: a registration and its CNAME belong to the **name**, not to api01 or
+api02. Even with all-preview-first ordering, the old timeline still put an "Add the DNS record"
+step inside each host card and the helper repeated the CNAME lookup on every host — so a stale
+resolver cache on api02 could still turn the single shared record into a second DNS failure.
+
+- **The helper:** `add`, `add-names`, `add-block`, `issue-cert` and `extract-block` accept an
+  internal `--dns-checked`. It skips only the CNAME lookup: the host still checks its own
+  `registrations.json` and auth hook. A host with missing credentials still fails, so adoption
+  failures cannot reach certbot.
+- **The chain:** the first pending host in each run has the normal request and performs the one
+  real CNAME lookup. Every later host's preview and apply carry the console-internal
+  `dns_checked` job option; `ChangeRequest.as_args` stores it, `helper_argv` adds the flag, and
+  every stored request reconstructed for UI actions strips it. The first host can never inherit
+  the flag, even if a caller passes a stale one.
+- **The page:** the run and review timelines fold every host's prerequisite into one **DNS
+  setup** card above the host cards — one table, one record per name, one Copy, one Register or
+  Done. The host cards then show only certificate, vhost, test, reload and probe. The card
+  disappears once all hosts are done, and Register/Done still route to the existing group actions.
+- **The credentials still travel:** the group's Register button adopts/registers once and queues
+  an `adopt` job for every unfinished host, as before. Only the public CNAME check is shared.
+- **Runbook/design:** §2 and §3 now describe the shared DNS card and the once-only lookup; the
+  design records the per-host `--dns-checked` contract.
+- **Tests:** `test_a_host_trusting_the_shared_cname_check_does_not_dig`,
+  `test_a_later_host_reuses_the_shared_cname_check`,
+  `test_the_shared_dns_flag_round_trips_before_dry_run`,
+  `test_the_first_host_always_performs_the_shared_check`,
+  `test_the_shared_dns_step_has_one_record_for_every_host`,
+  `test_the_shared_dns_step_registers_a_name_once`,
+  `test_the_shared_dns_step_disappears_when_a_name_is_ready`,
+  `test_the_run_page_shows_the_dns_setup_once_not_per_host` and
+  `test_the_review_page_shows_one_dns_setup_for_both_hosts`. 509 passed, 1 skipped; ruff clean.

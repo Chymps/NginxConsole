@@ -129,6 +129,48 @@ def test_unregistered_names_ignore_finished_hosts_old_failures():
         "a finished host's old prerequisite failure must not make the operator register again"
 
 
+async def test_the_run_page_shows_the_dns_setup_once_not_per_host(monkeypatch):
+    app, pool = make_app(monkeypatch)
+    group = uuid.uuid4()
+    args = ChangeRequest(action="add", names=["influencer-voucher.planckly.com"],
+                         upstream_host="localhost", port=3003, max_body="64m").as_args()
+    ts = "2026-12-22 10:00:00+00"
+    failed = {"ok": False, "error": {"code": "prereq_missing", "message": "1 of 1 names not ready"},
+              "cert": {"mode": "issue", "cert_name": "influencer-voucher.planckly.com"},
+              "vhost": {"path": "/etc/nginx/sites-available/influencer-voucher.planckly.com",
+                        "action": "create"},
+              "prereqs": [{"name": "influencer-voucher.planckly.com", "required": True,
+                           "registered": False, "cname_ok": False, "cname_target": ""}]}
+    pool.rows = [
+        _job_row(args, "api01", "preview", "failed", ts, failed),
+        _job_row(args, "api01", "apply", "cancelled", ts),
+        _job_row(args, "api02", "preview", "cancelled", ts),
+        _job_row(args, "api02", "apply", "cancelled", ts),
+    ]
+    async with client(app) as http:
+        page = await http.get("/changes/%s" % group)
+    assert page.status_code == 200
+    assert page.text.count('class="card hostcard dns-shared"') == 1
+    assert page.text.count("Register 1 name for me") == 1, \
+        "one Register action for the change, not one per host"
+    assert page.text.count("Add the DNS record") == 1, \
+        "the DNS step is outside the host cards"
+
+
+async def test_the_review_page_shows_one_dns_setup_for_both_hosts(monkeypatch):
+    app, _pool = make_app(monkeypatch)
+    form = {"names": "influencer-voucher.planckly.com", "upstream_host": "localhost",
+            "port": "3003", "max_body": "64m", "hosts_requested": "1",
+            "host_api01": "1", "host_api02": "1"}
+    async with client(app) as http:
+        page = await http.post("/sites/new", data=form, headers={"Origin": BASE})
+    assert page.status_code == 200
+    assert page.text.count("dns-shared") == 1
+    assert page.text.count("Add the DNS record") == 1, \
+        "the review page must not plan a DNS step per host"
+    assert "Begin Process" in page.text
+
+
 async def test_done_with_every_host_applied_does_not_start_another_run(monkeypatch):
     app, pool = make_app(monkeypatch)
     group = uuid.uuid4()

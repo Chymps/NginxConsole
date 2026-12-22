@@ -1,4 +1,5 @@
 """The job chain is inserted atomically: a job never exists without its dependency (REVIEW 1.7)."""
+import json
 import uuid
 
 from httpkit import FakePool
@@ -31,6 +32,27 @@ async def test_every_host_is_checked_before_any_host_is_changed():
         "preview 2 follows preview 1; apply 1 waits for BOTH previews; apply 2 follows apply 1"
     assert [params[1] for _sql, params in inserts[2:]] == ids[:2], \
         "each real run still names the preview it belongs to"
+    payloads = [json.loads(params[5]) for _sql, params in inserts]
+    assert "dns_checked" not in payloads[0], "the first host performs the shared CNAME check"
+    assert payloads[1].get("dns_checked") is True, "the second host reuses its result"
+    assert "dns_checked" not in payloads[2], "the first host's real run still checks"
+    assert payloads[3].get("dns_checked") is True
+
+
+async def test_the_first_host_always_performs_the_shared_check():
+    """A stale flag on the base request must never let every host skip the one real DNS check."""
+    from dataclasses import replace
+
+    pool = FakePool()
+    ids = [str(uuid.uuid4()) for _ in range(4)]
+    pool.next_rows = [(item,) for item in ids]
+    await jobs.enqueue_run(pool, group_id=uuid.uuid4(), hosts=["api01", "api02"],
+                           user_id=str(uuid.uuid4()),
+                           request=replace(request_(), dns_checked=True))
+    payloads = [json.loads(params[5]) for sql, params in pool.executed
+                if sql.startswith("INSERT INTO jobs")]
+    assert "dns_checked" not in payloads[0]
+    assert payloads[1].get("dns_checked") is True
 
 
 async def test_an_adopt_job_can_carry_its_dependency_in_the_insert():

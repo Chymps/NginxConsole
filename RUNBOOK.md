@@ -83,14 +83,16 @@ Testing a real issuance off production: see [TESTING.md](TESTING.md).
    the primary** (it names the file and the certificate). Every name must end in
    `planckly.com`. Upstream: one of the allowed values (`localhost`, `192.168.1.5`,
    `192.168.1.4`) plus the port the container publishes.
-2. The **review page** shows the vhost that will be written and, per host, the steps in order with
-   **Begin Process** at the top. It has not run anything yet.
+2. The **review page** shows the vhost that will be written, **one shared DNS setup** above the
+   host cards, and then the per-host steps in order, with **Begin Process** at the top. It has not
+   run anything yet.
 3. **Begin Process** (TOTP unless the window is open) starts a two-phase chain. First the helper
    runs `--dry-run` on **every** selected host, in configured host order, api01 first — checking the
-   acme-dns registration, the CNAME, the certificate mode and the rendered file. Only after every
-   host's check passes do the real runs start, one host at a time in the same order. A failed check
-   on any host cancels **every** real run, so no host is left half-applied because another host's
-   CNAME was not visible yet. Each job streams the helper's own output.
+   local acme-dns credentials, the certificate mode and the rendered file. The **first host checked**
+   resolves the shared CNAME once (`--dns-checked` tells every later host that lookup already
+   passed; it still verifies its local credentials and hook). Only after every host's check passes
+   do the real runs start, one host at a time in the same order. A failed check on any host cancels
+   **every** real run, so no host is left half-applied. Each job streams the helper's own output.
 
 A failed dry run is never a console bug: read the step that is marked. `prereq_missing` means the
 name is not registered or its CNAME does not resolve — see §3.
@@ -106,17 +108,18 @@ after one host applied, use §4.2.
 host) produces two different targets, and DNS can hold only one, so the console registers once and
 copies the account to the other host. The only manual act left is creating the DNS record.
 
-From the browser, in the run page, the **Add the DNS record** step shows one row per name: its acme-dns
-registration and its CNAME. If the registration is missing, the step offers **Register** and nothing
-else; pressing it registers here, copies the account to every other host in this change, and comes back
-with the record and a **Copy** button. Then:
+From the browser, the run and review pages show **one DNS setup card above the host cards** — one
+table, one record per name and one action — because DNS is not host-specific. If the registration is
+missing, the card offers **Register** once; pressing it registers here, copies the account to every
+other unfinished host in this change, and comes back with the record and a **Copy** button. It is
+never repeated per host. Then:
 
 1. Create that CNAME at one.com — `_acme-challenge.<name> CNAME <target>`. A CNAME cannot coexist
    with a TXT at the same name, so delete a stale TXT first.
-2. Confirm from **each** host: `dig +short CNAME _acme-challenge.shop.planckly.com`
-3. Press **Done** on the step. Nothing is issued until the CNAME resolves on every selected host;
-   that is what the first phase checks. Done re-runs only the hosts that have not already applied
-   this change.
+2. Confirm from the first host checked (or any host): `dig +short CNAME _acme-challenge.shop.planckly.com`
+3. Press **Done** once on the shared DNS step. Nothing is issued until that CNAME resolves; the
+   first host checks it and later hosts reuse the result. Done re-runs only the hosts that have not
+   already applied this change.
 
 The CLI path still exists for a host with no console reachable, or for a batch:
 

@@ -245,6 +245,43 @@ def test_a_failed_run_after_a_reused_certificate_does_not_mark_dns_failed():
     assert "already has a registration" in step["summary"]
 
 
+def test_the_shared_dns_step_has_one_record_for_every_host():
+    registered_only = result(prereqs=[
+        {"name": "demo.planckly.com", "required": True, "registered": True, "cname_ok": False,
+         "cname_check": "missing", "cname_target": "demo.auth.acme-dns.io"},
+    ])
+    step = steps.steps_for(row(registered_only), ADD, config())[0]
+    shared = steps.group_prereqs([step, step])
+    assert shared["register"] == []
+    assert shared["records"] == [{"name": "_acme-challenge.demo.planckly.com",
+                                  "target": "demo.auth.acme-dns.io"}], \
+        "one record for the whole change, not one per host"
+    assert shared["kind"] == "user" and shared["state"] == "waiting"
+    assert "same record" in shared["summary"]
+
+
+def test_the_shared_dns_step_registers_a_name_once():
+    missing = result(prereqs=[
+        {"name": "demo.planckly.com", "required": True, "registered": False, "cname_ok": False,
+         "cname_target": ""},
+    ])
+    step = steps.steps_for(row(missing), ADD, config())[0]
+    shared = steps.group_prereqs([step, step])
+    assert shared["register"] == ["demo.planckly.com"]
+    assert shared["kind"] == "user" and shared["state"] == "waiting"
+    assert "every selected host" in shared["note"]
+
+
+def test_the_shared_dns_step_disappears_when_a_name_is_ready():
+    ready = result(prereqs=[
+        {"name": "demo.planckly.com", "required": True, "registered": True, "cname_ok": True,
+         "cname_check": "ok", "cname_target": "demo.auth.acme-dns.io"},
+    ])
+    step = steps.steps_for(row(ready), ADD, config())[0]
+    assert steps.group_prereqs([step, step]) is None, \
+        "the shared DNS card is only shown while it still needs attention"
+
+
 def test_a_step_that_cannot_be_done_yet_is_pending_with_its_number():
     steps_list = steps.steps_for(row(None, "queued"), ADD, config())
     assert keys(steps_list) == ["prereqs", "cert", "vhost", "test", "reload", "probe"]
